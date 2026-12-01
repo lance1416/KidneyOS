@@ -29,9 +29,14 @@ const LSR: u16 = IO_BASE + 5; // Line Status Register (read-only)
 /// Writing to a port can change the state of any device, so the caller must
 /// know what the device does with it.
 pub unsafe fn outb(port: u16, byte: u8) {
-    // SAFETY: Per the caller. `out` touches no memory and no flags.
+    // SAFETY: Per the caller. `out` touches no flags and no stack.
+    //
+    // No `nomem`: a port write must stay ordered with memory accesses. For
+    // example, a driver sets "an interrupt is expected" in memory and then
+    // starts the device with `out`; if the compiler moved the store after the
+    // `out`, the interrupt handler could miss it.
     unsafe {
-        asm!("out dx, al", in("dx") port, in("al") byte, options(nomem, nostack, preserves_flags));
+        asm!("out dx, al", in("dx") port, in("al") byte, options(nostack, preserves_flags));
     }
 }
 
@@ -43,9 +48,11 @@ pub unsafe fn outb(port: u16, byte: u8) {
 /// takes a byte out of a FIFO), so the caller must know what the device does.
 pub unsafe fn inb(port: u16) -> u8 {
     let res: u8;
-    // SAFETY: Per the caller. `in` touches no memory and no flags.
+    // SAFETY: Per the caller. `in` touches no flags and no stack. No `nomem`,
+    // for the reason in `outb`: device state read here can depend on memory
+    // written before.
     unsafe {
-        asm!("in al, dx", in("dx") port, out("al") res, options(nomem, nostack, preserves_flags));
+        asm!("in al, dx", in("dx") port, out("al") res, options(nostack, preserves_flags));
     }
     res
 }
