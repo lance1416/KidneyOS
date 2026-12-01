@@ -1,3 +1,5 @@
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use core::alloc::AllocError;
 use core::ptr::NonNull;
 use kidneyos_shared::mem::PAGE_FRAME_SIZE;
@@ -47,17 +49,5 @@ impl DummyAllocatorSolution {
 
     pub fn get_start_address(&self) -> usize {
         self.start_address
-    }
-
-    pub fn get_end_address(&self) -> usize {
-        self.end_address
-    }
-
-    pub fn set_start_address(&mut self, new_start: usize) {
-        self.start_address = new_start;
-    }
-
-    pub fn set_end_address(&mut self, new_end: usize) {
-        self.end_address = new_end;
     }
 }

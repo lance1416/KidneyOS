@@ -1,3 +1,5 @@
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub mod placement_algorithms;
 
 use self::placement_algorithms::PlacementAlgorithm;
@@ -51,13 +53,30 @@ where
 
         self.frames_allocated += frames_requested;
 
+        // SAFETY: The placement algorithm returns frames of the core map,
+        // which has an entry for each frame of `start`.
         Ok(unsafe { self.start.cast::<u8>().add(range.start * PAGE_FRAME_SIZE) })
     }
 
     unsafe fn dealloc(&mut self, ptr_to_dealloc: NonNull<u8>) -> usize {
-        let mut start = (ptr_to_dealloc.as_ptr() as usize
-            - self.start.cast::<u8>().as_ptr() as usize)
-            / PAGE_FRAME_SIZE;
+        let offset = (ptr_to_dealloc.as_ptr() as usize)
+            .checked_sub(self.start.cast::<u8>().as_ptr() as usize)
+            .filter(|&offset| offset < self.start.len())
+            .expect("[FRAME ALLOCATOR]: freeing memory it doesn't manage");
+        assert_eq!(
+            offset % PAGE_FRAME_SIZE,
+            0,
+            "[FRAME ALLOCATOR]: freeing an address inside a frame"
+        );
+        let mut start = offset / PAGE_FRAME_SIZE;
+        assert!(
+            self.core_map[start].allocated(),
+            "[FRAME ALLOCATOR]: freeing a free frame"
+        );
+        assert!(
+            start == 0 || !self.core_map[start - 1].next(),
+            "[FRAME ALLOCATOR]: freeing from the middle of an allocation"
+        );
         let mut frames_freed = 1;
 
         while self.core_map[start].next() {
@@ -90,7 +109,7 @@ impl<A> FrameAllocatorSolution<A>
 where
     A: PlacementAlgorithm,
 {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn num_allocated(&self) -> usize {
         self.frames_allocated
     }
@@ -255,5 +274,48 @@ mod tests {
         check_coremap(&frame_allocator.core_map, 12..13, true);
 
         Ok(())
+    }
+
+    fn small_allocator() -> FrameAllocatorSolution<FirstFit> {
+        const NUM_FRAMES: usize = 4;
+        let layout = Layout::from_size_align(PAGE_FRAME_SIZE * NUM_FRAMES, PAGE_FRAME_SIZE)
+            .expect("valid layout");
+        let region = Global.allocate(layout).expect("host memory");
+        FrameAllocatorSolution::new(region, Box::new([CoreMapEntry::default(); NUM_FRAMES]))
+    }
+
+    #[test]
+    #[should_panic(expected = "doesn't manage")]
+    fn dealloc_outside_the_region_panics() {
+        let mut frames = small_allocator();
+        let outside = unsafe { frames.start.cast::<u8>().byte_add(4 * PAGE_FRAME_SIZE) };
+        unsafe { frames.dealloc(outside) };
+    }
+
+    #[test]
+    #[should_panic(expected = "inside a frame")]
+    fn dealloc_misaligned_panics() {
+        let mut frames = small_allocator();
+        let frame = frames.alloc(1).unwrap();
+        unsafe { frames.dealloc(frame.byte_add(8)) };
+    }
+
+    #[test]
+    #[should_panic(expected = "free frame")]
+    fn double_dealloc_panics() {
+        let mut frames = small_allocator();
+        let frame = frames.alloc(1).unwrap();
+        unsafe {
+            frames.dealloc(frame);
+            frames.dealloc(frame);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "middle of an allocation")]
+    fn dealloc_from_the_middle_panics() {
+        let mut frames = small_allocator();
+        let frame = frames.alloc(3).unwrap();
+        unsafe { frames.dealloc(frame.byte_add(PAGE_FRAME_SIZE)) };
     }
 }
