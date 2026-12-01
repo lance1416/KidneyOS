@@ -261,14 +261,13 @@ pub unsafe fn init() {
 /// for as long as it is set, and that nothing else uses while in user mode.
 pub unsafe fn set_kernel_stack(top: NonNull<u8>) {
     #[cfg(target_os = "none")]
-    debug_assert!(
+    assert!(
         !super::interrupts_enabled(),
         "the TSS stack must only change with interrupts disabled"
     );
     let tss = TSS.get();
     // SAFETY: In the static TSS, written in place without a reference (the
-    // struct is packed). With interrupts disabled (checked above in debug
-    // builds), the CPU does not read it meanwhile.
+    // struct is packed). With interrupts disabled (checked above), the CPU does not read it meanwhile.
     unsafe { (*tss).rsp[0] = top.as_ptr() as u64 };
 }
 
