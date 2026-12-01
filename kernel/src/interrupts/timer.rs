@@ -1,5 +1,12 @@
-use super::mutex_irq::MutexIrq;
-use crate::threading::scheduling::scheduler_yield_and_continue;
+//! The timer tick count, and sleeping until a tick: the timer interrupt
+//! wakes the threads whose time has come.
+
+use super::mutex_irq::SpinLockIrq;
+use crate::system::running_thread_tid;
+use crate::threading::process::Tid;
+use crate::threading::thread_sleep::{thread_sleep, thread_wakeup};
+use alloc::collections::BTreeSet;
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
 // PIT generates 3579545 / 3 Hz input signal which we wait to receive 0xffff (65535) of before sending a timer interrupt.
@@ -8,29 +15,169 @@ use core::time::Duration;
 pub const TIMER_INTERRUPT_INTERVAL: Duration =
     Duration::from_micros((10u64).pow(6) * 0xffff * 3 / 3579545);
 
-static SYS_CLOCK: MutexIrq<Duration> = MutexIrq::new(Duration::new(0, 0));
+/// The number of timer interrupts since boot.
+static TICKS: AtomicU64 = AtomicU64::new(0);
 
+/// The threads sleeping until a tick. The timer interrupt takes it, so it is
+/// a `SpinLockIrq`.
+static SLEEPERS: SpinLockIrq<SleepQueue> = SpinLockIrq::new(SleepQueue::new());
+
+/// Counts a timer interrupt, and wakes the threads whose time has come. Only
+/// the timer interrupt handler calls it.
 pub fn step_sys_clock() {
-    let mut clock = SYS_CLOCK.lock();
-    match clock.checked_add(TIMER_INTERRUPT_INTERVAL) {
-        Some(update) => {
-            *clock = update;
-        }
-        None => panic!("System clock overflowed!"),
+    let now = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    loop {
+        // Not `while let`, which would hold the lock while waking.
+        let expired = SLEEPERS.lock().pop_expired(now);
+        let Some(tid) = expired else { break };
+        thread_wakeup(tid);
     }
 }
 
-#[allow(unused)]
-#[allow(clippy::while_immutable_condition)]
-pub fn sleep(time: Duration) -> usize {
-    let clock = SYS_CLOCK.lock();
-    match clock.checked_add(time) {
-        Some(end) => {
-            while *clock < end {
-                scheduler_yield_and_continue();
+/// The number of timer interrupts since boot.
+pub fn ticks() -> u64 {
+    TICKS.load(Ordering::Relaxed)
+}
+
+/// Blocks the running thread until the tick count reaches `deadline`.
+pub fn sleep_until(deadline: u64) {
+    if ticks() >= deadline {
+        return;
+    }
+    let me = running_thread_tid();
+    loop {
+        {
+            // With interrupts masked, the tick can't pass between the check
+            // and joining the queue.
+            let mut sleepers = SLEEPERS.lock();
+            if ticks() >= deadline {
+                // Still queued if this thread woke for another reason.
+                sleepers.remove(deadline, me);
+                return;
             }
-            0
+            sleepers.insert(deadline, me);
         }
-        None => panic!("Wakeup time is too far into the future!"),
+        // The timer's wakeup may come before this thread sleeps; then this
+        // returns at once (see `thread_sleep`).
+        thread_sleep();
+    }
+}
+
+/// Blocks the running thread for at least `duration`.
+///
+/// It sleeps in whole ticks (about 55 ms each, see
+/// [`TIMER_INTERRUPT_INTERVAL`]): the ones `duration` covers, rounded up, plus
+/// one, since the current tick is already partly over.
+pub fn sleep(duration: Duration) {
+    if !duration.is_zero() {
+        sleep_until(ticks().saturating_add(ticks_for(duration).saturating_add(1)));
+    }
+}
+
+/// The number of ticks that `duration` covers, rounded up.
+fn ticks_for(duration: Duration) -> u64 {
+    let ticks = duration
+        .as_nanos()
+        .div_ceil(TIMER_INTERRUPT_INTERVAL.as_nanos());
+    u64::try_from(ticks).unwrap_or(u64::MAX)
+}
+
+/// Threads sleeping until a deadline (a tick count), in deadline order. It
+/// doesn't block or wake anything itself, so that it can be tested on the
+/// host.
+#[derive(Debug, Default)]
+pub struct SleepQueue {
+    /// (deadline, thread), so that the earliest deadline comes first. Threads
+    /// with the same deadline come in tid order.
+    sleepers: BTreeSet<(u64, Tid)>,
+}
+
+impl SleepQueue {
+    pub const fn new() -> Self {
+        Self {
+            sleepers: BTreeSet::new(),
+        }
+    }
+
+    /// Adds `tid`, to be woken at `deadline` (once, even if added twice).
+    pub fn insert(&mut self, deadline: u64, tid: Tid) {
+        self.sleepers.insert((deadline, tid));
+    }
+
+    /// Removes `tid` sleeping until `deadline`, if it is there.
+    pub fn remove(&mut self, deadline: u64, tid: Tid) {
+        self.sleepers.remove(&(deadline, tid));
+    }
+
+    /// Takes the thread with the earliest deadline, if that is `now` or
+    /// earlier.
+    pub fn pop_expired(&mut self, now: u64) -> Option<Tid> {
+        let &(deadline, _) = self.sleepers.first()?;
+        if deadline > now {
+            return None;
+        }
+        self.sleepers.pop_first().map(|(_, tid)| tid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    /// The threads that wake at `now`, in order.
+    fn expire(queue: &mut SleepQueue, now: u64) -> Vec<Tid> {
+        core::iter::from_fn(|| queue.pop_expired(now)).collect()
+    }
+
+    #[test]
+    fn sleepers_wake_in_deadline_order() {
+        let mut queue = SleepQueue::new();
+        queue.insert(30, 1);
+        queue.insert(10, 2);
+        queue.insert(20, 3);
+        assert_eq!(expire(&mut queue, 100), [2, 3, 1]);
+    }
+
+    #[test]
+    fn sleepers_wake_only_once_their_deadline_has_come() {
+        let mut queue = SleepQueue::new();
+        queue.insert(5, 1);
+        queue.insert(7, 2);
+        assert_eq!(expire(&mut queue, 4), []);
+        assert_eq!(expire(&mut queue, 5), [1]);
+        assert_eq!(expire(&mut queue, 6), []);
+        assert_eq!(expire(&mut queue, 8), [2]);
+        assert_eq!(expire(&mut queue, 1000), []);
+    }
+
+    #[test]
+    fn a_thread_inserted_twice_wakes_once() {
+        let mut queue = SleepQueue::new();
+        queue.insert(5, 1);
+        queue.insert(5, 1);
+        assert_eq!(expire(&mut queue, 5), [1]);
+    }
+
+    #[test]
+    fn a_removed_sleeper_doesnt_wake() {
+        let mut queue = SleepQueue::new();
+        queue.insert(5, 1);
+        queue.insert(5, 2);
+        queue.remove(5, 1);
+        queue.remove(9, 2); // Not there with that deadline.
+        assert_eq!(expire(&mut queue, 5), [2]);
+    }
+
+    #[test]
+    fn durations_round_up_to_whole_ticks() {
+        assert_eq!(ticks_for(Duration::ZERO), 0);
+        assert_eq!(ticks_for(Duration::from_nanos(1)), 1);
+        assert_eq!(ticks_for(TIMER_INTERRUPT_INTERVAL), 1);
+        assert_eq!(ticks_for(TIMER_INTERRUPT_INTERVAL * 3), 3);
+        assert_eq!(
+            ticks_for(TIMER_INTERRUPT_INTERVAL * 3 + Duration::from_nanos(1)),
+            4
+        );
     }
 }
