@@ -159,7 +159,18 @@ impl<'a> Iterator for InfoIterator<'a> {
     type Item = &'a InfoTag;
 
     fn next(&mut self) -> Option<Self::Item> {
+        // Stop at the end of the information even without an end tag.
+        let headers_end = self.offset as usize + size_of::<Headers>();
+        if headers_end > self.info.total_size as usize {
+            return None;
+        }
         let curr_headers = self.curr_headers();
+        // A tag is at least its headers long, and must fit.
+        if (curr_headers.size as usize) < size_of::<Headers>()
+            || self.offset as usize + curr_headers.size as usize > self.info.total_size as usize
+        {
+            return None;
+        }
         let curr = match curr_headers.r#type {
             END_TYPE => return None,
             COMMANDLINE_TYPE | BOOT_LOADER_NAME_TYPE | MEMORY_MAP_TYPE => {
@@ -180,5 +191,127 @@ impl<'a> Iterator for InfoIterator<'a> {
         self.offset += curr_headers.size;
         self.offset = self.offset.next_multiple_of(8);
         Some(curr)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use std::vec::Vec;
+
+    /// Boot information as a bootloader lays it out, 8-byte aligned.
+    #[repr(C, align(8))]
+    struct Buffer([u8; 256]);
+
+    /// Builds boot information from `(type, payload)` tags, without an end
+    /// tag if `end` is false.
+    fn boot_info(tags: &[(u32, Vec<u8>)], end: bool) -> std::boxed::Box<Buffer> {
+        let mut bytes = Vec::from([0_u8; 8]);
+        let tag = |bytes: &mut Vec<u8>, r#type: u32, payload: &[u8]| {
+            bytes.extend(r#type.to_le_bytes());
+            bytes.extend(u32::try_from(8 + payload.len()).unwrap().to_le_bytes());
+            bytes.extend(payload);
+            bytes.resize(bytes.len().next_multiple_of(8), 0);
+        };
+        for (r#type, payload) in tags {
+            tag(&mut bytes, *r#type, payload);
+        }
+        if end {
+            tag(&mut bytes, END_TYPE, &[]);
+        }
+        let total = u32::try_from(bytes.len()).unwrap();
+        bytes[..4].copy_from_slice(&total.to_le_bytes());
+        let mut buffer = std::boxed::Box::new(Buffer([0; 256]));
+        buffer.0[..bytes.len()].copy_from_slice(&bytes);
+        buffer
+    }
+
+    fn info(buffer: &Buffer) -> &Info {
+        // SAFETY: The buffer starts with an Info and is 8-byte aligned.
+        unsafe { &*buffer.0.as_ptr().cast::<Info>() }
+    }
+
+    fn memory_map_payload(entries: &[(u64, u64, u32)]) -> Vec<u8> {
+        // entry_size, entry_version, then the entries.
+        let mut payload = Vec::new();
+        payload.extend(24_u32.to_le_bytes());
+        payload.extend(0_u32.to_le_bytes());
+        for &(base, length, r#type) in entries {
+            payload.extend(base.to_le_bytes());
+            payload.extend(length.to_le_bytes());
+            payload.extend(r#type.to_le_bytes());
+            payload.extend(0_u32.to_le_bytes());
+        }
+        payload
+    }
+
+    #[test]
+    fn parses_tags_and_skips_unknown_ones() {
+        let buffer = boot_info(
+            &[
+                (COMMANDLINE_TYPE, b"init=bss\0".to_vec()),
+                (99, Vec::from([1, 2, 3])),
+                (BOOT_LOADER_NAME_TYPE, b"GRUB\0".to_vec()),
+                (
+                    MEMORY_MAP_TYPE,
+                    memory_map_payload(&[
+                        (0, 0x9_FC00, MEMORY_AVAILABLE),
+                        (0x10_0000, 0x7EE_0000, 2),
+                    ]),
+                ),
+            ],
+            true,
+        );
+        let tags: Vec<&InfoTag> = info(&buffer).iter().collect();
+        assert_eq!(tags.len(), 3);
+        let InfoTag::Commandline(commandline) = tags[0] else {
+            panic!("expected the command line");
+        };
+        assert_eq!(<&CStr>::from(commandline), c"init=bss");
+        let InfoTag::BootLoaderName(name) = tags[1] else {
+            panic!("expected the boot loader name");
+        };
+        assert_eq!(<&CStr>::from(name), c"GRUB");
+        let InfoTag::MemoryMap(memory_map) = tags[2] else {
+            panic!("expected the memory map");
+        };
+        let entries: Vec<(u64, u64, u32)> = memory_map
+            .entries()
+            .map(|entry| (entry.base_addr, entry.length, entry.r#type))
+            .collect();
+        assert_eq!(
+            entries,
+            [(0, 0x9_FC00, MEMORY_AVAILABLE), (0x10_0000, 0x7EE_0000, 2)]
+        );
+    }
+
+    #[test]
+    fn stops_at_the_total_size_without_an_end_tag() {
+        let buffer = boot_info(&[(BOOT_LOADER_NAME_TYPE, b"x\0".to_vec())], false);
+        assert_eq!(info(&buffer).iter().count(), 1);
+    }
+
+    #[test]
+    fn stops_at_a_tag_that_is_too_short_or_too_long() {
+        let mut buffer = boot_info(
+            &[(99, Vec::new()), (BOOT_LOADER_NAME_TYPE, b"x\0".to_vec())],
+            true,
+        );
+        // The unknown tag's size: 0 would loop forever.
+        buffer.0[12..16].copy_from_slice(&0_u32.to_le_bytes());
+        assert_eq!(info(&buffer).iter().count(), 0);
+        buffer.0[12..16].copy_from_slice(&1000_u32.to_le_bytes());
+        assert_eq!(info(&buffer).iter().count(), 0);
+    }
+
+    #[test]
+    fn empty_memory_map() {
+        let buffer = boot_info(&[(MEMORY_MAP_TYPE, memory_map_payload(&[]))], true);
+        let Some(InfoTag::MemoryMap(memory_map)) = info(&buffer).iter().next() else {
+            panic!("expected the memory map");
+        };
+        assert_eq!(memory_map.entries().count(), 0);
     }
 }
