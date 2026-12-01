@@ -42,7 +42,15 @@ pub fn ticks() -> u64 {
 }
 
 /// Blocks the running thread until the tick count reaches `deadline`.
+///
+/// Thread context only, with interrupts enabled (so not in an interrupt
+/// handler, which runs with them masked): the timer interrupt must come.
 pub fn sleep_until(deadline: u64) {
+    debug_assert_eq!(
+        super::intr_get_level(),
+        super::IntrLevel::IntrOn,
+        "sleeping with interrupts masked (or in an interrupt handler)"
+    );
     if ticks() >= deadline {
         return;
     }
