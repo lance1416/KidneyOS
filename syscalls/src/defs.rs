@@ -201,9 +201,7 @@ impl Errno {
             _ => return None,
         })
     }
-}
 
-impl Errno {
     /// The error number.
     #[must_use]
     pub const fn as_i32(self) -> i32 {
