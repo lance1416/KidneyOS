@@ -1,6 +1,8 @@
 //! Allocation of physical page frames from the memory reported by the
 //! bootloader.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::regions::{PhysRegion, RegionList, RegionListFull, largest_region};
 
 const FRAME_SIZE: u64 = super::PAGE_FRAME_SIZE as u64;

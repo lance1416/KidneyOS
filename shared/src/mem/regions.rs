@@ -1,5 +1,7 @@
 //! Selection of usable physical memory reported by the bootloader.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 /// A range of physical memory, `[start, end)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PhysRegion {
