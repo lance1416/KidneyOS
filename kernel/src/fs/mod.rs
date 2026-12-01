@@ -27,6 +27,16 @@ pub fn read_file(path: &Path) -> Result<Vec<u8>> {
         fd,
         pid: running_thread_pid(),
     };
+    let data = read_all(fd);
+    // Close the file even when the read failed.
+    let closed = root_filesystem().lock().close(fd);
+    let data = data?;
+    closed?;
+    Ok(data)
+}
+
+/// Reads `fd` to its end.
+fn read_all(fd: ProcessFileDescriptor) -> Result<Vec<u8>> {
     let mut data = vec![];
     loop {
         let bytes_read = data.len();
