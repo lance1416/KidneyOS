@@ -43,6 +43,8 @@ There are two things to note here:
 
 Three more tests boot with user programs that misbehave, and check that only they suffer: a program started after them must still run, and a kernel panic fails the test. `make KIDNEYOS_TEST=usergp smoke-test` raises general protection faults from user mode (`cli`, `hlt`, `int3` and a non-canonical address), `make KIDNEYOS_TEST=protfault smoke-test` makes protection faults on present pages (executing the stack and writing to a read-only mapping), and `make KIDNEYOS_TEST=badsyscall smoke-test` makes system calls with bad arguments and checks their results.
 
+One difference from Linux remains: `read`, `getdents` and `getrandom` check the whole buffer (up to 128 KiB) before they transfer anything, so a large count into a short buffer gives `EFAULT` instead of a short result. Pages of a mapping that are not faulted in yet also give `EFAULT` in system calls. Both change when the kernel faults in user pages during copies.
+
 `make PROFILE=release smoke-test` boots a kernel built with optimizations. The compiler relies on the kernel not having undefined behaviour (such as two `&mut` references to the same thing) much more when it optimizes, so this catches mistakes that a debug build still runs through.
 
 To see each system call that user programs make, with its arguments and its result, build with `KIDNEYOS_TRACE_SYSCALLS=1`: for example, `make run-qemu-ng KIDNEYOS_TRACE_SYSCALLS=1`. The default build doesn't trace.
