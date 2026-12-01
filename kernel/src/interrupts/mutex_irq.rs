@@ -1,30 +1,44 @@
+//! [`SpinLockIrq`], the spinlock that masks interrupts, and
+//! [`hold_interrupts`], which masks (or unmasks) them for a scope.
+//!
+//! See `docs/kernel-locking.md` for when to use which lock.
+
 use crate::interrupts::{IntrLevel, intr_disable, intr_enable, intr_get_level};
 use crate::sync::mutex::{Mutex, MutexGuard};
 use core::{
     fmt,
+    marker::PhantomData,
     ops::{Deref, DerefMut},
 };
 
-/// A guard for withholding interrupts, with whether they were enabled before.
-pub struct InterruptsGuard(bool);
+/// Makes a type `!Send` (and `!Sync`) without the `negative_impls` feature: a
+/// raw pointer is neither. A guard of a lock that masks interrupts or that
+/// records its holder must be released by the thread that took it.
+pub(crate) type NotSend = PhantomData<*const ()>;
 
-impl !Send for InterruptsGuard {}
+/// A guard for withholding interrupts, with whether they were enabled before.
+pub struct InterruptsGuard {
+    were_enabled: bool,
+    _not_send: NotSend,
+}
 
 /// Sets whether interrupts can occur until the `InterruptsGuard` is dropped.
 /// After it is dropped, the interrupts are returned to the previous state.
 pub fn hold_interrupts(level: IntrLevel) -> InterruptsGuard {
-    let enabled = intr_get_level() == IntrLevel::IntrOn;
-    let retval = InterruptsGuard(enabled);
+    let guard = InterruptsGuard {
+        were_enabled: intr_get_level() == IntrLevel::IntrOn,
+        _not_send: PhantomData,
+    };
     match level {
         IntrLevel::IntrOn => intr_enable(),
         IntrLevel::IntrOff => intr_disable(),
     }
-    retval
+    guard
 }
 
 impl Drop for InterruptsGuard {
     fn drop(&mut self) {
-        if self.0 {
+        if self.were_enabled {
             intr_enable();
         } else {
             intr_disable();
@@ -32,91 +46,88 @@ impl Drop for InterruptsGuard {
     }
 }
 
-pub struct MutexIrq<T: ?Sized> {
+/// A spinlock that masks interrupts while it is held.
+///
+/// It is the only lock that an interrupt handler may take. Hold it only for
+/// short sections that don't block (don't sleep, don't take a sleep lock).
+/// On one CPU, masking interrupts already makes the holder the only thing
+/// running, so the spinning only happens if a lock is taken twice (a bug).
+pub struct SpinLockIrq<T: ?Sized> {
     lock: Mutex<T>,
 }
 
-pub struct MutexGuardIrq<'a, T: ?Sized + 'a> {
+/// The old name of [`SpinLockIrq`]; the callers move to the new name in a
+/// later sweep.
+pub type MutexIrq<T> = SpinLockIrq<T>;
+
+/// A guard of a [`SpinLockIrq`]: the data, with interrupts masked. It is
+/// `!Send` (through its [`InterruptsGuard`]).
+pub struct SpinLockIrqGuard<'a, T: ?Sized + 'a> {
     guard: MutexGuard<'a, T>,
-    _guard: InterruptsGuard,
+    // Dropped after `guard`, so interrupts are only unmasked once the lock is
+    // free.
+    _interrupts: InterruptsGuard,
 }
 
-// Same unsafe impls as `std::sync::MutexIrqSafe`
-unsafe impl<T: ?Sized + Send> Sync for MutexIrq<T> {}
-unsafe impl<T: ?Sized + Send> Send for MutexIrq<T> {}
-
-#[allow(unused)]
-impl<T> MutexIrq<T> {
-    pub const fn new(data: T) -> MutexIrq<T> {
-        MutexIrq {
+impl<T> SpinLockIrq<T> {
+    pub const fn new(data: T) -> Self {
+        Self {
             lock: Mutex::new(data),
         }
     }
-
-    #[inline(always)]
-    pub fn into_inner(self) -> T {
-        self.lock.into_inner()
-    }
 }
 
-#[allow(unused)]
-impl<T: ?Sized> MutexIrq<T> {
+impl<T: ?Sized> SpinLockIrq<T> {
+    /// Masks interrupts and takes the lock.
     #[inline(always)]
-    pub fn lock(&self) -> MutexGuardIrq<'_, T> {
+    pub fn lock(&self) -> SpinLockIrqGuard<'_, T> {
         loop {
             if let Some(guard) = self.try_lock() {
                 return guard;
             }
+            core::hint::spin_loop();
         }
     }
 
+    /// Masks interrupts and takes the lock if it is free; otherwise restores
+    /// the interrupt level and returns `None`.
     #[inline(always)]
-    pub fn is_locked(&self) -> bool {
-        self.lock.is_locked()
-    }
-
-    #[inline(always)]
-    pub fn try_lock(&self) -> Option<MutexGuardIrq<'_, T>> {
+    pub fn try_lock(&self) -> Option<SpinLockIrqGuard<'_, T>> {
         if self.lock.is_locked() {
             return None;
         }
-        let _held_irq = hold_interrupts(IntrLevel::IntrOff);
-        self.lock.try_lock().map(|guard| MutexGuardIrq {
+        let interrupts = hold_interrupts(IntrLevel::IntrOff);
+        self.lock.try_lock().map(|guard| SpinLockIrqGuard {
             guard,
-            _guard: _held_irq,
+            _interrupts: interrupts,
         })
-    }
-
-    #[inline(always)]
-    pub fn get_mut(&mut self) -> &mut T {
-        self.lock.get_mut()
     }
 }
 
-impl<T: ?Sized + fmt::Debug> fmt::Debug for MutexIrq<T> {
+impl<T: ?Sized + fmt::Debug> fmt::Debug for SpinLockIrq<T> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self.lock.try_lock() {
-            Some(guard) => write!(f, "MutexIrq {{ data: {:?} }}", &*guard),
-            None => write!(f, "MutexIrq {{ <locked> }}"),
+        match self.try_lock() {
+            Some(guard) => write!(f, "SpinLockIrq {{ data: {:?} }}", &*guard),
+            None => write!(f, "SpinLockIrq {{ <locked> }}"),
         }
     }
 }
 
-impl<T: Default> Default for MutexIrq<T> {
-    fn default() -> MutexIrq<T> {
-        MutexIrq::new(Default::default())
+impl<T: Default> Default for SpinLockIrq<T> {
+    fn default() -> Self {
+        Self::new(Default::default())
     }
 }
 
-impl<'a, T: ?Sized> Deref for MutexGuardIrq<'a, T> {
+impl<T: ?Sized> Deref for SpinLockIrqGuard<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &T {
-        &(self.guard)
+        &self.guard
     }
 }
 
-impl<'a, T: ?Sized> DerefMut for MutexGuardIrq<'a, T> {
+impl<T: ?Sized> DerefMut for SpinLockIrqGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         &mut self.guard
     }

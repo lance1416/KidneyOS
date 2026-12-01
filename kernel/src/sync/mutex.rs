@@ -6,17 +6,14 @@ use core::{
     ops::{Deref, DerefMut},
 };
 
-#[cfg(feature = "ticket_mutex")]
 type InnerMutex<T> = TicketMutex<T>;
-#[cfg(feature = "ticket_mutex")]
 type InnerMutexGuard<'a, T> = TicketMutexGuard<'a, T>;
 
-#[cfg(not(feature = "ticket_mutex"))]
-type InnerMutex<T> = TicketMutex<T>;
-#[cfg(not(feature = "ticket_mutex"))]
-type InnerMutexGuard<'a, T> = TicketMutexGuard<'a, T>;
-
-/// A lock that provides mutually exclusive data access.
+/// A plain spinlock (a ticket lock) that does **not** mask interrupts.
+///
+/// Use it only for data that no interrupt handler ever touches, and only if a
+/// sleep lock doesn't fit (see `docs/kernel-locking.md`). An interrupt handler
+/// that took it while the interrupted thread held it would spin forever.
 pub struct Mutex<T: ?Sized> {
     inner: InnerMutex<T>,
 }

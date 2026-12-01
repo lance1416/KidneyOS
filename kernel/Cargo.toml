@@ -12,10 +12,6 @@ nom.workspace = true
 spin = { workspace = true, features = ["spin_mutex"] }
 zerocopy.workspace = true
 
-[features]
-default = ["ticket_mutex"]
-ticket_mutex = []
-
 [dev-dependencies]
 flate2 = "1.1.10"
 
