@@ -147,6 +147,22 @@ static SHIFTED_KEYMAP: &[Keymap] = &[
     },
 ];
 
+/// Extended keys (scancodes with the 0xE0 prefix) that produce characters.
+static EXTENDED_KEYMAP: &[Keymap] = &[
+    Keymap {
+        first_scancode: 0xE01C,
+        chars: "\r",
+    }, // Keypad Enter
+    Keymap {
+        first_scancode: 0xE035,
+        chars: "/",
+    }, // Keypad /
+    Keymap {
+        first_scancode: 0xE053,
+        chars: "\x7F",
+    }, // Delete
+];
+
 pub fn on_keyboard_interrupt() {
     // Modifier keys
     let shift: bool = L_SHIFT.load(Relaxed) || R_SHIFT.load(Relaxed);
@@ -185,21 +201,7 @@ pub fn on_keyboard_interrupt() {
     }
 
     // Handle the key
-    let c = map_key(INVARIANT_KEYMAP, code)
-        .or_else(|| {
-            if !shift {
-                map_key(UNSHIFTED_KEYMAP, code)
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
-            if shift {
-                map_key(SHIFTED_KEYMAP, code)
-            } else {
-                None
-            }
-        });
+    let c = key_byte(code, shift);
 
     if let Some(mut c) = c {
         if release {
@@ -229,19 +231,53 @@ pub fn on_keyboard_interrupt() {
     }
 }
 
+/// The byte that the key `code` (a key press, with any 0xE0 prefix) produces,
+/// in upper case for letters, or `None` for keys that produce none.
+fn key_byte(code: u16, shift: bool) -> Option<u8> {
+    let case_keymap = if shift {
+        SHIFTED_KEYMAP
+    } else {
+        UNSHIFTED_KEYMAP
+    };
+    map_key(INVARIANT_KEYMAP, code)
+        .or_else(|| map_key(EXTENDED_KEYMAP, code))
+        .or_else(|| map_key(case_keymap, code))
+}
+
 /// Scans the array of keymaps `k` for `scancode`.
-// Keymap strings are short static tables, so their length fits in u16. Kept as
-// a cast since this runs in the keyboard interrupt handler.
-#[allow(clippy::cast_possible_truncation)]
 fn map_key(k: &[Keymap], scancode: u16) -> Option<u8> {
-    for keymap in k {
-        if keymap.first_scancode != 0
-            && scancode >= keymap.first_scancode
-            && scancode < keymap.first_scancode + keymap.chars.len() as u16
-        {
-            let character = keymap.chars.as_bytes()[(scancode - keymap.first_scancode) as usize];
-            return Some(character);
-        }
+    k.iter().find_map(|keymap| {
+        let index = scancode.checked_sub(keymap.first_scancode)?;
+        keymap.chars.as_bytes().get(usize::from(index)).copied()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_byte;
+
+    /// The extended keys keep their 0xE0 prefix (so that right Alt and Ctrl
+    /// are told apart from the left ones), and still produce their bytes.
+    #[test]
+    fn extended_keys() {
+        assert_eq!(key_byte(0xE01C, false), Some(b'\r'), "keypad Enter");
+        assert_eq!(key_byte(0xE053, false), Some(0x7F), "Delete");
+        assert_eq!(key_byte(0xE035, false), Some(b'/'), "keypad /");
+        assert_eq!(key_byte(0xE035, true), Some(b'/'), "keypad / with Shift");
+        // Right Ctrl and Alt produce no byte.
+        assert_eq!(key_byte(0xE01D, false), None);
+        assert_eq!(key_byte(0xE038, false), None);
     }
-    None
+
+    #[test]
+    fn ordinary_keys() {
+        assert_eq!(key_byte(0x1C, false), Some(b'\r'), "Enter");
+        assert_eq!(key_byte(0x1E, false), Some(b'A'));
+        assert_eq!(key_byte(0x02, false), Some(b'1'));
+        assert_eq!(key_byte(0x02, true), Some(b'!'));
+        assert_eq!(key_byte(0x35, false), Some(b'/'));
+        assert_eq!(key_byte(0x35, true), Some(b'?'));
+        // Left Shift.
+        assert_eq!(key_byte(0x2A, false), None);
+    }
 }
