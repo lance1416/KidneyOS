@@ -203,32 +203,6 @@ impl From<Errno> for i32 {
     }
 }
 
-// Deprecated aliases of the `Errno` values, until their callers move to it.
-// (cbindgen leaves them out: in C, the enum's constants have these names.)
-pub const ENOENT: isize = Errno::ENOENT as isize;
-pub const EIO: isize = Errno::EIO as isize;
-pub const ENOEXEC: isize = Errno::ENOEXEC as isize;
-pub const EBADF: isize = Errno::EBADF as isize;
-pub const ENOMEM: isize = Errno::ENOMEM as isize;
-pub const EFAULT: isize = Errno::EFAULT as isize;
-pub const EBUSY: isize = Errno::EBUSY as isize;
-pub const EEXIST: isize = Errno::EEXIST as isize;
-pub const EXDEV: isize = Errno::EXDEV as isize;
-pub const ENODEV: isize = Errno::ENODEV as isize;
-pub const ENOTDIR: isize = Errno::ENOTDIR as isize;
-pub const EISDIR: isize = Errno::EISDIR as isize;
-pub const EINVAL: isize = Errno::EINVAL as isize;
-pub const EMFILE: isize = Errno::EMFILE as isize;
-pub const ENOSPC: isize = Errno::ENOSPC as isize;
-pub const ESPIPE: isize = Errno::ESPIPE as isize;
-pub const EROFS: isize = Errno::EROFS as isize;
-pub const EMLINK: isize = Errno::EMLINK as isize;
-pub const EPIPE: isize = Errno::EPIPE as isize;
-pub const ERANGE: isize = Errno::ERANGE as isize;
-pub const ENOSYS: isize = Errno::ENOSYS as isize;
-pub const ENOTEMPTY: isize = Errno::ENOTEMPTY as isize;
-pub const ELOOP: isize = Errno::ELOOP as isize;
-
 pub const SYS_EXIT: usize = 0x1;
 pub const SYS_FORK: usize = 0x2;
 pub const SYS_READ: usize = 0x3;
