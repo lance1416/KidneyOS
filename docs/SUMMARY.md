@@ -11,6 +11,7 @@
     - [macOS](./building/macos.md)
 - [Useful Tools](./useful-tools.md)
 - [From Bootloader to `main`](./bootloader-to-main.md)
+- [Kernel Locking](./kernel-locking.md)
 - [Modernization Plan](./modernization-plan.md)
 
 # Assignments

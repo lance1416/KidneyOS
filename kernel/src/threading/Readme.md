@@ -182,9 +182,15 @@ Implementing this will be an assignment that students must tackle.
 The simple interface provides the kernel with three main touch points:
 
 * `push` for adding a TCB into the scheduler.
-* `pop_runnable` for retrieving the next TCB to run (one that is not blocked).
+* `pop` for retrieving the next TCB to run.
 * `remove` for killing a thread within the scheduler.
     * This must use the thread ID rather than a TCB due to our (and Rust's) [ownership rules](#ownership-of-threads).
+
+The policy (for example, the [FIFOScheduler](./scheduling/fifo_scheduler.rs)) only ever holds ready threads.
+The kernel wraps it in [`ThreadQueues`](./scheduling/thread_queues.rs), which keeps blocked threads in a separate set.
+A thread that blocks (`thread_sleep`) goes into that set, and `thread_wakeup` moves it back to the policy.
+A wakeup that comes before the thread sleeps is remembered, so the thread does not sleep at all.
+Threads that wait for something use a `WaitQueue` (see [Kernel Locking](../../../docs/kernel-locking.md)), and threads that wait for a time use `timer::sleep`.
 
 The intentionally bare interface provides ample opportunity for different schedulers behind the scenes.
 Notably, students will likely be implementing a MLFQ or similar scheduler.
