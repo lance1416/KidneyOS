@@ -76,3 +76,53 @@ macro_rules! bitfield {
         }
     };
 }
+
+#[cfg(test)]
+mod tests {
+    use super::BitArray;
+
+    #[test]
+    fn single_bits() {
+        let bits = BitArray(0b1010_u8);
+        assert!(!bits.get(0));
+        assert!(bits.get(1));
+        assert!(bits.get(3));
+        assert!(!bits.get(7));
+        assert_eq!(bits.with(true, 0).load(), 0b1011);
+        assert_eq!(bits.with(false, 1).load(), 0b1000);
+        assert_eq!(bits.with(true, 1).load(), 0b1010, "setting a set bit");
+        assert_eq!(BitArray(0_u64).with(true, 63).load(), 1 << 63);
+        assert!(BitArray(u64::MAX).get(63));
+    }
+
+    #[test]
+    fn ranges_are_inclusive() {
+        let bits = BitArray(0xABCD_u16);
+        assert_eq!(bits.get_range(0, 3), 0xD);
+        assert_eq!(bits.get_range(4, 11), 0xBC);
+        assert_eq!(bits.get_range(12, 15), 0xA);
+        assert_eq!(bits.get_range(0, 15), 0xABCD);
+        assert_eq!(bits.with_range(0x5, 4, 7).load(), 0xAB5D);
+        // Values wider than the range are cut to fit.
+        assert_eq!(bits.with_range(0xFF, 0, 3).load(), 0xABCF);
+        assert_eq!(BitArray(0_u32).with_range(0x3, 30, 31).load(), 0xC000_0000);
+    }
+
+    crate::bitfield!(
+        Entry, u8
+        { (u8, kind, 4, 6) }
+        { (present, 0), (dirty, 7) }
+    );
+
+    #[test]
+    fn bitfields() {
+        let entry = Entry::default().with_present(true).with_kind(5);
+        assert!(entry.present());
+        assert!(!entry.dirty());
+        assert_eq!(entry.kind(), 5);
+        assert_eq!(entry.load(), 0b0101_0001);
+        let entry = Entry::new(0xFF).with_kind(0);
+        assert_eq!(entry.load(), 0b1000_1111);
+        assert!(entry.dirty());
+    }
+}
