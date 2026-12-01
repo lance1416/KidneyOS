@@ -133,7 +133,13 @@ fn arg_i32(arg: usize) -> i32 {
 /// Encodes a system call's result for user mode: the value, or `-errno`.
 pub fn encode(result: Result<usize, Errno>) -> isize {
     match result {
-        Ok(value) => value.cast_signed(),
+        Ok(value) => {
+            // A value above isize::MAX would read as an error in user mode.
+            // The handlers return counts, offsets, fds, pids and user
+            // addresses, which are all smaller.
+            debug_assert!(value <= isize::MAX as usize);
+            value.cast_signed()
+        }
         Err(errno) => errno.to_result(),
     }
 }
