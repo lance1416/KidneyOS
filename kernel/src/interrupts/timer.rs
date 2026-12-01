@@ -130,6 +130,58 @@ impl SleepQueue {
     }
 }
 
+/// `KIDNEYOS_TEST=sleep`: two kernel threads sleep for different times and
+/// must wake in deadline order. The long sleeper starts first, so only the
+/// sleep queue (not the order the threads went to sleep in) puts the short
+/// one first.
+#[cfg(not(test))]
+pub mod sleep_test {
+    use super::{sleep, ticks, ticks_for};
+    use crate::interrupts::{intr_disable, intr_enable};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use core::time::Duration;
+    use kidneyos_shared::println;
+
+    /// How many of the threads have woken.
+    static WOKEN: AtomicUsize = AtomicUsize::new(0);
+    static FAILED: AtomicBool = AtomicBool::new(false);
+
+    /// Sleeps for 1 s; it must wake second.
+    pub extern "C" fn long() -> i32 {
+        run("long", Duration::from_millis(1000), 1)
+    }
+
+    /// Sleeps for 250 ms; it must wake first.
+    pub extern "C" fn short() -> i32 {
+        run("short", Duration::from_millis(250), 0)
+    }
+
+    fn run(name: &str, duration: Duration, expected_place: usize) -> i32 {
+        let start = ticks();
+        sleep(duration);
+        let slept = ticks() - start;
+        let place = WOKEN.fetch_add(1, Ordering::Relaxed);
+
+        let ok = place == expected_place && slept >= ticks_for(duration);
+        if !ok {
+            FAILED.store(true, Ordering::Relaxed);
+        }
+
+        // Don't interleave with what other threads print.
+        intr_disable();
+        println!(
+            "KIDNEYOS_TEST=sleep: the {name} sleeper woke after {slept} ticks, in place {place}"
+        );
+        if !ok {
+            println!("KIDNEYOS_TEST=sleep: failed: the {name} sleeper woke wrongly");
+        } else if place == 1 && !FAILED.load(Ordering::Relaxed) {
+            println!("KIDNEYOS_TEST=sleep: passed");
+        }
+        intr_enable();
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

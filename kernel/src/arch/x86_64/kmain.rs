@@ -7,10 +7,11 @@ use super::{
 };
 use crate::{
     INIT_PROGRAMS,
-    interrupts::{intr_disable, intr_enable, pic},
+    interrupts::{intr_disable, intr_enable, pic, timer},
     kernel_allocator,
     paging::{PageManager, PageManagerDefault},
     start_kernel,
+    threading::thread_functions::ThreadFunction,
 };
 use core::{
     hint::spin_loop,
@@ -97,6 +98,8 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     match TEST {
         None | Some("") => {}
         Some("pagefault") => page_fault_test(),
+        // Its kernel threads start below.
+        Some("sleep") => {}
         // These only choose the init programs, see the Makefile.
         Some("usergp" | "protfault" | "badsyscall") => {}
         Some(test) => panic!("unknown KIDNEYOS_TEST {test:?}"),
@@ -125,11 +128,11 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         println!("PIT set up!");
     }
 
-    start_kernel(
-        page_manager,
-        INIT_PROGRAMS,
-        &[preemption_test, preemption_test],
-    )
+    let kernel_threads: &[ThreadFunction] = match TEST {
+        Some("sleep") => &[timer::sleep_test::long, timer::sleep_test::short],
+        _ => &[preemption_test, preemption_test],
+    };
+    start_kernel(page_manager, INIT_PROGRAMS, kernel_threads)
 }
 
 /// Lets user programs use SSE (every x86_64 CPU has it): CR0.EM off (no x87
