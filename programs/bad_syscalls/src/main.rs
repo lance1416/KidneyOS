@@ -8,10 +8,12 @@
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
-use kidneyos_syscalls::defs::{Dirent, EFAULT, EINVAL, ENOSYS, O_CREATE, PROT_READ};
+use kidneyos_syscalls::defs::{
+    CLOCK_MONOTONIC, Dirent, EBADF, EFAULT, EINVAL, ENOSYS, Errno, O_CREATE, PROT_READ,
+};
 use kidneyos_syscalls::{
-    Timespec, close, dup, dup2, exit, fork, getdents, getrandom, mmap, nanosleep, open, pipe, read,
-    write,
+    Pid, Timespec, clock_gettime, close, dup, dup2, exit, fork, getdents, getpid, getrandom, mmap,
+    nanosleep, open, pipe, read, waitpid, write,
 };
 
 /// The end of the user stack, above which nothing is mapped.
@@ -30,6 +32,12 @@ fn check(number: i32, passed: bool) {
 
 fn is_error(result: i32, error: isize) -> bool {
     isize::try_from(result).is_ok_and(|result| result == -error)
+}
+
+/// Whether `pid`, as returned by a stub that returns a `Pid`, is `-error`
+/// (truncated to the `Pid`'s width).
+fn is_pid_error(pid: Pid, error: Errno) -> bool {
+    pid == error.to_result() as Pid
 }
 
 fn check_getrandom() {
@@ -102,6 +110,35 @@ fn check_dup2() {
     check(22, read(other, &raw mut byte, 1) == 1 && byte == b'z');
 }
 
+fn check_waitpid() {
+    let mut status = 0;
+    // No such process (there are only a few), and not its own child.
+    check(
+        23,
+        is_pid_error(waitpid(Pid::MAX, &raw mut status, 0), Errno::ECHILD),
+    );
+    check(
+        24,
+        is_pid_error(waitpid(getpid(), &raw mut status, 0), Errno::ECHILD),
+    );
+}
+
+fn check_clock_gettime() {
+    let mut time = Timespec::default();
+    check(25, is_error(clock_gettime(99, &raw mut time), EINVAL));
+    // CLOCK_MONOTONIC is a usize, the stub's clock_id an int.
+    let monotonic = i32::try_from(CLOCK_MONOTONIC).unwrap_or(-1);
+    check(26, is_error(clock_gettime(monotonic, null_mut()), EFAULT));
+    check(27, clock_gettime(monotonic, &raw mut time) == 0);
+}
+
+fn check_dup2_bounds() {
+    // Past the largest descriptor, and negative.
+    check(28, is_error(dup2(0, 1024), EBADF));
+    check(29, is_error(dup2(0, -1), EBADF));
+    check(30, dup2(0, 1023) == 0 && close(1023) == 0);
+}
+
 kidneyos_syscalls::entry_point!(main);
 
 extern "C" fn main() -> ! {
@@ -110,6 +147,9 @@ extern "C" fn main() -> ! {
     check_mmap();
     check_getdents();
     check_dup2();
+    check_waitpid();
+    check_clock_gettime();
+    check_dup2_bounds();
 
     exit(0);
 

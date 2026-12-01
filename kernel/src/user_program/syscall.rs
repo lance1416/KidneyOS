@@ -80,29 +80,35 @@ pub fn handler(call: &SyscallArgs) -> isize {
         SYS_MOUNT => mount(arg0 as _, arg1 as _, arg2 as _),
         SYS_SYNC => sync(),
         SYS_WAITPID => {
-            // Intentional: the pid argument is truncated to `Pid`.
-            #[allow(clippy::cast_possible_truncation)]
-            let wait_pid = arg0 as Pid;
-
+            // There is no process with a pid that doesn't fit, and a process
+            // isn't its own child.
+            let Ok(wait_pid) = Pid::try_from(arg0) else {
+                return Errno::ECHILD.to_result();
+            };
             if wait_pid == running_thread_pid() {
-                return -1;
+                return Errno::ECHILD.to_result();
             }
 
-            let status_ptr = match unsafe { get_mut_from_user_space(arg1 as *mut i32) } {
-                Some(ptr) => ptr,
-                None => return -1,
+            // The status is optional.
+            let status_ptr = if arg1 == 0 {
+                None
+            } else {
+                match unsafe { get_mut_from_user_space(arg1 as *mut i32) } {
+                    Some(ptr) => Some(ptr),
+                    None => return -EFAULT,
+                }
             };
 
             let system = unwrap_system();
             let pcb_ref = match system.process.table.get(wait_pid) {
                 Some(pcb) => pcb,
-                None => return -1, // Process with wait_pid doesnt exist
+                None => return Errno::ECHILD.to_result(),
             };
             let mut parent_pcb = pcb_ref.lock();
 
-            // Can't wait on a thread that alreay has a child waiting
+            // Someone else is waiting for it already.
             if parent_pcb.waiting_thread.is_some() {
-                return -1;
+                return Errno::ECHILD.to_result();
             }
 
             parent_pcb.waiting_thread = Some(running_thread_tid());
@@ -121,7 +127,9 @@ pub fn handler(call: &SyscallArgs) -> isize {
             let exit_code = parent_pcb
                 .exit_code
                 .expect("loop only exits once exit_code is set");
-            *status_ptr = (exit_code & 0xff) << 8;
+            if let Some(status_ptr) = status_ptr {
+                *status_ptr = (exit_code & 0xff) << 8;
+            }
 
             let parent_pid = parent_pcb.pid;
             system.process.table.remove(parent_pid);
@@ -168,13 +176,13 @@ pub fn handler(call: &SyscallArgs) -> isize {
             let timespec = match arg0 {
                 CLOCK_REALTIME => get_rtc(),
                 CLOCK_MONOTONIC => get_tsc(),
-                _ => return -1, // Only supporting realtime and monotonic for now
+                _ => return -EINVAL, // Only supporting realtime and monotonic for now
             };
 
             let Some(timespec_ptr) =
                 (unsafe { get_mut_from_user_space(arg1 as *mut kidneyos_syscalls::Timespec) })
             else {
-                return -1;
+                return -EFAULT;
             };
 
             *timespec_ptr = timespec;

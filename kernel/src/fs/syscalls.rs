@@ -2,7 +2,7 @@
 // Here we should be fine since we are checking the validity of pointers.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use crate::fs::fs_manager::RootFileSystem;
+use crate::fs::fs_manager::{MAX_OPEN_FILES, RootFileSystem};
 use crate::fs::{
     FileDescriptor, ProcessFileDescriptor,
     fs_manager::{Mode, SeekFrom},
@@ -389,7 +389,12 @@ pub fn dup2(old: isize, new: isize) -> isize {
         return -EBADF;
     };
 
-    let Ok(new) = FileDescriptor::try_from(new) else {
+    // Like the descriptors that open and dup make, `new` must be in
+    // 0..MAX_OPEN_FILES.
+    let Some(new) = FileDescriptor::try_from(new)
+        .ok()
+        .filter(|&new| u16::try_from(new).is_ok_and(|new| new < MAX_OPEN_FILES))
+    else {
         return -EBADF;
     };
 
