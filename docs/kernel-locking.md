@@ -91,20 +91,61 @@ Take locks in this order (top first). Never take a lock above one you hold.
 2. The process table (`RwLock`), then a process's `ProcessControlBlock`
    (`Mutex`)
 3. The waiters of a `WaitQueue`, or the timer's `SLEEPERS` (`SpinLockIrq`)
-4. `running_thread` (`SpinLockIrq`)
+4. `running_thread` (`SpinLockIrq`; the running TCB, which holds its
+   `PageManager`)
 5. `scheduler` (`SpinLockIrq`)
-6. The kernel heap allocator (interrupts off). Anything may allocate, so it
-   is always last.
+6. The memory allocators: the kernel heap (interrupts off), and `FRAMES` and
+   `KERNEL_PAGES`. Anything may allocate, so they are always last.
+
+### `running_thread` and `scheduler` are leaf locks
+
+While you hold `running_thread`, you may take only `scheduler` and the memory
+allocators. While you hold `scheduler`, you may take only the memory
+allocators. Never block while you hold either of them.
+
+The scheduler code follows this rule:
+
+- `thread_wakeup` (and so `wake_one` and `wake_all`) holds `running_thread`
+  and then `scheduler`, to move the thread from the blocked set to the ready
+  queue (or to record the wakeup of the running thread). It allocates only.
+- `scheduler_yield` holds `scheduler` only to pop the next thread.
+- `switch_threads` takes `running_thread` to take the running TCB out, and
+  after the switch takes `running_thread` and then `scheduler` one at a time,
+  with interrupts off. It frees a dying thread with no lock held.
+- `stop_thread` releases `scheduler` before it frees the stopped thread.
 
 Notes:
 
-- `thread_wakeup` (and so `wake_one` and `wake_all`) takes `running_thread`
-  and then `scheduler`. A `WaitQueue` wakes its waiters while it holds its own
-  lock, so the waiters' lock comes before both.
+- A `WaitQueue` wakes its waiters while it holds its own lock, so the
+  waiters' lock comes before `running_thread` and `scheduler`.
 - The timer interrupt takes `SLEEPERS` only to remove the next expired
   sleeper. It releases it before it calls `thread_wakeup`.
-- The context switch (`switch_threads`) takes `running_thread` and
-  `scheduler` one at a time, with interrupts off.
+
+### Page faults in user memory
+
+A page fault on a user page (`mem::vma::fault_in_user_page`) can come while
+the kernel copies to or from user memory, so it must not need a lock that the
+faulting code holds. It works in four steps:
+
+1. It locks the PCB only to copy the VMA's backing information, then
+   releases it.
+2. It allocates and fills the frame. For a memory-mapped file, it takes only
+   the `root_filesystem` lock.
+3. It locks the PCB and then `running_thread` to install the page.
+4. It checks the VMA again, and does not install the page if another fault
+   mapped it in the meantime.
+
+From this:
+
+- No code may hold the PCB lock or the `running_thread` lock and then take
+  the `root_filesystem` lock.
+- No code may touch a memory-mapped user page while it holds the
+  `root_filesystem`, PCB or `running_thread` lock: the fault would deadlock.
+  The user-copy work of WS-A removes the violations that exist now (`read`,
+  `getdents`, `lseek64` and `fstat`).
+- `VMAInfo` and `VMAList` are not `Clone`, because a clone takes the
+  `root_filesystem` lock and a caller would do it under the PCB lock. A
+  future `fork` must take the `root_filesystem` lock first.
 
 ## Known exceptions
 
