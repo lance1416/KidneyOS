@@ -234,8 +234,8 @@ PROGRAM_TESTS += frame_leak
 PROGRAM_TEST_INIT_frame_leak := frame_leak
 PROGRAM_TEST_EXPECT_frame_leak := 'exited with code 0'
 PROGRAM_TEST_QEMU_FLAGS_frame_leak := -m 64M
-# The C file system tests. mmap reads only the first page it maps, and exits
-# with 0 only if that page holds what it wrote.
+# The C file system tests. mmap maps a file of several pages, each with its
+# own content, and exits with 0 only if every page reads back what it wrote.
 PROGRAM_TESTS += basic mmap
 PROGRAM_TEST_INIT_basic := basic
 PROGRAM_TEST_EXPECT_basic := 'exited with code 0'
