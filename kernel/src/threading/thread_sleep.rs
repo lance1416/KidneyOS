@@ -15,6 +15,11 @@ pub fn thread_sleep() {
 /// Makes the thread `tid` runnable if it is blocked, and otherwise makes its
 /// next [`thread_sleep`] return at once. Does nothing if it doesn't exist.
 pub fn thread_wakeup(tid: Tid) {
+    wake_thread(tid);
+}
+
+/// Like [`thread_wakeup`], but returns whether the thread exists.
+pub fn wake_thread(tid: Tid) -> bool {
     let _guard = hold_interrupts(IntrLevel::IntrOff);
     let threads = &unwrap_system().threads;
 
@@ -23,16 +28,19 @@ pub fn thread_wakeup(tid: Tid) {
         && tcb.tid == tid
     {
         tcb.wake_pending = true;
-        return;
+        return true;
     }
 
-    if let Some(tcb) = threads.scheduler.lock().get_mut(tid) {
-        if tcb.status == ThreadStatus::Blocked {
-            tcb.status = ThreadStatus::Ready;
-        } else {
-            tcb.wake_pending = true;
-        }
+    let mut scheduler = threads.scheduler.lock();
+    let Some(tcb) = scheduler.get_mut(tid) else {
+        return false;
+    };
+    if tcb.status == ThreadStatus::Blocked {
+        tcb.status = ThreadStatus::Ready;
+    } else {
+        tcb.wake_pending = true;
     }
+    true
 }
 
 /// Returns whether a wakeup is pending for the running thread, and clears it.

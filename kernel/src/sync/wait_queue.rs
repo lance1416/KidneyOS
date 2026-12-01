@@ -1,0 +1,197 @@
+//! [`WaitQueue`]: the one way for a thread to block until something happens.
+//!
+//! The sleep locks ([`SleepMutex`](super::mutex::sleep::SleepMutex),
+//! [`RwLock`](super::rwlock::sleep::RwLock) and
+//! [`Semaphore`](super::semaphore::Semaphore)) are built on it. It is in turn
+//! built on [`thread_sleep`] and [`thread_wakeup`], which don't lose a wakeup
+//! that comes between a thread joining the queue and going to sleep.
+
+use crate::interrupts::mutex_irq::SpinLockIrq;
+use crate::system::running_thread_tid;
+use crate::threading::process::Tid;
+use crate::threading::thread_sleep::{thread_sleep, wake_thread};
+use alloc::collections::VecDeque;
+
+/// Threads waiting for a condition, woken in the order they started waiting.
+///
+/// Thread context only (waiting blocks); [`wake_one`](Self::wake_one) and
+/// [`wake_all`](Self::wake_all) may also be called from interrupt handlers.
+pub struct WaitQueue {
+    waiters: SpinLockIrq<WaitList>,
+}
+
+impl WaitQueue {
+    pub const fn new() -> Self {
+        Self {
+            waiters: SpinLockIrq::new(WaitList::new()),
+        }
+    }
+
+    /// Blocks the running thread until `condition` returns true.
+    ///
+    /// `condition` is checked first, and again each time the thread is woken
+    /// (or wakes for another reason). It is called with this queue's lock held
+    /// and interrupts masked, so it must be short and must not block; it is
+    /// where the waiter takes what it waited for (for example, a lock),
+    /// atomically with the check. Whoever makes `condition` true must call
+    /// [`wake_one`](Self::wake_one) or [`wake_all`](Self::wake_all) afterwards.
+    pub fn wait_until(&self, mut condition: impl FnMut() -> bool) {
+        let me = running_thread_tid();
+        loop {
+            {
+                let mut waiters = self.waiters.lock();
+                if condition() {
+                    // Still queued if this thread woke for another reason.
+                    waiters.remove(me);
+                    return;
+                }
+                waiters.push(me);
+            }
+            // A wakeup that comes after the lock is released, but before this
+            // thread sleeps, makes `thread_sleep` return at once.
+            thread_sleep();
+        }
+    }
+
+    /// Wakes the thread that has waited longest, if any. Returns whether
+    /// there was one.
+    pub fn wake_one(&self) -> bool {
+        self.waiters.lock().wake_one(wake_thread).is_some()
+    }
+
+    /// Wakes every waiting thread, and returns how many there were.
+    pub fn wake_all(&self) -> usize {
+        self.waiters.lock().wake_all(wake_thread)
+    }
+}
+
+impl Default for WaitQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The bookkeeping of a [`WaitQueue`]: the waiting threads in arrival order.
+/// It doesn't block or wake anything itself, so that it can be tested on the
+/// host.
+#[derive(Debug, Default)]
+pub struct WaitList {
+    waiters: VecDeque<Tid>,
+}
+
+impl WaitList {
+    pub const fn new() -> Self {
+        Self {
+            waiters: VecDeque::new(),
+        }
+    }
+
+    /// Adds `tid` at the end, unless it is waiting already (it keeps its
+    /// place then).
+    pub fn push(&mut self, tid: Tid) {
+        if !self.waiters.contains(&tid) {
+            self.waiters.push_back(tid);
+        }
+    }
+
+    /// Removes `tid` if it is waiting, and returns whether it was.
+    pub fn remove(&mut self, tid: Tid) -> bool {
+        let position = self.waiters.iter().position(|&waiter| waiter == tid);
+        position.map(|index| self.waiters.remove(index)).is_some()
+    }
+
+    /// Takes waiters from the front and passes them to `wake` until it
+    /// returns true (it returns false for a thread that no longer exists,
+    /// which is dropped). Returns the thread woken.
+    pub fn wake_one(&mut self, mut wake: impl FnMut(Tid) -> bool) -> Option<Tid> {
+        while let Some(tid) = self.waiters.pop_front() {
+            if wake(tid) {
+                return Some(tid);
+            }
+        }
+        None
+    }
+
+    /// Passes every waiter to `wake`, in order, and empties the list.
+    /// Returns how many `wake` accepted.
+    pub fn wake_all(&mut self, mut wake: impl FnMut(Tid) -> bool) -> usize {
+        self.waiters.drain(..).filter(|&tid| wake(tid)).count()
+    }
+
+    #[cfg(test)]
+    fn tids(&self) -> alloc::vec::Vec<Tid> {
+        self.waiters.iter().copied().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    fn list(tids: &[Tid]) -> WaitList {
+        let mut list = WaitList::new();
+        for &tid in tids {
+            list.push(tid);
+        }
+        list
+    }
+
+    #[test]
+    fn push_keeps_arrival_order_and_ignores_duplicates() {
+        let mut waiters = list(&[3, 1, 2]);
+        waiters.push(1);
+        assert_eq!(waiters.tids(), [3, 1, 2]);
+    }
+
+    #[test]
+    fn wake_one_wakes_the_oldest_waiter() {
+        let mut waiters = list(&[3, 1, 2]);
+        let mut woken = Vec::new();
+        let mut wake = |tid| {
+            woken.push(tid);
+            true
+        };
+        assert_eq!(waiters.wake_one(&mut wake), Some(3));
+        assert_eq!(waiters.wake_one(&mut wake), Some(1));
+        assert_eq!(woken, [3, 1]);
+        assert_eq!(waiters.tids(), [2]);
+    }
+
+    #[test]
+    fn wake_one_on_an_empty_list_wakes_nothing() {
+        let mut waiters = WaitList::new();
+        assert_eq!(waiters.wake_one(|_| panic!("nothing to wake")), None);
+    }
+
+    #[test]
+    fn wake_one_skips_threads_that_are_gone() {
+        // A thread that was killed while waiting mustn't take the wakeup.
+        let mut waiters = list(&[5, 6, 7]);
+        assert_eq!(waiters.wake_one(|tid| tid != 5), Some(6));
+        assert_eq!(waiters.tids(), [7]);
+        assert_eq!(waiters.wake_one(|_| false), None);
+        assert!(waiters.tids().is_empty());
+    }
+
+    #[test]
+    fn wake_all_wakes_everyone_in_order() {
+        let mut waiters = list(&[4, 2, 9]);
+        let mut woken = Vec::new();
+        let count = waiters.wake_all(|tid| {
+            woken.push(tid);
+            tid != 2
+        });
+        assert_eq!(woken, [4, 2, 9]);
+        assert_eq!(count, 2);
+        assert!(waiters.tids().is_empty());
+    }
+
+    #[test]
+    fn remove_takes_a_waiter_out() {
+        let mut waiters = list(&[1, 2, 3]);
+        assert!(waiters.remove(2));
+        assert!(!waiters.remove(2));
+        assert_eq!(waiters.tids(), [1, 3]);
+    }
+}
