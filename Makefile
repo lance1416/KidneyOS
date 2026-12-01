@@ -233,6 +233,13 @@ PROGRAM_TESTS += frame_leak
 PROGRAM_TEST_INIT_frame_leak := frame_leak
 PROGRAM_TEST_EXPECT_frame_leak := 'exited with code 0'
 PROGRAM_TEST_QEMU_FLAGS_frame_leak := -m 64M
+# The C file system tests. mmap reads only the first page it maps, and exits
+# with 0 only if that page holds what it wrote.
+PROGRAM_TESTS += basic mmap
+PROGRAM_TEST_INIT_basic := basic
+PROGRAM_TEST_EXPECT_basic := 'exited with code 0'
+PROGRAM_TEST_INIT_mmap := mmap
+PROGRAM_TEST_EXPECT_mmap := 'exited with code 0'
 
 .PHONY: smoke-programs
 smoke-programs: $(DISK) $(RUST_PROGRAMS_DIR)/sse ## Boot with each user program test as init, and check its result
