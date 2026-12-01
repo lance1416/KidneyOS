@@ -139,9 +139,10 @@ mod stubs {
         unsafe { raw::exit(code) }
     }
 
+    /// Returns the child's pid (a `pid_t`), or `-errno`.
     #[unsafe(no_mangle)]
-    pub extern "C" fn fork() -> Pid {
-        result_pid(unsafe { syscall0(SYS_FORK) })
+    pub extern "C" fn fork() -> i32 {
+        result_i32(unsafe { syscall0(SYS_FORK) })
     }
 
     #[unsafe(no_mangle)]
@@ -252,16 +253,11 @@ mod stubs {
         })
     }
 
+    /// Takes and returns a `pid_t`, as in POSIX: the pid that exited, or
+    /// `-errno`.
     #[unsafe(no_mangle)]
-    pub extern "C" fn waitpid(pid: Pid, stat: *mut i32, options: i32) -> Pid {
-        result_pid(unsafe {
-            syscall3(
-                SYS_WAITPID,
-                usize::from(pid),
-                stat as usize,
-                arg_i32(options),
-            )
-        })
+    pub extern "C" fn waitpid(pid: i32, stat: *mut i32, options: i32) -> i32 {
+        result_i32(unsafe { syscall3(SYS_WAITPID, arg_i32(pid), stat as usize, arg_i32(options)) })
     }
 
     #[unsafe(no_mangle)]

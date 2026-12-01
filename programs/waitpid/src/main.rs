@@ -20,7 +20,7 @@ const EXPECTED_EXIT_CODE: i32 = 1;
 /// Waiting on a child of its own (the commented-out code below) needs fork,
 /// which the kernel doesn't implement yet.
 extern "C" fn main() -> ! {
-    let child = kidneyos_syscalls::getpid() + 1;
+    let child = i32::from(kidneyos_syscalls::getpid()) + 1;
     let mut status: i32 = 0;
     let waited = kidneyos_syscalls::waitpid(child, &mut status, 0);
 

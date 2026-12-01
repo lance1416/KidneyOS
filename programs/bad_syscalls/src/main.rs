@@ -44,12 +44,6 @@ fn is_mmap_error(result: *mut c_void, error: Errno) -> bool {
     result as isize == error.to_result()
 }
 
-/// Whether `pid`, as returned by a stub that returns a `Pid`, is `-error`
-/// (truncated to the `Pid`'s width).
-fn is_pid_error(pid: Pid, error: Errno) -> bool {
-    pid == error.to_result() as Pid
-}
-
 fn check_getrandom() {
     let mut buffer = [0i8; 16];
     let start = buffer.as_mut_ptr();
@@ -60,8 +54,7 @@ fn check_getrandom() {
 }
 
 fn check_unimplemented() {
-    // A Pid is unsigned, so the error comes back truncated.
-    check(3, is_pid_error(fork(), Errno::ENOSYS));
+    check(3, is_error(fork(), Errno::ENOSYS));
     let duration = Timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -142,11 +135,19 @@ fn check_waitpid() {
     // No such process (there are only a few), and not its own child.
     check(
         23,
-        is_pid_error(waitpid(Pid::MAX, &raw mut status, 0), Errno::ECHILD),
+        is_error(
+            waitpid(i32::from(Pid::MAX), &raw mut status, 0),
+            Errno::ECHILD,
+        ),
     );
+    // Negative pids (process groups) aren't supported.
+    check(62, is_error(waitpid(-1, &raw mut status, 0), Errno::ECHILD));
     check(
         24,
-        is_pid_error(waitpid(getpid(), &raw mut status, 0), Errno::ECHILD),
+        is_error(
+            waitpid(i32::from(getpid()), &raw mut status, 0),
+            Errno::ECHILD,
+        ),
     );
 }
 

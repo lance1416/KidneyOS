@@ -220,8 +220,6 @@ typedef enum Errno Errno;
 typedef int32_t Errno;
 #endif // __STDC_VERSION__ >= 202311L
 
-typedef uint16_t Pid;
-
 typedef struct Stat {
   uint32_t inode;
   uint32_t nlink;
@@ -259,9 +257,14 @@ typedef struct Timespec {
   int64_t tv_nsec;
 } Timespec;
 
+typedef uint16_t Pid;
+
 void exit(int32_t code);
 
-Pid fork(void);
+/**
+ * Returns the child's pid (a `pid_t`), or `-errno`.
+ */
+int32_t fork(void);
 
 int32_t read(int32_t fd, uint8_t *buffer, uintptr_t count);
 
@@ -304,7 +307,11 @@ int32_t unmount(const char *path);
 
 int32_t mount(const char *device, const char *target, const char *filesystem_type);
 
-Pid waitpid(Pid pid, int32_t *stat, int32_t options);
+/**
+ * Takes and returns a `pid_t`, as in POSIX: the pid that exited, or
+ * `-errno`.
+ */
+int32_t waitpid(int32_t pid, int32_t *stat, int32_t options);
 
 int32_t dup(int32_t fd);
 
