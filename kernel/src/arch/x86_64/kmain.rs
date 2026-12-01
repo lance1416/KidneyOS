@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     INIT_PROGRAMS,
-    interrupts::{intr_disable, intr_enable, pic, timer},
+    interrupts::{pic, timer},
     kernel_allocator,
     paging::{PageManager, PageManagerDefault},
     start_kernel,
@@ -18,11 +18,10 @@ use core::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use kidneyos_shared::{
+    console,
     mem::regions::PhysRegion,
     multiboot2::{EXPECTED_MAGIC, Info, InfoTag},
     println,
-    serial::serial_writer,
-    video_memory::video_memory_writer,
 };
 
 /// Set at build time with `make KIDNEYOS_TEST=...` to run one of
@@ -38,12 +37,7 @@ const PAGE_FAULT_TEST_ADDRESS: u64 = 0x0000_0BAD_BEEF_0128;
 /// the physical address of the multiboot2 boot information.
 #[unsafe(no_mangle)]
 extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
-    // SAFETY: Single core, interrupts disabled, nothing else is using the
-    // writers yet.
-    unsafe {
-        serial_writer().init();
-        video_memory_writer().clear_screen();
-    }
+    console::init();
 
     println!("KidneyOS x86_64: hello");
 
@@ -119,14 +113,14 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     // use is in the user half.
     unsafe { page_manager.load() };
 
+    println!("Setting up PIT");
     // SAFETY: Interrupts are still disabled (until the threads start), and
     // the IDT handles every IRQ.
     unsafe {
-        println!("Setting up PIT");
         pic::pic_remap(pic::PIC1_OFFSET, pic::PIC2_OFFSET);
         pic::init_pit();
-        println!("PIT set up!");
     }
+    println!("PIT set up!");
 
     let kernel_threads: &[ThreadFunction] = match TEST {
         Some("sleep") => &[timer::sleep_test::long, timer::sleep_test::short],
@@ -223,8 +217,7 @@ extern "C" fn preemption_test() -> i32 {
     }
     let waited = idt::ticks() - start;
 
-    // Don't interleave with what other threads print.
-    intr_disable();
+    // Each line is printed whole (the console lock masks interrupts).
     if waited > 0 {
         println!(
             "Preemption test: thread {me} was preempted while spinning, \
@@ -233,6 +226,5 @@ extern "C" fn preemption_test() -> i32 {
     } else {
         println!("Preemption test: thread {me} started after thread {other}");
     }
-    intr_enable();
     0
 }

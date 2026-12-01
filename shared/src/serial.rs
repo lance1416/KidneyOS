@@ -1,5 +1,14 @@
+//! Port I/O and the first serial port (COM1).
+//!
+//! The kernel reaches the serial writer through the console
+//! ([`crate::console`]), never directly.
+
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use core::{arch::asm, fmt};
 
+/// Writes to COM1. It only has state for initialization; the console owns
+/// the one instance.
 pub struct SerialWriter {
     initialized: bool,
 }
@@ -13,22 +22,32 @@ const LCR: u16 = IO_BASE + 3; // Line Control Register
 const MCR: u16 = IO_BASE + 4; // MODEM Control Register
 const LSR: u16 = IO_BASE + 5; // Line Status Register (read-only)
 
+/// Writes `byte` to I/O port `port`.
+///
 /// # Safety
 ///
-/// Wrapper for the assembly function out.
+/// Writing to a port can change the state of any device, so the caller must
+/// know what the device does with it.
 pub unsafe fn outb(port: u16, byte: u8) {
-    unsafe { asm!("out dx, al", in("dx") port, in("al") byte) }
+    // SAFETY: Per the caller. `out` touches no memory and no flags.
+    unsafe {
+        asm!("out dx, al", in("dx") port, in("al") byte, options(nomem, nostack, preserves_flags));
+    }
 }
 
+/// Reads a byte from I/O port `port`.
+///
 /// # Safety
 ///
-/// Wrapper for the assembly function in.
+/// Reading from a port can change the state of a device (for example, it
+/// takes a byte out of a FIFO), so the caller must know what the device does.
 pub unsafe fn inb(port: u16) -> u8 {
+    let res: u8;
+    // SAFETY: Per the caller. `in` touches no memory and no flags.
     unsafe {
-        let res: u8;
-        asm!("in al, dx", in("dx") port, out("al") res);
-        res
+        asm!("in al, dx", in("dx") port, out("al") res, options(nomem, nostack, preserves_flags));
     }
+    res
 }
 
 /// Wrapper for assembly function insw - input from port to string.
@@ -40,8 +59,8 @@ pub unsafe fn inb(port: u16) -> u8 {
 /// * The caller must ensure that the port is a valid port to read from.
 /// * They also need to ensure the buffer is valid and has enough space to store the data.
 pub unsafe fn insw(port: u16, buffer: *mut u8, count: usize) {
-    // `rep insw` writes to [rdi], counting down rcx; the direction flag is
-    // clear, as the ABI requires.
+    // SAFETY: Per the caller. `rep insw` writes to [rdi], counting down
+    // rcx; the direction flag is clear, as the ABI requires.
     unsafe {
         asm!(
             "rep insw",
@@ -62,7 +81,8 @@ pub unsafe fn insw(port: u16, buffer: *mut u8, count: usize) {
 /// The caller must ensure that the port is a valid port to write to.
 /// They also need to ensure the buffer is valid and has appropriate size to write to the port.
 pub unsafe fn outsw(port: u16, buffer: *const u8, count: usize) {
-    // `rep outsw` reads from [rsi], counting down rcx.
+    // SAFETY: Per the caller. `rep outsw` reads from [rsi], counting down
+    // rcx.
     unsafe {
         asm!(
             "rep outsw",
@@ -75,6 +95,11 @@ pub unsafe fn outsw(port: u16, buffer: *const u8, count: usize) {
 }
 
 impl SerialWriter {
+    /// A writer for a port that is not initialized yet.
+    pub const fn new() -> Self {
+        Self { initialized: false }
+    }
+
     /// Initializes the serial port (COM1) now rather than on the first write.
     pub fn init(&mut self) {
         self.ensure_initialized();
@@ -84,66 +109,70 @@ impl SerialWriter {
         if self.initialized {
             return;
         }
+        // Set first: if the check below panics, the panic message must not
+        // start the initialization again.
+        self.initialized = true;
 
-        // SAFETY: Follows the correct proceedure for initializing serial ports.
-        unsafe {
-            // https://wiki.osdev.org/Serial_Ports#Initialization
-
-            outb(IER, 0x00);
-            outb(LCR, 0x80);
-            outb(THR, 0x03);
-            outb(IER, 0x00);
-            outb(LCR, 0x03);
-            outb(FCR, 0xC7);
-            outb(MCR, 0x0B);
-
-            outb(MCR, 0x1E); // Enable loopback.
-
-            // Confirm that serial is working by writing a byte and reading it
-            // back.
-            const EXPECTED: u8 = 0xAE;
-            outb(THR, EXPECTED);
+        // https://wiki.osdev.org/Serial_Ports#Initialization
+        // SAFETY: The standard initialization sequence of a 16550 UART, on
+        // the ports of COM1, which nothing else uses.
+        let actual = unsafe {
+            outb(IER, 0x00); // No interrupts.
+            outb(LCR, 0x80); // Set the baud rate divisor:
+            outb(THR, 0x03); // 3 (38400 baud), low byte,
+            outb(IER, 0x00); // high byte.
+            outb(LCR, 0x03); // 8 bits, no parity, one stop bit.
+            outb(FCR, 0xC7); // FIFOs on and cleared, 14-byte threshold.
+            outb(MCR, 0x0B); // IRQs enabled, RTS/DSR set.
+            outb(MCR, 0x1E); // Loopback.
+            // Confirm that serial is working by writing a byte and reading
+            // it back.
+            outb(THR, LOOPBACK_TEST);
             let actual = inb(RBR);
-            assert_eq!(
-                actual, EXPECTED,
-                "faulty serial, expected {EXPECTED:#X}, got {actual:#X}"
-            );
+            outb(MCR, 0x0F); // Normal operation.
+            actual
+        };
+        assert_eq!(
+            actual, LOOPBACK_TEST,
+            "faulty serial, expected {LOOPBACK_TEST:#X}, got {actual:#X}"
+        );
+    }
+}
 
-            outb(MCR, 0x0F); // Disable loopback.
+impl Default for SerialWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
-            self.initialized = true;
-        }
+const LOOPBACK_TEST: u8 = 0xAE;
+
+/// Writes one byte to COM1, once the transmitter can take it.
+fn write_byte(b: u8) {
+    // SAFETY: Waits until the transmitter holding register is empty (LSR bit
+    // 5), then writes the byte to it. Neither changes any other state.
+    unsafe {
+        while inb(LSR) & 0x20 == 0 {}
+        outb(THR, b);
     }
 }
 
 impl fmt::Write for SerialWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        // TODO: Once interrupts are enabled, do things the more efficient way.
-
         self.ensure_initialized();
-
-        for b in s.bytes() {
-            // SAFETY: Correctly waits before outputting byte to serial port.
-            unsafe {
-                while inb(LSR) & 0x20 == 0 {}
-                outb(THR, b);
-            }
-        }
-
+        s.bytes().for_each(write_byte);
         Ok(())
     }
 }
 
-static mut SERIAL_WRITER: SerialWriter = SerialWriter { initialized: false };
+/// Writes to COM1 without any state or lock, for when the console is held by
+/// the code that was interrupted (see [`crate::console`]). Output can mix
+/// with the interrupted message, but nothing is lost or corrupted in memory.
+pub struct RawSerial;
 
-/// Returns the global serial writer.
-///
-/// # Safety
-///
-/// The caller must ensure that no other reference to the writer is in use
-/// while the returned one is (e.g. single core and no interrupts).
-pub unsafe fn serial_writer() -> &'static mut SerialWriter {
-    let ptr = &raw mut SERIAL_WRITER;
-    // SAFETY: Exclusive access is guaranteed by the caller.
-    unsafe { &mut *ptr }
+impl fmt::Write for RawSerial {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        s.bytes().for_each(write_byte);
+        Ok(())
+    }
 }

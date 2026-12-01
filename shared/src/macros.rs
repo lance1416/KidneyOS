@@ -1,90 +1,44 @@
-// NOTE: The video memory writer should be written to before the serial writer
-// since the second may fail if the serial chip misbehaves there, but the video
-// memory writer will always succeed.
+//! The print macros. They print to the screen and the serial port through
+//! the console lock ([`crate::console`]), so they are safe in every context,
+//! including interrupt handlers. The caller's arguments are not in an
+//! `unsafe` block.
 
-// TODO: Modify uses of writers once interrupts are enabled, since we have to
-// make sure they don't get left in an inconsistent state if we get interrupted
-// in the middle of a print.
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 #[macro_export]
 macro_rules! print {
-    ($($arg:tt)*) => {{
-        use core::fmt::Write;
-        // SAFETY: Single core, no interrupts.
-        unsafe {
-            write!($crate::video_memory::video_memory_writer(), "{}", format_args!($($arg)*)).unwrap();
-            write!($crate::serial::serial_writer(), "{}", format_args!($($arg)*)).unwrap();
-        }
-    }};
+    ($($arg:tt)*) => {
+        $crate::console::_print(false, format_args!($($arg)*))
+    };
 }
 
 #[macro_export]
 macro_rules! println {
-    () => {{
-        use core::fmt::Write;
-        // SAFETY: Single core, no interrupts.
-        unsafe {
-            write!($crate::video_memory::video_memory_writer(), "\n").unwrap();
-            write!($crate::serial::serial_writer(), "\n").unwrap();
-        }
-    }};
-    ($($arg:tt)*) => {{
-        use core::fmt::Write;
-        // SAFETY: Single core, no interrupts.
-        unsafe {
-            let video_memory_writer = $crate::video_memory::video_memory_writer();
-            let serial_writer = $crate::serial::serial_writer();
-            write!(video_memory_writer, "{}", format_args!($($arg)*)).unwrap();
-            write!(video_memory_writer, "\n").unwrap();
-            write!(serial_writer, "{}", format_args!($($arg)*)).unwrap();
-            write!(serial_writer, "\n").unwrap();
-        }
-    }};
+    () => {
+        $crate::console::_print(false, format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::console::_print(false, format_args!("{}\n", format_args!($($arg)*)))
+    };
 }
 
+/// Like [`print!`], in red on the screen.
 #[macro_export]
 macro_rules! eprint {
-    ($($arg:tt)*) => {{
-        use core::fmt::Write;
-        use $crate::video_memory::{Attribute, Colour};
-        // SAFETY: Single core, no interrupts.
-        unsafe {
-            let video_memory_writer = $crate::video_memory::video_memory_writer();
-            let prev_attribute = video_memory_writer.attribute;
-            video_memory_writer.attribute = Attribute::new(Colour::Red, Colour::Black);
-            write!(video_memory_writer, "{}", format_args!($($arg)*)).unwrap();
-            video_memory_writer.attribute = prev_attribute;
-            write!($crate::serial::serial_writer(), "{}", format_args!($($arg)*)).unwrap();
-        }
-    }};
+    ($($arg:tt)*) => {
+        $crate::console::_print(true, format_args!($($arg)*))
+    };
 }
 
+/// Like [`println!`], in red on the screen.
 #[macro_export]
 macro_rules! eprintln {
-    () => {{
-        use core::fmt::Write;
-        // SAFETY: Single core, no interrupts.
-        unsafe {
-            write!($crate::video_memory::video_memory_writer(), "\n").unwrap();
-            write!($crate::serial::serial_writer(), "\n").unwrap();
-        }
-    }};
-    ($($arg:tt)*) => {{
-        use core::fmt::Write;
-        use $crate::video_memory::{Attribute, Colour};
-        // SAFETY: Single core, no interrupts.
-        unsafe {
-            let video_memory_writer = $crate::video_memory::video_memory_writer();
-            let prev_attribute = video_memory_writer.attribute;
-            video_memory_writer.attribute = Attribute::new(Colour::Red, Colour::Black);
-            write!(video_memory_writer, "{}", format_args!($($arg)*)).unwrap();
-            write!(video_memory_writer, "\n").unwrap();
-            video_memory_writer.attribute = prev_attribute;
-            let serial_writer = $crate::serial::serial_writer();
-            write!(serial_writer, "{}", format_args!($($arg)*)).unwrap();
-            write!(serial_writer, "\n").unwrap();
-        }
-    }};
+    () => {
+        $crate::console::_print(true, format_args!("\n"))
+    };
+    ($($arg:tt)*) => {
+        $crate::console::_print(true, format_args!("{}\n", format_args!($($arg)*)))
+    };
 }
 
 #[macro_export]

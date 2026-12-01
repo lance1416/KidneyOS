@@ -47,7 +47,9 @@ pub fn kernel_allocator() -> &'static KernelAllocator {
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     arch::disable_interrupts();
-    kidneyos_shared::eprintln!("KidneyOS panic: {info}");
+    // SAFETY: Interrupts are disabled, and the CPU halts below, so code that
+    // held the console when it panicked never uses it again.
+    unsafe { kidneyos_shared::console::emergency_print(format_args!("KidneyOS panic: {info}\n")) };
     arch::halt_forever()
 }
 
