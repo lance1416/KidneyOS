@@ -130,7 +130,8 @@ $(KERNEL_CONFIG_STAMP): FORCE
 # static PIE. The kernel embeds the init programs (see kernel/build.rs).
 $(RAW_KERNEL): kernel/Cargo.toml Cargo.lock build-support/x86_64.ld $(PROGRAMS) \
 		$(KERNEL_CONFIG_STAMP) $(call cargo-deps,$(ARTIFACT_DIR)/kidneyos.d)
-	KIDNEYOS_TEST='$(KIDNEYOS_TEST)' KIDNEYOS_INIT='$(KIDNEYOS_INIT)' cargo rustc \
+	KIDNEYOS_TEST='$(KIDNEYOS_TEST)' KIDNEYOS_INIT='$(KIDNEYOS_INIT)' \
+	  KIDNEYOS_TRACE_SYSCALLS='$(KIDNEYOS_TRACE_SYSCALLS)' cargo rustc \
 	  --bin kidneyos \
 	  --manifest-path $< \
 	  --profile $(PROFILE) \
