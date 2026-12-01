@@ -56,8 +56,12 @@ else ifeq ($(KIDNEYOS_TEST),badsyscall)
 override KIDNEYOS_INIT := bad_syscalls,bss
 SMOKE_EXPECT := '2*exited with code 0'
 SMOKE_FATAL := $(SMOKE_FATAL_USER)
+else ifeq ($(KIDNEYOS_TEST),sleep)
+# Two kernel threads sleep for different times and must wake in order.
+SMOKE_EXPECT := 'KIDNEYOS_TEST=sleep: passed'
+SMOKE_FATAL := panicked at|boot error|KIDNEYOS_TEST=sleep: failed
 else
-$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault or badsyscall))
+$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall or sleep))
 endif
 
 KERNEL_TARGET := x86_64-unknown-none
@@ -94,7 +98,7 @@ help: ## Show this help
 	@echo
 	@echo 'Variables: PROFILE=dev|release, QEMU_DEBUG=<qemu -d items>,'
 	@echo '           BOCHS_DISPLAY=<bochs display_library>, KIDNEYOS_INIT=<program>[,<program>...],'
-	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall'
+	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep'
 
 .PHONY: iso
 iso: $(ISO) ## Build the bootable ISO (build/kidneyos.iso); the default target
