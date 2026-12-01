@@ -94,8 +94,9 @@ Take locks in this order (top first). Never take a lock above one you hold.
 4. `running_thread` (`SpinLockIrq`; the running TCB, which holds its
    `PageManager`)
 5. `scheduler` (`SpinLockIrq`)
-6. The memory allocators: the kernel heap (interrupts off), and `FRAMES` and
-   `KERNEL_PAGES`. Anything may allocate, so they are always last.
+6. The memory allocators: the kernel heap (interrupts off), then
+   `KERNEL_PAGES` and then `FRAMES` (both `SpinLockIrq` leaf locks, in
+   `arch/x86_64/paging.rs`). Anything may allocate, so they are always last.
 
 ### `running_thread` and `scheduler` are leaf locks
 
@@ -160,6 +161,5 @@ These do not follow the rules yet. Other workstreams of the
   then, do not add new blocking work under them.
 - The keyboard interrupt takes `input_buffer`, a `Mutex`, which the shell
   also takes (WS-B).
-- `FRAMES` and `KERNEL_PAGES` in `arch/x86_64/paging.rs`, and
-  `PAGE_FAULT_FIXUP` in `arch/x86_64/idt.rs`, use `spin::Mutex`, which does
-  not mask interrupts (WS-M).
+- `PAGE_FAULT_FIXUP` in `arch/x86_64/idt.rs` uses `spin::Mutex`, which does
+  not mask interrupts.
