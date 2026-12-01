@@ -8,8 +8,6 @@
 //! interrupts from user mode (`rsp0`) and for the interrupt stack table (IST).
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-// On the host, only `set_kernel_stack` and the encodings (in tests) are used.
-#![cfg_attr(not(target_os = "none"), allow(dead_code, reason = "see above"))]
 
 use core::{cell::UnsafeCell, mem::size_of, ptr::NonNull, sync::atomic::AtomicBool};
 
