@@ -7,7 +7,6 @@ mod frame_allocator;
 mod kernel_allocator;
 mod subblock_allocator;
 pub mod user;
-pub mod util;
 pub mod vma;
 
 use kernel_allocator::FrameAllocator;
