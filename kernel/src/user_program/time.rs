@@ -44,6 +44,7 @@ pub fn get_tsc() -> Timespec {
     let mut tsc_high: u32;
     let mut tsc_low: u32;
 
+    // SAFETY: rdtsc only writes eax and edx.
     unsafe {
         asm!(
             "rdtsc",
@@ -72,6 +73,8 @@ pub fn get_rtc() -> Timespec {
     let mut month: u8;
     let mut year: u8;
 
+    // SAFETY: The blocks only use the CMOS ports (0x70 and 0x71), which
+    // nothing else uses, and write only al (and the flags).
     unsafe {
         // Wait for the RTC to not be updating
         asm!(
@@ -81,6 +84,7 @@ pub fn get_rtc() -> Timespec {
             "in al, 0x71",   // Read from RTC register A
             "test al, 0x80", // Check if update is in progress (bit 7)
             "jne 2b",        // Loop if update is in progress
+            out("al") _,
         );
 
         // seconds

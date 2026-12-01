@@ -2,8 +2,6 @@
 
 //! The system call dispatcher.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use crate::fs::read_file;
 use crate::fs::syscalls::{
     self, chdir, close, dup, dup2, fstat, ftruncate, getcwd, getdents, link, lseek, mkdir, mmap,

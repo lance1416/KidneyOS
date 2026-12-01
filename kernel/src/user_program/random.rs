@@ -1,5 +1,3 @@
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use core::arch::asm;
 
 /// Generates a random int using the CPU's RDRAND instruction.

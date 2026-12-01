@@ -6,8 +6,6 @@
 //! layouts, so that [`crate::mem::user`] can copy them and getdents can encode
 //! its records safely. The `const` blocks check that the layouts agree.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use core::mem::{align_of, offset_of, size_of};
 use kidneyos_syscalls::defs::{Dirent, Stat, Timespec};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
