@@ -1,63 +1,51 @@
 use crate::rush::env::{CURR_DIR, HOST_NAME};
 use crate::rush::parser::parse_input;
-use crate::sync::mutex::Mutex;
 use crate::system::unwrap_system;
 use crate::threading::scheduling::scheduler_yield_and_continue;
 use alloc::string::String;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::SeqCst;
-use kidneyos_shared::print;
+use kidneyos_shared::{console, print, println};
 
 pub static IS_SYSTEM_FULLY_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
-static BUFFER: Mutex<String> = Mutex::new(String::new());
-static JUST_READ_LINE: AtomicBool = AtomicBool::new(false);
-
+/// The kernel shell. It reads the keyboard input buffer in thread context:
+/// the keyboard interrupt handler only puts bytes into the buffer, so it never
+/// waits for the shell.
 pub extern "C" fn rush_loop() -> ! {
-    // initialize RUSH ----------------------------------------------------------------------------
-    unwrap_system()
-        .input_buffer
-        .lock()
-        .on_receive
-        .insert(0, |input| {
-            BUFFER.lock().push(input as char);
-
-            if input == 0x08 || input == 0x7F {
-                // BS (Backspace) or DEL (Delete)
-                let mut buffer = BUFFER.lock();
-                buffer.pop(); // BS or DEL
-
-                // Remove the previous character
-                if !buffer.is_empty() {
-                    buffer.pop();
-                    kidneyos_shared::console::lock().backspace();
-                }
-            } else if input != b'\r' {
-                print!("{}", input as char);
-            } else {
-                print!("\n");
-                JUST_READ_LINE.store(true, SeqCst);
-            }
-        });
-
     // Wait until the system is fully initialized to avoid weird display issues
     while !IS_SYSTEM_FULLY_INITIALIZED.load(SeqCst) {
         scheduler_yield_and_continue();
     }
 
+    let mut line = String::new();
     print_prompt(false);
     loop {
-        if JUST_READ_LINE.load(SeqCst) {
-            let mut buffer = BUFFER.lock();
-            buffer.pop(); // remove the newline character
-            parse_input(&buffer); // parse and execute the command
-            buffer.clear(); // clear the buffer
-            JUST_READ_LINE.store(false, SeqCst);
-
-            print_prompt(false);
+        // The guard is dropped at the end of the statement, before the input
+        // is handled.
+        let input = unwrap_system().input_buffer.lock().getc();
+        match input {
+            // TODO(WS-C): Wait on a `WaitQueue` that the keyboard interrupt
+            // handler wakes, rather than yielding until input arrives.
+            None => scheduler_yield_and_continue(),
+            // BS (Backspace) or DEL (Delete)
+            Some(0x08 | 0x7F) => {
+                if line.pop().is_some() {
+                    console::lock().backspace();
+                }
+            }
+            Some(b'\r') => {
+                println!();
+                parse_input(&line);
+                line.clear();
+                print_prompt(false);
+            }
+            Some(c) => {
+                let c = char::from(c);
+                line.push(c);
+                print!("{c}");
+            }
         }
-
-        scheduler_yield_and_continue(); // Until we can read input
     }
 }
 

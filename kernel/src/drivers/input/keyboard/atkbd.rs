@@ -138,9 +138,12 @@ pub fn on_keyboard_interrupt() {
     let _alt: bool = L_ALT.load(Relaxed) || R_ALT.load(Relaxed);
 
     // Read the scancode
+    // SAFETY: The controller raised the interrupt because it has a byte for
+    // us; reading the data port takes it.
     let mut code = u16::from(unsafe { inb(DATA_PORT) });
     if code == 0xe0 {
         // Extended scancode
+        // SAFETY: As above, the second byte of the scancode.
         code = code << 8 | u16::from(unsafe { inb(DATA_PORT) });
     }
 
@@ -186,7 +189,7 @@ pub fn on_keyboard_interrupt() {
             c = c.to_ascii_lowercase();
         }
 
-        // Add to buffer
+        // Add to the buffer, which drops the byte if it is full.
         unwrap_system().input_buffer.lock().putc(c);
     } else {
         // Modifier keys

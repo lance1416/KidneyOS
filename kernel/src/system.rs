@@ -5,6 +5,7 @@
 use crate::block::block_core::BlockManager;
 use crate::drivers::input::input_core::InputBuffer;
 use crate::fs::fs_manager::RootFileSystem;
+use crate::interrupts::mutex_irq::MutexIrq;
 use crate::sync::mutex::Mutex;
 use crate::sync::rwlock::sleep::RwLock;
 use crate::threading::ThreadState;
@@ -19,7 +20,9 @@ pub struct SystemState {
 
     pub block_manager: RwLock<BlockManager>,
     pub root_filesystem: Mutex<RootFileSystem>,
-    pub input_buffer: Mutex<InputBuffer>,
+    /// Filled by the keyboard interrupt handler, so the lock masks
+    /// interrupts.
+    pub input_buffer: MutexIrq<InputBuffer>,
 }
 
 impl core::fmt::Debug for SystemState {
