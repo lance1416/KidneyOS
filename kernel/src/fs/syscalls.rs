@@ -80,16 +80,14 @@ pub fn write(fd: usize, buf: *const u8, count: usize) -> isize {
     }
 }
 
-pub fn lseek64(fd: usize, offset: *mut i64, whence: isize) -> isize {
-    let Some(offset) = (unsafe { get_mut_from_user_space(offset) }) else {
-        return -EFAULT;
-    };
+/// Returns the new offset.
+pub fn lseek(fd: usize, offset: i64, whence: usize) -> isize {
     let Ok(fd) = FileDescriptor::try_from(fd) else {
         return -EBADF;
     };
     // `whence` is an int in C, which the stubs pass sign-extended to the
     // register's width, so truncating it gets the value back.
-    #[allow(clippy::cast_possible_truncation)]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     let whence = match whence as i32 {
         SEEK_SET => SeekFrom::Start,
         SEEK_CUR => SeekFrom::Current,
@@ -100,12 +98,9 @@ pub fn lseek64(fd: usize, offset: *mut i64, whence: isize) -> isize {
         pid: running_thread_pid(),
         fd,
     };
-    match root_filesystem().lock().lseek(fd, whence, *offset) {
+    match root_filesystem().lock().lseek(fd, whence, offset) {
         Err(e) => -e.to_isize(),
-        Ok(n) => {
-            *offset = n;
-            0
-        }
+        Ok(n) => isize::try_from(n).expect("isize is 64 bits wide"),
     }
 }
 
@@ -311,7 +306,7 @@ pub fn rename(source: *const u8, dest: *const u8) -> isize {
     }
 }
 
-pub fn ftruncate(fd: usize, size_lo: usize, size_hi: usize) -> isize {
+pub fn ftruncate(fd: usize, size: u64) -> isize {
     let Ok(fd) = FileDescriptor::try_from(fd) else {
         return -EBADF;
     };
@@ -319,7 +314,6 @@ pub fn ftruncate(fd: usize, size_lo: usize, size_hi: usize) -> isize {
         pid: running_thread_pid(),
         fd,
     };
-    let size = size_lo as u64 | (size_hi as u64) << 32;
     match root_filesystem().lock().ftruncate(fd, size) {
         Ok(()) => 0,
         Err(e) => -e.to_isize(),
@@ -431,18 +425,7 @@ pub fn pipe(fds: *mut i32) -> isize {
     }
 }
 
-pub fn mmap(
-    addr: *mut core::ffi::c_void,
-    length: usize,
-    prot: i32,
-    flags: i32,
-    fd: i32,
-    offset: i64,
-) -> isize {
-    crate::println!(
-        "mmap fd={fd} addr={addr:?} length={length} prot={prot:#x} flags={flags:#x} offset={offset}"
-    );
-    let addr = addr as usize;
+pub fn mmap(addr: usize, length: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> isize {
     let _ = flags; // TODO: anonymous mapping
     if (prot & PROT_READ) == 0 {
         // non-readable pages can't be created on x86

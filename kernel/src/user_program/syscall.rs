@@ -2,12 +2,11 @@
 
 use crate::fs::read_file;
 use crate::fs::syscalls::{
-    chdir, close, dup, dup2, fstat, ftruncate, getcwd, getdents, link, lseek64, mkdir, mmap, mount,
+    chdir, close, dup, dup2, fstat, ftruncate, getcwd, getdents, link, lseek, mkdir, mmap, mount,
     open, pipe, read, rename, rmdir, symlink, sync, unlink, unmount, write,
 };
 use crate::mem::util::{
     CStrError, get_cstr_from_user_space, get_mut_from_user_space, get_mut_slice_from_user_space,
-    get_ref_from_user_space,
 };
 use crate::system::{running_thread_pid, running_thread_ppid, running_thread_tid, unwrap_system};
 use crate::threading::process::Pid;
@@ -17,15 +16,38 @@ use crate::threading::thread_control_block::{ThreadControlBlock, ThreadElfCreate
 use crate::threading::thread_sleep::{take_wakeup, thread_sleep};
 use crate::user_program::elf::Elf;
 use crate::user_program::random::getrandom;
-use crate::user_program::time::{CLOCK_MONOTONIC, CLOCK_REALTIME, Timespec, get_rtc, get_tsc};
+use crate::user_program::time::{get_rtc, get_tsc};
 use alloc::boxed::Box;
 use kidneyos_shared::println;
 pub use kidneyos_syscalls::defs::*;
 
+/// A system call's number and arguments, as user mode passed them in
+/// registers (see [`crate::arch::x86_64::idt`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyscallArgs {
+    pub number: usize,
+    /// rdi, rsi, rdx, r10, r8 and r9.
+    pub args: [usize; 6],
+}
+
+/// Converts a signed 64-bit argument back from its register.
+fn arg_i64(arg: usize) -> i64 {
+    i64::try_from(arg.cast_signed()).expect("i64 is as wide as isize")
+}
+
+/// Converts an int argument (passed sign-extended) back from its register.
+// Intentional: an int is passed sign-extended, so truncating gets it back.
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+fn arg_i32(arg: usize) -> i32 {
+    arg as i32
+}
+
 /// This function is responsible for processing syscalls made by user programs.
 /// Its return value is the syscall return value, whose meaning depends on the syscall.
 /// It might not actually return sometimes, such as when the syscall is exit.
-pub extern "C" fn handler(syscall_number: usize, arg0: usize, arg1: usize, arg2: usize) -> isize {
+pub fn handler(call: &SyscallArgs) -> isize {
+    let syscall_number = call.number;
+    let [arg0, arg1, arg2, arg3, arg4, arg5] = call.args;
     println!("syscall number {syscall_number:#X} with arguments: {arg0:#X} {arg1:#X} {arg2:#X}");
     // TODO: Start implementing this by branching on syscall_number.
     // Add todo!()'s for any syscalls that aren't implemented.
@@ -41,7 +63,7 @@ pub extern "C" fn handler(syscall_number: usize, arg0: usize, arg1: usize, arg2:
         SYS_OPEN => open(arg0 as _, arg1),
         SYS_READ => read(arg0, arg1 as _, arg2 as _),
         SYS_WRITE => write(arg0, arg1 as _, arg2 as _),
-        SYS_LSEEK64 => lseek64(arg0, arg1 as _, arg2.cast_signed()),
+        SYS_LSEEK => lseek(arg0, arg_i64(arg1), arg2),
         SYS_CLOSE => close(arg0),
         SYS_CHDIR => chdir(arg0 as _),
         SYS_GETCWD => getcwd(arg0 as _, arg1 as _),
@@ -53,7 +75,7 @@ pub extern "C" fn handler(syscall_number: usize, arg0: usize, arg1: usize, arg2:
         SYS_LINK => link(arg0 as _, arg1 as _),
         SYS_SYMLINK => symlink(arg0 as _, arg1 as _),
         SYS_RENAME => rename(arg0 as _, arg1 as _),
-        SYS_FTRUNCATE => ftruncate(arg0 as _, arg1 as _, arg2 as _),
+        SYS_FTRUNCATE => ftruncate(arg0, arg1 as u64),
         SYS_UNMOUNT => unmount(arg0 as _),
         SYS_MOUNT => mount(arg0 as _, arg1 as _, arg2 as _),
         SYS_SYNC => sync(),
@@ -149,7 +171,8 @@ pub extern "C" fn handler(syscall_number: usize, arg0: usize, arg1: usize, arg2:
                 _ => return -1, // Only supporting realtime and monotonic for now
             };
 
-            let Some(timespec_ptr) = (unsafe { get_mut_from_user_space(arg1 as *mut Timespec) })
+            let Some(timespec_ptr) =
+                (unsafe { get_mut_from_user_space(arg1 as *mut kidneyos_syscalls::Timespec) })
             else {
                 return -1;
             };
@@ -165,20 +188,14 @@ pub extern "C" fn handler(syscall_number: usize, arg0: usize, arg1: usize, arg2:
 
             getrandom(buffer, arg2)
         }
-        SYS_MMAP => {
-            let Some(options) = (unsafe { get_ref_from_user_space(arg0 as *const MMapOptions) })
-            else {
-                return -EFAULT;
-            };
-            mmap(
-                options.addr,
-                options.length,
-                options.prot,
-                options.flags,
-                options.fd,
-                options.offset,
-            )
-        }
+        SYS_MMAP => mmap(
+            arg0,
+            arg1,
+            arg_i32(arg2),
+            arg_i32(arg3),
+            arg_i32(arg4),
+            arg_i64(arg5),
+        ),
         // Including fork and nanosleep, which aren't implemented yet.
         _ => -ENOSYS,
     }

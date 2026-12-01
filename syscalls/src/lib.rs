@@ -2,12 +2,6 @@
 
 pub type Pid = u16;
 
-#[repr(C)]
-pub struct Timespec {
-    pub tv_sec: i64,
-    pub tv_nsec: i64,
-}
-
 pub mod defs;
 pub use defs::*;
 
@@ -37,25 +31,32 @@ macro_rules! entry_point {
 
 /// The `int 0x80` system call instruction.
 ///
-/// The system call number goes in rax, the arguments in rdi, rsi, rdx (then
-/// r10, r8, r9, as in the System V ABI), and the result comes back in rax.
-/// The kernel preserves every other register.
+/// The system call number goes in rax, up to six arguments in rdi, rsi, rdx,
+/// r10, r8 and r9 (as for Linux's `syscall`), and the result comes back in
+/// rax: a value, or `-errno`. The kernel preserves every other register.
 #[cfg(feature = "stubs")]
 mod raw {
     use core::arch::asm;
 
-    pub unsafe fn syscall3(number: usize, arg0: usize, arg1: usize, arg2: usize) -> isize {
+    pub unsafe fn syscall6(number: usize, args: [usize; 6]) -> isize {
         let result;
         unsafe {
             asm!(
                 "int 0x80",
                 inlateout("rax") number => result,
-                in("rdi") arg0,
-                in("rsi") arg1,
-                in("rdx") arg2,
+                in("rdi") args[0],
+                in("rsi") args[1],
+                in("rdx") args[2],
+                in("r10") args[3],
+                in("r8") args[4],
+                in("r9") args[5],
             );
         }
         result
+    }
+
+    pub unsafe fn syscall3(number: usize, arg0: usize, arg1: usize, arg2: usize) -> isize {
+        unsafe { syscall6(number, [arg0, arg1, arg2, 0, 0, 0]) }
     }
 
     pub unsafe fn syscall2(number: usize, arg0: usize, arg1: usize) -> isize {
@@ -91,13 +92,13 @@ mod raw {
 // features, so include/kidneyos.h always has them.)
 #[cfg(feature = "stubs")]
 mod stubs {
-    use super::raw::{self, syscall0, syscall1, syscall2, syscall3};
+    use super::raw::{self, syscall0, syscall1, syscall2, syscall3, syscall6};
     use super::{
-        Dirent, MMapOptions, Pid, SYS_CHDIR, SYS_CLOCK_GETTIME, SYS_CLOSE, SYS_DUP, SYS_DUP2,
-        SYS_EXECVE, SYS_FORK, SYS_FSTAT, SYS_FTRUNCATE, SYS_GETCWD, SYS_GETDENTS, SYS_GETPID,
-        SYS_GETPPID, SYS_GETRANDOM, SYS_LINK, SYS_LSEEK64, SYS_MKDIR, SYS_MMAP, SYS_MOUNT,
-        SYS_NANOSLEEP, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_RENAME, SYS_RMDIR, SYS_SCHED_YIELD,
-        SYS_SYMLINK, SYS_SYNC, SYS_UNLINK, SYS_UNMOUNT, SYS_WAITPID, SYS_WRITE, Stat, Timespec,
+        Dirent, Pid, SYS_CHDIR, SYS_CLOCK_GETTIME, SYS_CLOSE, SYS_DUP, SYS_DUP2, SYS_EXECVE,
+        SYS_FORK, SYS_FSTAT, SYS_FTRUNCATE, SYS_GETCWD, SYS_GETDENTS, SYS_GETPID, SYS_GETPPID,
+        SYS_GETRANDOM, SYS_LINK, SYS_LSEEK, SYS_MKDIR, SYS_MMAP, SYS_MOUNT, SYS_NANOSLEEP,
+        SYS_OPEN, SYS_PIPE, SYS_READ, SYS_RENAME, SYS_RMDIR, SYS_SCHED_YIELD, SYS_SYMLINK,
+        SYS_SYNC, SYS_UNLINK, SYS_UNMOUNT, SYS_WAITPID, SYS_WRITE, Stat, Timespec,
     };
     use core::ffi::{c_char, c_void};
 
@@ -117,6 +118,20 @@ mod stubs {
     #[allow(clippy::cast_sign_loss)]
     fn arg_i32(value: i32) -> usize {
         value as isize as usize
+    }
+
+    // The 64-bit values fill a register. These are casts and not `try_from`
+    // because the C programs link this crate without core's panic code.
+    const _: () = assert!(usize::BITS == 64);
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn arg_i64(value: i64) -> usize {
+        value as usize
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn arg_u64(value: u64) -> usize {
+        value as usize
     }
 
     #[unsafe(no_mangle)]
@@ -149,20 +164,11 @@ mod stubs {
         result_i32(unsafe { syscall1(SYS_CLOSE, arg_i32(fd)) })
     }
 
-    // The offset is passed by pointer (and updated in place), as on i686
-    // (where it didn't fit in a register), which KidneyOS used to run on.
+    /// Returns the new offset, or `-errno`.
     #[unsafe(no_mangle)]
-    pub extern "C" fn lseek64(fd: i32, offset: i64, whence: i32) -> i64 {
-        let mut offset = offset;
-        let result = result_i32(unsafe {
-            syscall3(
-                SYS_LSEEK64,
-                arg_i32(fd),
-                core::ptr::addr_of_mut!(offset) as usize,
-                arg_i32(whence),
-            )
-        });
-        if result < 0 { result.into() } else { offset }
+    pub extern "C" fn lseek(fd: i32, offset: i64, whence: i32) -> i64 {
+        let result = unsafe { syscall3(SYS_LSEEK, arg_i32(fd), arg_i64(offset), arg_i32(whence)) };
+        result as i64
     }
 
     #[unsafe(no_mangle)]
@@ -215,15 +221,9 @@ mod stubs {
         result_i32(unsafe { syscall3(SYS_GETDENTS, arg_i32(fd), output as usize, size) })
     }
 
-    // The size is passed in two halves, as on i686 (where it didn't fit in a
-    // register), which KidneyOS used to run on.
     #[unsafe(no_mangle)]
     pub extern "C" fn ftruncate(fd: i32, size: u64) -> i32 {
-        #[allow(clippy::cast_possible_truncation)]
-        let size_lo = size as u32 as usize;
-        #[allow(clippy::cast_possible_truncation)]
-        let size_hi = (size >> 32) as u32 as usize;
-        result_i32(unsafe { syscall3(SYS_FTRUNCATE, arg_i32(fd), size_lo, size_hi) })
+        result_i32(unsafe { syscall2(SYS_FTRUNCATE, arg_i32(fd), arg_u64(size)) })
     }
 
     #[unsafe(no_mangle)]
@@ -320,8 +320,7 @@ mod stubs {
         result_i32(unsafe { syscall3(SYS_GETRANDOM, buf as usize, size, flags) })
     }
 
-    // The six arguments are passed in a struct (by pointer), as on i686 (which
-    // didn't have enough registers for them), which KidneyOS used to run on.
+    /// Returns the address of the mapping, or `-errno`.
     #[unsafe(no_mangle)]
     pub extern "C" fn mmap(
         addr: *mut c_void,
@@ -331,15 +330,19 @@ mod stubs {
         fd: i32,
         offset: i64,
     ) -> *mut c_void {
-        let options = MMapOptions {
-            addr,
-            length,
-            prot,
-            fd,
-            flags,
-            offset,
+        let result = unsafe {
+            syscall6(
+                SYS_MMAP,
+                [
+                    addr as usize,
+                    length,
+                    arg_i32(prot),
+                    arg_i32(flags),
+                    arg_i32(fd),
+                    arg_i64(offset),
+                ],
+            )
         };
-        let result = unsafe { syscall1(SYS_MMAP, &raw const options as usize) };
         result as *mut c_void
     }
 }

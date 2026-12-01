@@ -288,17 +288,18 @@ fn to_usize(value: u64) -> usize {
     usize::try_from(value).expect("usize is 64 bits wide")
 }
 
-/// `int 0x80`: the system call number is in rax, the arguments in rdi, rsi
-/// and rdx (r10, r8 and r9 are reserved for more), and the result goes in
-/// rax. Every other register is restored from `frame` when returning.
+/// `int 0x80`: the system call number is in rax, up to six arguments in rdi,
+/// rsi, rdx, r10, r8 and r9 (as for Linux's `syscall`), and the result goes
+/// in rax. Every other register is restored from `frame` when returning.
 fn system_call(frame: &mut TrapFrame) {
-    let result = syscall::handler(
-        to_usize(frame.rax),
-        to_usize(frame.rdi),
-        to_usize(frame.rsi),
-        to_usize(frame.rdx),
-    );
-    frame.rax = result as u64;
+    let call = syscall::SyscallArgs {
+        number: to_usize(frame.rax),
+        args: [
+            frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9,
+        ]
+        .map(to_usize),
+    };
+    frame.rax = syscall::handler(&call).cast_unsigned() as u64;
 }
 
 /// Handles IRQ `irq`: the timer, the keyboard and the disks.

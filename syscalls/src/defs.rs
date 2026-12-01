@@ -23,15 +23,12 @@ pub struct Dirent {
     pub name: [u8; 0],
 }
 
+/// A time, for `clock_gettime` and `nanosleep`.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct MMapOptions {
-    pub addr: *mut core::ffi::c_void,
-    pub length: usize,
-    pub prot: i32,
-    pub flags: i32,
-    pub fd: i32,
-    pub offset: i64,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timespec {
+    pub tv_sec: i64,
+    pub tv_nsec: i64,
 }
 
 pub const O_CREATE: usize = 0x40;
@@ -255,7 +252,9 @@ pub const SYS_SYMLINK: usize = 0x53;
 pub const SYS_MMAP: usize = 0x5a;
 pub const SYS_FTRUNCATE: usize = 0x5d;
 pub const SYS_FSTAT: usize = 0x6c;
-pub const SYS_LSEEK64: usize = 0x8c;
+/// `lseek(fd, offset, whence)`, which returns the new offset. (The number is
+/// i386 Linux's `_llseek`, which passes the offset by pointer.)
+pub const SYS_LSEEK: usize = 0x8c;
 pub const SYS_GETDENTS: usize = 0x8d;
 pub const SYS_NANOSLEEP: usize = 0xa2;
 pub const SYS_SCHED_YIELD: usize = 0x9e;

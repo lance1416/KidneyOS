@@ -70,7 +70,11 @@
 
 #define SYS_FSTAT 108
 
-#define SYS_LSEEK64 140
+/**
+ * `lseek(fd, offset, whence)`, which returns the new offset. (The number is
+ * i386 Linux's `_llseek`, which passes the offset by pointer.)
+ */
+#define SYS_LSEEK 140
 
 #define SYS_GETDENTS 141
 
@@ -242,6 +246,9 @@ typedef struct Dirent {
   uint8_t name[0];
 } Dirent;
 
+/**
+ * A time, for `clock_gettime` and `nanosleep`.
+ */
 typedef struct Timespec {
   int64_t tv_sec;
   int64_t tv_nsec;
@@ -259,7 +266,10 @@ int32_t open(const char *name, uintptr_t flags);
 
 int32_t close(int32_t fd);
 
-int64_t lseek64(int32_t fd, int64_t offset, int32_t whence);
+/**
+ * Returns the new offset, or `-errno`.
+ */
+int64_t lseek(int32_t fd, int64_t offset, int32_t whence);
 
 int32_t getcwd(int8_t *buf, uintptr_t size);
 
@@ -311,6 +321,9 @@ int32_t clock_gettime(int32_t clock_id, struct Timespec *timespec);
 
 int32_t getrandom(int8_t *buf, uintptr_t size, uintptr_t flags);
 
+/**
+ * Returns the address of the mapping, or `-errno`.
+ */
 void *mmap(void *addr, uintptr_t length, int32_t prot, int32_t flags, int32_t fd, int64_t offset);
 
 #endif  /* KIDNEYOS_SYSCALLS_H */

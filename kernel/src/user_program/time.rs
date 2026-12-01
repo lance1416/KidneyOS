@@ -1,18 +1,9 @@
 use core::arch::asm;
+use kidneyos_syscalls::Timespec;
 
 // QEMU default is 100 ticks per second
 // This will need to be changed when compiling for a real system
 pub const TICKS_PER_SECOND: u64 = 100;
-
-pub const CLOCK_REALTIME: usize = 0;
-pub const CLOCK_MONOTONIC: usize = 1;
-
-#[derive(Debug)]
-#[repr(C)]
-pub struct Timespec {
-    pub tv_sec: i64,
-    pub tv_nsec: i64,
-}
 
 // Convert the RTC time to a Unix timestamp (seconds since 1970-01-01 00:00:00 UTC)
 fn rtc_to_unix_timestamp(

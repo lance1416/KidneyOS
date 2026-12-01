@@ -20,7 +20,7 @@ void _start() {
     check(write(fd, test_data, 9));
     check(close(fd));
     fd = check(open("/foo", 0));
-    if (check(lseek64(fd, 1, SEEK_SET)) != 1) exit (__LINE__);
+    if (check(lseek(fd, 1, SEEK_SET)) != 1) exit (__LINE__);
     if (check(read(fd, buf, 10)) != 8) exit(__LINE__);
     for (int i = 0; i < 8; i++) {
         if (buf[i] != test_data[i + 1])
