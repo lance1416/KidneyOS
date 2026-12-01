@@ -34,6 +34,27 @@ pub struct Timespec {
     pub tv_nsec: i64,
 }
 
+// The layouts that user programs (and kidneyos.h) depend on. `Stat::_padding`
+// names bytes that were padding before; it doesn't move anything.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(size_of::<Stat>() == 24);
+    assert!(offset_of!(Stat, inode) == 0);
+    assert!(offset_of!(Stat, nlink) == 4);
+    assert!(offset_of!(Stat, size) == 8);
+    assert!(offset_of!(Stat, r#type) == 16);
+    assert!(offset_of!(Stat, _padding) == 17);
+    assert!(size_of::<Timespec>() == 16);
+    assert!(offset_of!(Timespec, tv_sec) == 0);
+    assert!(offset_of!(Timespec, tv_nsec) == 8);
+    assert!(size_of::<Dirent>() == 16);
+    assert!(offset_of!(Dirent, offset) == 0);
+    assert!(offset_of!(Dirent, inode) == 8);
+    assert!(offset_of!(Dirent, reclen) == 12);
+    assert!(offset_of!(Dirent, r#type) == 14);
+    assert!(offset_of!(Dirent, name) == 15);
+};
+
 pub const O_CREATE: usize = 0x40;
 
 pub const SEEK_SET: i32 = 0;
