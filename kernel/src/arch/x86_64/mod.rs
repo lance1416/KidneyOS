@@ -32,21 +32,31 @@ use core::{
 };
 
 /// Returns whether maskable interrupts are enabled.
+#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub fn interrupts_enabled() -> bool {
     let flags: u64;
+    // SAFETY: Only reads the flags, through the stack.
     unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(nomem, preserves_flags)) };
     // IF (interrupt enable flag)
     flags & (1 << 9) != 0
 }
 
+/// Enables maskable interrupts.
 #[inline(always)]
+#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub fn enable_interrupts() {
     compiler_fence(Ordering::SeqCst);
+    // SAFETY: Only sets IF; the fence keeps memory accesses of the masked
+    // section before it.
     unsafe { asm!("sti", options(nomem, nostack)) };
 }
 
+/// Disables maskable interrupts.
 #[inline(always)]
+#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub fn disable_interrupts() {
+    // SAFETY: Only clears IF; the fence keeps memory accesses of the masked
+    // section after it.
     unsafe { asm!("cli", options(nomem, nostack)) };
     compiler_fence(Ordering::SeqCst);
 }
@@ -54,6 +64,7 @@ pub fn disable_interrupts() {
 /// With interrupts disabled, enables them until one has been handled. `sti`
 /// only takes effect after the next instruction, so none can slip in before
 /// the `hlt`.
+#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub fn wait_for_interrupt() {
     compiler_fence(Ordering::SeqCst);
     // SAFETY: Handling interrupts is safe here, per the caller.
@@ -62,6 +73,7 @@ pub fn wait_for_interrupt() {
 }
 
 /// Halts the CPU for good.
+#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub fn halt_forever() -> ! {
     loop {
         // SAFETY: Only stops the CPU; with interrupts disabled, only an NMI
@@ -76,6 +88,7 @@ pub fn halt_forever() -> ! {
 ///
 /// The loaded page tables must map `ip` and `sp` for user mode, and the kernel
 /// stack must have been set with [`set_kernel_stack`].
+#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub unsafe fn enter_user_mode(ip: core::ptr::NonNull<u8>, sp: core::ptr::NonNull<u8>) -> ! {
     // Interrupts enabled in user mode (IF), and the reserved bit 1.
     const USER_RFLAGS: u64 = 0x202;
