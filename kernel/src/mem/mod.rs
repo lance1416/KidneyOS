@@ -1,4 +1,3 @@
-mod buddy_allocator;
 mod dummy_allocator;
 mod frame_allocator;
 mod subblock_allocator;

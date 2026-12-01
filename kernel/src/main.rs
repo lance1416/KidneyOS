@@ -1,7 +1,5 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
-// Only used by the buddy allocator tests.
-#![cfg_attr(test, feature(btreemap_alloc, slice_ptr_get))]
 
 mod arch;
 mod block;
