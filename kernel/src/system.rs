@@ -1,3 +1,7 @@
+//! The kernel state that is set up once, when the threads start.
+
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::block::block_core::BlockManager;
 use crate::drivers::input::input_core::InputBuffer;
 use crate::fs::fs_manager::RootFileSystem;
@@ -6,6 +10,7 @@ use crate::sync::rwlock::sleep::RwLock;
 use crate::threading::ThreadState;
 use crate::threading::process::{Pid, ProcessState, Tid};
 use crate::threading::thread_control_block::ProcessControlBlock;
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 
 pub struct SystemState {
@@ -24,42 +29,31 @@ impl core::fmt::Debug for SystemState {
     }
 }
 
-static mut SYSTEM: core::mem::MaybeUninit<SystemState> = core::mem::MaybeUninit::uninit();
-const UNINITIALIZED: u8 = 0;
-const INITIALIZING: u8 = 1;
-const INITIALIZED: u8 = 2;
-static SYSTEM_STATE: core::sync::atomic::AtomicU8 =
-    core::sync::atomic::AtomicU8::new(UNINITIALIZED);
+/// The kernel state, set once by [`init_system`] when the threads are about to
+/// start. Boxed: `SystemState` is several KiB, and moving it through
+/// `Once::call_once` takes several copies on the boot stack in debug builds,
+/// which overflows it.
+static SYSTEM: spin::Once<Box<SystemState>> = spin::Once::new();
 
+/// Sets the kernel state. Panics if it is already set.
 pub fn init_system(state: SystemState) {
-    SYSTEM_STATE
-        .compare_exchange(
-            UNINITIALIZED,
-            INITIALIZING,
-            core::sync::atomic::Ordering::Relaxed,
-            core::sync::atomic::Ordering::Relaxed,
-        )
-        .expect("System initialized twice");
-    // SAFETY:
-    //   - only one thread can successfully exchange UNINITIALIZED with INITIALIZING
-    //   - no threads can have references to the system since unwrap_system()
-    //     requires SYSTEM_STATE to be set to INITIALIZED
-    unsafe { (&raw mut SYSTEM).cast::<SystemState>().write(state) };
-    SYSTEM_STATE.store(INITIALIZED, core::sync::atomic::Ordering::Release);
+    let state = Box::new(state);
+    let mut first = false;
+    SYSTEM.call_once(|| {
+        first = true;
+        state
+    });
+    assert!(first, "System initialized twice");
 }
 
 /// Whether [`init_system`] has finished, so that [`unwrap_system`] can be used.
 pub fn system_initialized() -> bool {
-    SYSTEM_STATE.load(core::sync::atomic::Ordering::Acquire) == INITIALIZED
+    SYSTEM.is_completed()
 }
 
+/// Returns the kernel state. Panics if [`init_system`] has not finished.
 pub fn unwrap_system() -> &'static SystemState {
-    if SYSTEM_STATE.load(core::sync::atomic::Ordering::Acquire) == INITIALIZED {
-        // SAFETY: since SYSTEM_STATE = INITIALIZED, the SYSTEM has been initialized.
-        unsafe { &*(&raw const SYSTEM).cast::<SystemState>() }
-    } else {
-        panic!("System not initialized.");
-    }
+    SYSTEM.get().expect("System not initialized.")
 }
 
 /// Get reference to running process (panicks if no process is running)
