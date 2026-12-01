@@ -53,11 +53,7 @@ fn print_prompt(is_root: bool) {
     let curr_dir = CURR_DIR.read();
     let host_name = HOST_NAME.read();
 
-    print!("{}:{}", host_name.as_str(), curr_dir.as_str());
-
-    if is_root {
-        print!("# ");
-    } else {
-        print!("$ ");
-    }
+    let sign = if is_root { '#' } else { '$' };
+    // One print, so that other output cannot split the prompt.
+    print!("{}:{}{sign} ", host_name.as_str(), curr_dir.as_str());
 }
