@@ -149,6 +149,10 @@ pub struct TextScreen<C> {
     pub cursor: usize,
     /// The colours of the characters written.
     pub attribute: Attribute,
+    /// The last character filled the last column of its row, so the cursor
+    /// moved to the next row. A newline right after it only ends that row:
+    /// it does not add an empty row.
+    wrap_pending: bool,
 }
 
 /// The screen the kernel writes to.
@@ -168,6 +172,7 @@ impl<C: Cells> TextScreen<C> {
             cells,
             cursor: 0,
             attribute: Attribute::new(Colour::White, Colour::Black),
+            wrap_pending: false,
         }
     }
 
@@ -196,7 +201,9 @@ impl<C: Cells> TextScreen<C> {
             self.cursor = VIDEO_MEMORY_SIZE - VIDEO_MEMORY_COLS;
         }
         if b == b'\n' {
-            self.cursor = (self.cursor + 1).next_multiple_of(VIDEO_MEMORY_COLS);
+            if !core::mem::take(&mut self.wrap_pending) {
+                self.cursor = (self.cursor + 1).next_multiple_of(VIDEO_MEMORY_COLS);
+            }
             return;
         }
         self.cells.set(
@@ -207,12 +214,15 @@ impl<C: Cells> TextScreen<C> {
             },
         );
         self.cursor += 1;
+        self.wrap_pending = self.cursor.is_multiple_of(VIDEO_MEMORY_COLS);
     }
 
     /// Moves the cursor down `n` lines, to the start of a line, without
     /// scrolling.
     pub fn skip_lines(&mut self, mut n: usize) {
-        if !self.cursor.is_multiple_of(VIDEO_MEMORY_COLS) {
+        // A pending wrap already moved the cursor down one line.
+        if core::mem::take(&mut self.wrap_pending) || !self.cursor.is_multiple_of(VIDEO_MEMORY_COLS)
+        {
             self.cursor = self.cursor.next_multiple_of(VIDEO_MEMORY_COLS);
             n = n.saturating_sub(1);
         }
@@ -230,6 +240,7 @@ impl<C: Cells> TextScreen<C> {
             self.cells.set(i, blank);
         }
         self.cursor = 0;
+        self.wrap_pending = false;
         self.cells.show_cursor(self.cursor);
     }
 
@@ -238,6 +249,7 @@ impl<C: Cells> TextScreen<C> {
         if self.cursor == 0 {
             return; // Not enough characters to delete.
         }
+        self.wrap_pending = false;
         self.cursor = self.cursor.min(VIDEO_MEMORY_SIZE) - 1;
         let blank = self.blank();
         self.cells.set(self.cursor, blank);
@@ -341,6 +353,40 @@ mod tests {
         }
         assert_eq!(row(&s, 1).as_str(), "xxx");
         assert_eq!(s.cursor, COLS + 3);
+    }
+
+    /// A newline right after a full row ends that row; it adds no empty row.
+    #[test]
+    fn full_line_then_newline() {
+        let mut s = screen();
+        for _ in 0..COLS {
+            s.write_str("x").expect("no error");
+        }
+        write!(s, "\nb").expect("no error");
+        assert_eq!(row(&s, 1).as_str(), "b");
+        assert_eq!(s.cursor, COLS + 1);
+    }
+
+    #[test]
+    fn full_line_then_two_newlines() {
+        let mut s = screen();
+        for _ in 0..COLS {
+            s.write_str("x").expect("no error");
+        }
+        write!(s, "\n\nb").expect("no error");
+        assert_eq!(row(&s, 1).as_str(), "");
+        assert_eq!(row(&s, 2).as_str(), "b");
+    }
+
+    #[test]
+    fn full_bottom_line_then_newline_scrolls_once() {
+        let mut s = screen();
+        for _ in 0..SIZE {
+            s.write_str("#").expect("no error");
+        }
+        write!(s, "\nb").expect("no error");
+        assert_eq!(row(&s, LINES - 2).as_str().len(), COLS);
+        assert_eq!(row(&s, LINES - 1).as_str(), "b");
     }
 
     #[test]
