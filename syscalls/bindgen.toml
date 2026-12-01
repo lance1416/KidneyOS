@@ -17,3 +17,15 @@ header = """
 
 [parse.expand]
 crates = ["syscalls"]
+
+[export]
+# Errno isn't used by any stub's signature, which is what cbindgen exports.
+include = ["Errno"]
+# The deprecated isize aliases of the Errno values: in C, the enum's constants
+# have their names.
+exclude = [
+    "ENOENT", "EIO", "ENOEXEC", "EBADF", "ENOMEM", "EFAULT", "EBUSY", "EEXIST",
+    "EXDEV", "ENODEV", "ENOTDIR", "EISDIR", "EINVAL", "EMFILE", "ENOSPC",
+    "ESPIPE", "EROFS", "EMLINK", "EPIPE", "ERANGE", "ENOSYS", "ENOTEMPTY",
+    "ELOOP",
+]

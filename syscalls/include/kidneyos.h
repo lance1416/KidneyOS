@@ -18,52 +18,6 @@
 
 #define SEEK_END 2
 
-#define ENOENT 2
-
-#define EIO 5
-
-#define ENOEXEC 8
-
-#define EBADF 9
-
-#define ENOMEM 12
-
-#define EFAULT 14
-
-#define EBUSY 16
-
-#define EEXIST 17
-
-#define EXDEV 18
-
-#define ENODEV 19
-
-#define ENOTDIR 20
-
-#define EISDIR 21
-
-#define EINVAL 22
-
-#define EMFILE 24
-
-#define ENOSPC 28
-
-#define ESPIPE 29
-
-#define EROFS 30
-
-#define EMLINK 31
-
-#define EPIPE 32
-
-#define ERANGE 34
-
-#define ENOSYS 38
-
-#define ENOTEMPTY 39
-
-#define ELOOP 40
-
 #define SYS_EXIT 1
 
 #define SYS_FORK 2
@@ -145,6 +99,122 @@
 #define PROT_WRITE 2
 
 #define PROT_EXEC 4
+
+/**
+ * An error number, with the values Linux uses. A system call that fails
+ * returns `-errno` in rax.
+ */
+enum Errno
+#if __STDC_VERSION__ >= 202311L
+  : int32_t
+#endif // __STDC_VERSION__ >= 202311L
+ {
+  /**
+   * No such file or directory.
+   */
+  ENOENT = 2,
+  /**
+   * I/O error.
+   */
+  EIO = 5,
+  /**
+   * Exec format error.
+   */
+  ENOEXEC = 8,
+  /**
+   * Bad file descriptor.
+   */
+  EBADF = 9,
+  /**
+   * No child process (to wait for).
+   */
+  ECHILD = 10,
+  /**
+   * Out of memory.
+   */
+  ENOMEM = 12,
+  /**
+   * Bad address.
+   */
+  EFAULT = 14,
+  /**
+   * Device or resource busy.
+   */
+  EBUSY = 16,
+  /**
+   * File exists.
+   */
+  EEXIST = 17,
+  /**
+   * Cross-device link.
+   */
+  EXDEV = 18,
+  /**
+   * No such device.
+   */
+  ENODEV = 19,
+  /**
+   * Not a directory.
+   */
+  ENOTDIR = 20,
+  /**
+   * Is a directory.
+   */
+  EISDIR = 21,
+  /**
+   * Invalid argument.
+   */
+  EINVAL = 22,
+  /**
+   * Too many open files.
+   */
+  EMFILE = 24,
+  /**
+   * No space left on device.
+   */
+  ENOSPC = 28,
+  /**
+   * Illegal seek.
+   */
+  ESPIPE = 29,
+  /**
+   * Read-only file system.
+   */
+  EROFS = 30,
+  /**
+   * Too many links.
+   */
+  EMLINK = 31,
+  /**
+   * Broken pipe.
+   */
+  EPIPE = 32,
+  /**
+   * Result out of range.
+   */
+  ERANGE = 34,
+  /**
+   * File name too long.
+   */
+  ENAMETOOLONG = 36,
+  /**
+   * Function not implemented.
+   */
+  ENOSYS = 38,
+  /**
+   * Directory not empty.
+   */
+  ENOTEMPTY = 39,
+  /**
+   * Too many levels of symbolic links.
+   */
+  ELOOP = 40,
+};
+#if __STDC_VERSION__ >= 202311L
+typedef enum Errno Errno;
+#else
+typedef int32_t Errno;
+#endif // __STDC_VERSION__ >= 202311L
 
 typedef uint16_t Pid;
 

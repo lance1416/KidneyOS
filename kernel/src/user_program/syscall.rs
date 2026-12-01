@@ -183,3 +183,49 @@ pub extern "C" fn handler(syscall_number: usize, arg0: usize, arg1: usize, arg2:
         _ => -ENOSYS,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Errno;
+
+    #[test]
+    fn errno_round_trip() {
+        for &errno in Errno::all() {
+            assert_eq!(Errno::from_i32(errno.as_i32()), Some(errno));
+            assert_eq!(Errno::try_from(i32::from(errno)), Ok(errno));
+            assert_eq!(Errno::from_result(errno.to_result()), Some(errno));
+        }
+    }
+
+    #[test]
+    fn errno_all_is_complete() {
+        for value in -1000..1000 {
+            if let Some(errno) = Errno::from_i32(value) {
+                assert_eq!(errno.as_i32(), value);
+                assert!(
+                    Errno::all().contains(&errno),
+                    "{errno:?} is missing from all()"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn errno_linux_values() {
+        assert_eq!(Errno::ENOENT.as_i32(), 2);
+        assert_eq!(Errno::EFAULT.as_i32(), 14);
+        assert_eq!(Errno::ECHILD.as_i32(), 10);
+        assert_eq!(Errno::ENOSYS.as_i32(), 38);
+        assert_eq!(Errno::ELOOP.as_i32(), 40);
+    }
+
+    #[test]
+    fn errno_unknown_values() {
+        assert_eq!(Errno::from_i32(0), None);
+        assert_eq!(Errno::from_i32(-2), None);
+        assert_eq!(Errno::try_from(1000), Err(1000));
+        assert_eq!(Errno::from_result(0), None);
+        assert_eq!(Errno::from_result(2), None);
+        assert_eq!(Errno::from_result(isize::MIN), None);
+    }
+}
