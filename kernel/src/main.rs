@@ -21,7 +21,7 @@ use crate::block::block_core::BlockManager;
 use crate::drivers::ata::ata_core::ide_init;
 use crate::drivers::input::input_core::InputBuffer;
 use crate::fs::fs_manager::RootFileSystem;
-use crate::interrupts::mutex_irq::MutexIrq;
+use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::sync::mutex::Mutex;
 use crate::sync::rwlock::sleep::RwLock;
 use crate::system::SystemState;
@@ -92,7 +92,7 @@ pub fn start_kernel(
     }
 
     let block_manager = BlockManager::default();
-    let input_buffer = MutexIrq::new(InputBuffer::new());
+    let input_buffer = SpinLockIrq::new(InputBuffer::new());
 
     crate::system::init_system(SystemState {
         threads,
