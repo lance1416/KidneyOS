@@ -220,6 +220,12 @@ PROGRAM_TEST_EXPECT_syscall_abi := 'exited with code 0'
 PROGRAM_TESTS += sse
 PROGRAM_TEST_INIT_sse := sse,sse
 PROGRAM_TEST_EXPECT_sse := '2*exited with code 0'
+# Many processes in a row, each touching many pages, in little memory: the
+# kernel must free the frames of each address space (see programs/frame_leak).
+PROGRAM_TESTS += frame_leak
+PROGRAM_TEST_INIT_frame_leak := frame_leak
+PROGRAM_TEST_EXPECT_frame_leak := 'exited with code 0'
+PROGRAM_TEST_QEMU_FLAGS_frame_leak := -m 64M
 
 .PHONY: smoke-programs
 smoke-programs: $(DISK) $(RUST_PROGRAMS_DIR)/sse ## Boot with each user program test as init, and check its result
@@ -228,7 +234,7 @@ smoke-programs: $(DISK) $(RUST_PROGRAMS_DIR)/sse ## Boot with each user program 
 	$(foreach test,$(PROGRAM_TESTS),\
 	  $(MAKE) --no-print-directory KIDNEYOS_INIT=$(PROGRAM_TEST_INIT_$(test)) iso && \
 	  build-support/qemu-smoke.bash $(QEMU) $(SMOKE_TIMEOUT) build/smoke-$(test).log \
-	    $(PROGRAM_TEST_EXPECT_$(test)) -- $(QEMU_FLAGS) && ) true
+	    $(PROGRAM_TEST_EXPECT_$(test)) -- $(QEMU_FLAGS) $(PROGRAM_TEST_QEMU_FLAGS_$(test)) && ) true
 	@# Leave the default kernel built.
 	$(MAKE) --no-print-directory iso
 
