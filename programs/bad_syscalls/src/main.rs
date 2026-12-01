@@ -110,6 +110,9 @@ fn check_getdents() {
     // Aligned, but in the kernel's half.
     let kernel = 0xFFFF_8000_0000_0000_usize as *mut Dirent;
     check(35, is_error(getdents(fd, kernel, size), Errno::EFAULT));
+    // Too small for one entry.
+    let aligned = buffer.0.as_mut_ptr().cast::<Dirent>();
+    check(61, is_error(getdents(fd, aligned, 8), Errno::EINVAL));
     check(12, close(fd) == 0);
 }
 

@@ -58,6 +58,9 @@ pub enum Error {
     HardLinkBetweenFileSystems,
     /// All read handles are closed, a write cannot be performed (EPIPE).
     PipeClosed,
+    /// The buffer is too small for the result (for example, for one
+    /// directory entry).
+    BufferTooSmall,
     /// Error accessing underlying storage device
     IO(String),
 }
@@ -92,6 +95,7 @@ impl core::fmt::Display for Error {
                 write!(f, "hard link between different file systems")
             }
             Self::PipeClosed => write!(f, "write to closed pipe"),
+            Self::BufferTooSmall => write!(f, "buffer too small"),
             Self::IO(s) => write!(f, "I/O error: {s}"),
         }
     }
@@ -121,6 +125,7 @@ impl From<Error> for Errno {
             Error::TooManyLevelsOfLinks => Errno::ELOOP,
             Error::HardLinkBetweenFileSystems => Errno::EXDEV,
             Error::PipeClosed => Errno::EPIPE,
+            Error::BufferTooSmall => Errno::EINVAL,
             Error::IO(_) => Errno::EIO,
         }
     }

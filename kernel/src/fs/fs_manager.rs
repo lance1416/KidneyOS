@@ -153,6 +153,10 @@ impl Directory {
             // round up to dirent alignment
             let required_bytes = required_bytes.div_ceil(dirent_align) * dirent_align;
             if output.len() - bytes_read < required_bytes {
+                if bytes_read == 0 {
+                    // Not even one entry fits.
+                    return Err(Error::BufferTooSmall);
+                }
                 break;
             }
             let Ok(reclen) = u16::try_from(required_bytes) else {
@@ -1672,6 +1676,44 @@ mod test {
         assert_eq!(entries[0].1.r#type, syscall::S_DIRECTORY);
         assert_eq!(entries[1].1.r#type, syscall::S_REGULAR_FILE);
         assert_eq!(entries[2].1.r#type, syscall::S_REGULAR_FILE);
+    }
+    #[test]
+    fn dirents_small_buffer() {
+        let root_mutex = Mutex::new(RootFileSystem::new());
+        root_mutex.lock().mount_root(TempFS::new()).unwrap();
+        for name in ["/a", "/b"] {
+            let fd = create(&root_mutex, name, b"").unwrap();
+            root_mutex.lock().close(fd).unwrap();
+        }
+        let mut root = root_mutex.lock();
+        let dir = open(&mut root, "/", Mode::ReadWrite).unwrap();
+        // Each record is a Dirent header, a one-byte name and its NUL,
+        // rounded up to the alignment of a Dirent.
+        let reclen =
+            (std::mem::size_of::<Dirent>() + 2).next_multiple_of(std::mem::align_of::<Dirent>());
+        // Too small for one record: an error, and nothing is read.
+        let mut buffer = vec![0xAAu8; reclen - 1];
+        assert!(matches!(
+            root.getdents(dir, &mut buffer),
+            Err(Error::BufferTooSmall)
+        ));
+        assert!(buffer.iter().all(|&byte| byte == 0xAA));
+        // Room for one and a half records: one record, and the rest of the
+        // buffer is untouched.
+        let mut buffer = vec![0xAAu8; reclen + reclen / 2];
+        assert_eq!(root.getdents(dir, &mut buffer).unwrap(), reclen);
+        assert!(buffer[reclen..].iter().all(|&byte| byte == 0xAA));
+        let reclen_offset = std::mem::offset_of!(Dirent, reclen);
+        assert_eq!(
+            usize::from(u16::from_ne_bytes([
+                buffer[reclen_offset],
+                buffer[reclen_offset + 1]
+            ])),
+            reclen
+        );
+        // The second record comes next, then the end.
+        assert_eq!(root.getdents(dir, &mut buffer).unwrap(), reclen);
+        assert_eq!(root.getdents(dir, &mut buffer).unwrap(), 0);
     }
     #[test]
     fn ftruncate() {
