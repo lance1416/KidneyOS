@@ -1,3 +1,4 @@
+use crate::drivers::input::INPUT_WAITERS;
 use crate::rush::env::{CURR_DIR, HOST_NAME};
 use crate::rush::parser::parse_input;
 use crate::system::unwrap_system;
@@ -10,8 +11,8 @@ use kidneyos_shared::{console, print, println};
 pub static IS_SYSTEM_FULLY_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// The kernel shell. It reads the keyboard input buffer in thread context:
-/// the keyboard interrupt handler only puts bytes into the buffer, so it never
-/// waits for the shell.
+/// the keyboard interrupt handler only puts bytes into the buffer and wakes
+/// the shell, so it never waits for the shell.
 pub extern "C" fn rush_loop() -> ! {
     // Wait until the system is fully initialized to avoid weird display issues
     while !IS_SYSTEM_FULLY_INITIALIZED.load(SeqCst) {
@@ -21,13 +22,16 @@ pub extern "C" fn rush_loop() -> ! {
     let mut line = String::new();
     print_prompt(false);
     loop {
-        // The guard is dropped at the end of the statement, before the input
-        // is handled.
-        let input = unwrap_system().input_buffer.lock().getc();
+        // Sleep until the keyboard interrupt handler adds a byte. The
+        // buffer's lock is only held inside the condition, so it is released
+        // before the input is handled.
+        let mut input = None;
+        INPUT_WAITERS.wait_until(|| {
+            input = unwrap_system().input_buffer.lock().getc();
+            input.is_some()
+        });
         match input {
-            // TODO(WS-C): Wait on a `WaitQueue` that the keyboard interrupt
-            // handler wakes, rather than yielding until input arrives.
-            None => scheduler_yield_and_continue(),
+            None => unreachable!("wait_until returns when there is input"),
             // BS (Backspace) or DEL (Delete)
             Some(0x08 | 0x7F) => {
                 if line.pop().is_some() {

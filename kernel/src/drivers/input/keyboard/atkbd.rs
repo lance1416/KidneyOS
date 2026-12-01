@@ -1,4 +1,5 @@
 // https://wiki.osdev.org/%228042%22_PS/2_Controller#PS/2_Controller_IO_Ports
+use crate::drivers::input::INPUT_WAITERS;
 use crate::system::unwrap_system;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 use core::sync::atomic::{AtomicBool, AtomicUsize};
@@ -214,8 +215,10 @@ pub fn on_keyboard_interrupt() {
             c = c.to_ascii_lowercase();
         }
 
-        // Add to the buffer, which drops the byte if it is full.
+        // Add to the buffer, which drops the byte if it is full, then wake a
+        // reader (after the buffer's lock is released).
         unwrap_system().input_buffer.lock().putc(c);
+        INPUT_WAITERS.wake_one();
     } else {
         // Modifier keys
 
