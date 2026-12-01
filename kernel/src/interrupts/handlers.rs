@@ -1,7 +1,7 @@
 //! Architecture-independent handling of CPU exceptions. The architecture's
 //! interrupt entry stubs call into these.
 use crate::interrupts::intr_enable;
-use crate::system::running_process;
+use crate::mem::vma::fault_in_user_page;
 use crate::threading::process_functions::kill_process;
 
 /// Bit 0 of a page fault's error code: the page is present, so the access
@@ -18,15 +18,11 @@ const PAGE_FAULT_USER: u32 = 1 << 2;
 pub fn page_fault(vaddr: usize, error_code: u32, return_ip: usize) {
     // important: re-enable interrupts before acquiring lock to prevent deadlock
     intr_enable();
-    if error_code & PAGE_FAULT_PRESENT == 0 {
-        let pcb = running_process();
-        let pcb = pcb.lock();
-        // try checking for a VMA matching this address
-        // SAFETY: the faulting address isn't mapped, so installing a page for it
-        // can't invalidate any existing references.
-        if unsafe { pcb.vmas.install_pte(vaddr) } {
-            return;
-        }
+    // Not present: maybe a VMA covers it. A failure to read a mapped file
+    // kills the process like an unmapped address does (some systems send
+    // SIGBUS instead).
+    if error_code & PAGE_FAULT_PRESENT == 0 && fault_in_user_page(vaddr).is_ok() {
+        return;
     }
     if error_code & PAGE_FAULT_USER != 0 {
         kill_process(format_args!(
