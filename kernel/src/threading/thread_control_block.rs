@@ -23,6 +23,7 @@ use core::{
     ptr::{NonNull, copy_nonoverlapping, write_bytes},
 };
 use kidneyos_shared::mem::{PAGE_FRAME_SIZE, PHYS_MAP_OFFSET, USER_TOP};
+use kidneyos_shared::paging::PageFlags;
 
 // The stack size choice is based on that of x86-64 Linux and 32-bit Windows
 // Linux: https://docs.kernel.org/next/x86/kernel-stacks.html
@@ -154,11 +155,11 @@ pub enum ThreadElfCreateError {
     OutOfMemory,
 }
 
-/// A loadable segment of a program: the virtual addresses it is mapped at, and
-/// the frames (in the direct map) holding it.
+/// A loadable segment of a program: the pages it is mapped at, and what they
+/// allow.
 struct LoadedSegment {
-    range: Range<usize>,
-    frames: NonNull<u8>,
+    pages: Range<usize>,
+    flags: PageFlags,
 }
 
 impl ThreadControlBlock {
@@ -193,14 +194,9 @@ impl ThreadControlBlock {
             if program_header.program_type != ElfProgramType::Load {
                 continue;
             }
-            if let Err(error) = Self::load_segment(program_header, &mut page_manager, &mut segments)
-            {
-                for segment in segments {
-                    // Nothing runs in this address space yet.
-                    kernel_allocator().frame_dealloc(segment.frames);
-                }
-                return Err(error);
-            }
+            // On an error, dropping the page manager frees the frames loaded
+            // so far.
+            Self::load_segment(program_header, &mut page_manager, &mut segments)?;
         }
 
         let any_running_thread = unwrap_system().threads.running_thread.lock().is_some();
@@ -221,96 +217,119 @@ impl ThreadControlBlock {
         ))
     }
 
-    /// Allocates memory for a loadable segment, maps it in `page_manager` and
-    /// fills it, adding it to `segments` (the ones loaded so far).
+    /// Maps a loadable segment in `page_manager` (in frames the page manager
+    /// owns) and fills it, adding it to `segments` (the ones loaded so far).
+    /// A page can hold the end of one segment and the start of the next; it
+    /// then allows what either segment needs, but never both writes and
+    /// execution.
     fn load_segment(
         program_header: &ElfProgramHeader,
         page_manager: &mut PageManager,
         segments: &mut Vec<LoadedSegment>,
     ) -> Result<(), ThreadElfCreateError> {
-        let virtual_address = usize::try_from(program_header.virtual_address)
+        let start = usize::try_from(program_header.virtual_address)
             .map_err(|_| ThreadElfCreateError::InvalidSegment)?;
         let memory_size = usize::try_from(program_header.memory_size)
             .map_err(|_| ThreadElfCreateError::InvalidSegment)?;
-
-        // Some ELF files have off-alignment segments (off 4KB).
-        // We need to pad this space with zeroes.
-        let segment_virtual_frame_start = virtual_address / PAGE_FRAME_SIZE;
-        let segment_virtual_start = segment_virtual_frame_start * PAGE_FRAME_SIZE;
-        let segment_padding = virtual_address % PAGE_FRAME_SIZE;
-        // The segment occupies `memory_size` bytes in memory, of which only
-        // the first `data.len()` (the file size) come from the file; the rest
-        // (e.g. .bss) must be zero.
-        // The parser guarantees memory_size >= data.len().
-        let segment_padded_size = segment_padding
-            .checked_add(memory_size)
-            .ok_or(ThreadElfCreateError::InvalidSegment)?;
-
-        let frames = segment_padded_size.div_ceil(PAGE_FRAME_SIZE);
-        if frames == 0 {
+        if memory_size == 0 {
             return Ok(());
         }
-
-        // The mapped range must lie entirely in user space.
-        let segment_virtual_end = frames
-            .checked_mul(PAGE_FRAME_SIZE)
-            .and_then(|len| len.checked_add(segment_virtual_start))
+        // The segment occupies `memory_size` bytes in memory, of which only
+        // the first `data.len()` (the file size) come from the file; the rest
+        // (e.g. .bss) must be zero. The parser guarantees
+        // memory_size >= data.len().
+        let end = start
+            .checked_add(memory_size)
             .ok_or(ThreadElfCreateError::InvalidSegment)?;
-        if segment_virtual_end > USER_TOP {
+        let data_end = start + program_header.data.len();
+
+        // The mapped pages must lie entirely in user space.
+        let pages = start - start % PAGE_FRAME_SIZE
+            ..end
+                .checked_next_multiple_of(PAGE_FRAME_SIZE)
+                .ok_or(ThreadElfCreateError::InvalidSegment)?;
+        if pages.end > USER_TOP {
+            return Err(ThreadElfCreateError::InvalidSegment);
+        }
+        // W^X: only read-only segments marked executable (normally .text)
+        // can be executed.
+        let flags = PageFlags {
+            write: program_header.writable,
+            user: true,
+            exec: program_header.executable && !program_header.writable,
+        };
+        // Segments must not overlap, except in the pages at their ends.
+        if segments.iter().any(|segment| {
+            let overlap_start = segment.pages.start.max(pages.start);
+            let overlap_end = segment.pages.end.min(pages.end);
+            overlap_end > overlap_start + PAGE_FRAME_SIZE
+        }) {
             return Err(ThreadElfCreateError::InvalidSegment);
         }
 
-        // `map_range_flags` requires that the range isn't mapped yet.
-        let range = segment_virtual_start..segment_virtual_end;
-        if segments
-            .iter()
-            .any(|segment| segment.range.start < range.end && range.start < segment.range.end)
-        {
-            return Err(ThreadElfCreateError::InvalidSegment);
+        for page in pages.clone().step_by(PAGE_FRAME_SIZE) {
+            let shared_flags = segments
+                .iter()
+                .filter(|segment| segment.pages.contains(&page))
+                .fold(None, |merged: Option<PageFlags>, segment| {
+                    let merged = merged.unwrap_or(segment.flags);
+                    Some(PageFlags {
+                        write: merged.write || segment.flags.write,
+                        user: true,
+                        exec: merged.exec || segment.flags.exec,
+                    })
+                });
+            let kernel_page = match shared_flags {
+                Some(old) => {
+                    let merged = PageFlags {
+                        write: old.write || flags.write,
+                        user: true,
+                        exec: old.exec || flags.exec,
+                    };
+                    if merged.write && merged.exec {
+                        return Err(ThreadElfCreateError::InvalidSegment);
+                    }
+                    let phys = page_manager
+                        .translate(page)
+                        .expect("a loaded segment's page is mapped")
+                        .phys;
+                    let phys = usize::try_from(phys).expect("physical addresses fit in usize");
+                    // SAFETY: Nothing runs in this address space yet.
+                    unsafe { page_manager.protect(page, merged) };
+                    (phys + PHYS_MAP_OFFSET) as *mut u8
+                }
+                None => {
+                    let frame = page_manager
+                        .allocate_frame()
+                        .ok_or(ThreadElfCreateError::OutOfMemory)?;
+                    // SAFETY: The frame was just allocated, for a page.
+                    unsafe { write_bytes(frame.as_ptr(), 0, PAGE_FRAME_SIZE) };
+                    // SAFETY: The frame comes from the page manager's
+                    // allocator, the page is not mapped yet (see above), and
+                    // nothing runs in this address space yet.
+                    unsafe { page_manager.map_owned(frame, page, flags) };
+                    frame.as_ptr()
+                }
+            };
+
+            // Fill the part of the page in the segment: from the file, then
+            // zeros. A new frame is zero already, but a shared one isn't.
+            let page_end = page + PAGE_FRAME_SIZE;
+            let (part_start, part_end) = (start.max(page), end.min(page_end));
+            let data_part_end = data_end.clamp(part_start, part_end);
+            let data = program_header
+                .data
+                .get(part_start - start..data_part_end - start)
+                .unwrap_or_default();
+            // SAFETY: Both parts are inside the page, which `kernel_page`
+            // maps.
+            unsafe {
+                let at = kernel_page.add(part_start - page);
+                copy_nonoverlapping(data.as_ptr(), at, data.len());
+                write_bytes(at.add(data.len()), 0, part_end - part_start - data.len());
+            }
         }
-
-        unsafe {
-            // TODO: Save this physical address somewhere so we can deallocate
-            // it when dropping the thread.
-            let frames_ptr = kernel_allocator()
-                .frame_alloc(frames)
-                .map_err(|_| ThreadElfCreateError::OutOfMemory)?;
-            segments.push(LoadedSegment {
-                range,
-                frames: frames_ptr,
-            });
-            let kernel_virt_addr = frames_ptr.as_ptr();
-            // Integer arithmetic: PHYS_MAP_OFFSET is larger than isize::MAX, so
-            // `ptr::sub(PHYS_MAP_OFFSET)` would be UB (and trips std's debug UB checks).
-            let phys_addr = kernel_virt_addr as usize - PHYS_MAP_OFFSET;
-
-            // Map the physical address obtained by the allocation above to the
-            // virtual address assigned by the ELF header.
-            // W^X: only read-only segments marked executable (normally
-            // .text) can be executed.
-            page_manager.map_range_flags(
-                phys_addr,
-                segment_virtual_start,
-                frames * PAGE_FRAME_SIZE,
-                kidneyos_shared::paging::PageFlags {
-                    write: program_header.writable,
-                    user: true,
-                    exec: program_header.executable && !program_header.writable,
-                },
-            );
-
-            // Zero all mapped frames: the padding before the segment, the
-            // part of the segment not backed by the file, and the sliver
-            // after the segment up to the end of its last frame.
-            write_bytes(kernel_virt_addr, 0, frames * PAGE_FRAME_SIZE);
-
-            // Load so we can write to the virtual addresses mapped above.
-            copy_nonoverlapping(
-                program_header.data.as_ptr(),
-                kernel_virt_addr.add(segment_padding),
-                program_header.data.len(),
-            );
-        }
+        segments.push(LoadedSegment { pages, flags });
 
         Ok(())
     }
