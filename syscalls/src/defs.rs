@@ -8,6 +8,9 @@ pub struct Stat {
     pub nlink: u32,
     pub size: u64,
     pub r#type: u8,
+    /// Always zero. (It makes the padding explicit, so that the kernel
+    /// never copies uninitialized bytes to user memory.)
+    pub _padding: [u8; 7],
 }
 
 #[repr(C)]

@@ -2,7 +2,7 @@
 pub mod read_only_test;
 pub mod tempfs;
 
-use crate::user_program::syscall;
+use crate::user_program::syscall::{self, Errno};
 use alloc::{borrow::Cow, format, string::String, vec::Vec};
 
 pub type INodeNum = u32;
@@ -99,29 +99,29 @@ impl core::fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
-impl Error {
-    pub fn to_isize(&self) -> isize {
-        match self {
-            Error::NotFound => syscall::ENOENT,
-            Error::NotDirectory => syscall::ENOTDIR,
-            Error::IsDirectory => syscall::EISDIR,
-            Error::NoSpace => syscall::ENOSPC,
-            Error::TooManyLinks => syscall::EMLINK,
-            Error::NotEmpty => syscall::ENOTEMPTY,
-            Error::Exists => syscall::EEXIST,
-            Error::Unsupported => syscall::EIO,
-            Error::ReadOnlyFS => syscall::EROFS,
-            Error::TooManyOpenFiles => syscall::EMFILE,
-            Error::BadFd => syscall::EBADF,
-            Error::FileSystemInUse => syscall::EBUSY,
-            Error::BadOffset => syscall::EINVAL,
-            Error::IllegalSeek => syscall::ESPIPE,
-            Error::NotMounted => syscall::EINVAL,
-            Error::NotLink => syscall::EINVAL,
-            Error::TooManyLevelsOfLinks => syscall::ELOOP,
-            Error::HardLinkBetweenFileSystems => syscall::EXDEV,
-            Error::PipeClosed => syscall::EPIPE,
-            Error::IO(_) => syscall::EIO,
+impl From<Error> for Errno {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::NotFound => Errno::ENOENT,
+            Error::NotDirectory => Errno::ENOTDIR,
+            Error::IsDirectory => Errno::EISDIR,
+            Error::NoSpace => Errno::ENOSPC,
+            Error::TooManyLinks => Errno::EMLINK,
+            Error::NotEmpty => Errno::ENOTEMPTY,
+            Error::Exists => Errno::EEXIST,
+            Error::Unsupported => Errno::EIO,
+            Error::ReadOnlyFS => Errno::EROFS,
+            Error::TooManyOpenFiles => Errno::EMFILE,
+            Error::BadFd => Errno::EBADF,
+            Error::FileSystemInUse => Errno::EBUSY,
+            Error::BadOffset => Errno::EINVAL,
+            Error::IllegalSeek => Errno::ESPIPE,
+            Error::NotMounted => Errno::EINVAL,
+            Error::NotLink => Errno::EINVAL,
+            Error::TooManyLevelsOfLinks => Errno::ELOOP,
+            Error::HardLinkBetweenFileSystems => Errno::EXDEV,
+            Error::PipeClosed => Errno::EPIPE,
+            Error::IO(_) => Errno::EIO,
         }
     }
 }

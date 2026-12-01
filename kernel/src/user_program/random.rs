@@ -1,3 +1,5 @@
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use core::arch::asm;
 
 /// Generates a random int using the CPU's RDRAND instruction.
@@ -5,6 +7,7 @@ fn generate_random_i32() -> Option<i32> {
     let mut random_int: i32;
     let success: u8;
 
+    // SAFETY: rdrand only writes the two output registers and the flags.
     unsafe {
         asm!(
             "rdrand {0:e}",
@@ -22,7 +25,7 @@ fn generate_random_i32() -> Option<i32> {
 /// Returns the number of bytes written.
 /// Currently no flags are implemented, if there is no random data available,
 /// the random data generated so far is returned.
-pub fn getrandom(buffer: &mut [u8], _flags: usize) -> isize {
+pub fn getrandom(buffer: &mut [u8]) -> usize {
     let mut bytes_written: usize = 0;
 
     for chunk in buffer.chunks_mut(size_of::<i32>()) {
@@ -33,5 +36,5 @@ pub fn getrandom(buffer: &mut [u8], _flags: usize) -> isize {
         bytes_written += chunk.len();
     }
 
-    bytes_written.try_into().expect("byte count fits in isize")
+    bytes_written
 }

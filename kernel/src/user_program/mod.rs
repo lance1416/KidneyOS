@@ -1,3 +1,4 @@
+pub mod abi;
 pub mod elf;
 pub mod random;
 pub mod syscall;

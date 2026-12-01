@@ -1,3 +1,7 @@
+// Unused since the system calls moved to crate::mem::user; the next commit
+// removes this file.
+#![allow(dead_code)]
+
 use core::mem::size_of;
 use kidneyos_shared::mem::PAGE_FRAME_SIZE;
 use kidneyos_shared::mem::USER_TOP;

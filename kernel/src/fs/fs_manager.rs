@@ -4,6 +4,7 @@ use crate::mem::vma::{VMA, VMAInfo};
 use crate::sync::mutex::Mutex;
 use crate::system::{running_process, unwrap_system};
 use crate::threading::{process::Pid, thread_control_block::ProcessControlBlock};
+use crate::user_program::abi::{DIRENT_NAME_OFFSET, UserDirentHeader};
 use crate::user_program::syscall::Dirent;
 use crate::vfs::{
     Error, FileHandle, FileInfo, FileSystem, INodeNum, INodeType, OwnedDirEntry, OwnedPath, Path,
@@ -25,6 +26,7 @@ use core::mem::{align_of, size_of};
 use core::num::NonZeroUsize;
 use core::sync::atomic::Ordering;
 use kidneyos_shared::mem::PAGE_FRAME_SIZE;
+use zerocopy::IntoBytes;
 
 /// Possible places to seek from
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -134,56 +136,40 @@ impl Directory {
             .is_empty()
     }
 
-    /// # Safety
-    ///
     /// See [`FileSystemManagerTrait::getdents`].
-    unsafe fn getdents(
-        &self,
-        offset: &mut u64,
-        output: *mut Dirent,
-        mut size: usize,
-    ) -> Result<usize> {
+    fn getdents(&self, offset: &mut u64, output: &mut [u8]) -> Result<usize> {
         let entries = self
             .entries
             .as_ref()
             .expect("Directory::getdents called before directory entries were scanned");
         let mut bytes_read = 0;
-        let mut output: *mut u8 = output.cast();
         for entry in entries.range(*offset..) {
             let off = *entry.0;
             let r#type = entry.1.r#type;
             let inode = entry.1.inode;
-            let name = &entry.1.name;
-            let required_bytes = size_of::<Dirent>() + name.len() + 1;
+            let name = entry.1.name.as_bytes();
+            let required_bytes = size_of::<Dirent>().max(DIRENT_NAME_OFFSET) + name.len() + 1;
             let dirent_align = align_of::<Dirent>();
             // round up to dirent alignment
             let required_bytes = required_bytes.div_ceil(dirent_align) * dirent_align;
-            if size < required_bytes {
+            if output.len() - bytes_read < required_bytes {
                 break;
             }
             let Ok(reclen) = u16::try_from(required_bytes) else {
                 return Err(Error::IO("file name too long".into()));
             };
-            let dirent = Dirent {
+            let header = UserDirentHeader {
                 offset: off.cast_signed(),
                 inode,
                 reclen,
                 r#type: r#type.to_u8(),
-                name: [],
             };
-            unsafe {
-                let dirent_ptr: *mut Dirent = output.cast();
-                assert!(dirent_ptr.is_aligned());
-                dirent_ptr.write(dirent);
-                let name_ptr: *mut u8 = dirent_ptr
-                    .cast::<u8>()
-                    .add(core::mem::offset_of!(Dirent, name));
-                name_ptr.copy_from_nonoverlapping(name.as_ptr(), name.len());
-                name_ptr.add(name.len()).write(0); // null terminator
-            }
-            size -= required_bytes;
-            // SAFETY: The caller guarantees that `output` has room for `size` bytes.
-            output = unsafe { output.add(required_bytes) };
+            let record = &mut output[bytes_read..bytes_read + required_bytes];
+            let (head, rest) = record.split_at_mut(DIRENT_NAME_OFFSET);
+            head.copy_from_slice(header.as_bytes());
+            rest[..name.len()].copy_from_slice(name);
+            // The NUL terminator and the padding.
+            rest[name.len()..].fill(0);
             bytes_read += required_bytes;
             *offset = off + 1;
         }
@@ -311,19 +297,16 @@ trait FileSystemManagerTrait: 'static + Send + Sync {
         dest_parent: INodeNum,
         dest_name: &Path,
     ) -> Result<()>;
-    /// Read directory entries into `entries`.
+    /// Read directory entries into `entries`, each one encoded as a
+    /// [`Dirent`] followed by its NUL-terminated name and padded to the
+    /// alignment of a `Dirent`.
     /// Returns the number of bytes read.
     /// Advances `offset` past the directory entries read.
-    ///
-    /// # Safety
-    ///
-    /// entries must be valid for writing up to `size` bytes.
-    unsafe fn getdents(
+    fn getdents(
         &mut self,
         dir: ProcessFileDescriptor,
         offset: &mut u64,
-        entries: *mut Dirent,
-        size: usize,
+        entries: &mut [u8],
     ) -> Result<usize>;
     fn ftruncate(&mut self, file: ProcessFileDescriptor, size: u64) -> Result<()>;
     /// increase reference count of inode (pretend there is an extra open file to it)
@@ -543,23 +526,20 @@ impl<F: 'static + FileSystem> FileSystemManagerTrait for FileSystemManager<F> {
         dir.remove(name);
         result
     }
-    unsafe fn getdents(
+    fn getdents(
         &mut self,
         dir: ProcessFileDescriptor,
         offset: &mut u64,
-        entries: *mut Dirent,
-        size: usize,
+        entries: &mut [u8],
     ) -> Result<usize> {
-        unsafe {
-            let inode = self.open_files.get(&dir).ok_or(Error::BadFd)?.inode();
-            // ensure directory entries are loaded
-            let _ = self.lookup(inode, "x");
-            let dir = self.directories.get(&inode).ok_or(Error::NotDirectory)?;
-            if dir.entries.is_none() {
-                return Err(Error::IO("failed to read directory entries".into()));
-            }
-            dir.getdents(offset, entries, size)
+        let inode = self.open_files.get(&dir).ok_or(Error::BadFd)?.inode();
+        // ensure directory entries are loaded
+        let _ = self.lookup(inode, "x");
+        let dir = self.directories.get(&inode).ok_or(Error::NotDirectory)?;
+        if dir.entries.is_none() {
+            return Err(Error::IO("failed to read directory entries".into()));
         }
+        dir.getdents(offset, entries)
     }
     fn link(&mut self, source: INodeNum, parent: INodeNum, name: &Path) -> Result<()> {
         if name.is_empty() || name == "." || name == ".." {
@@ -1318,34 +1298,24 @@ impl RootFileSystem {
         result
     }
 
-    /// Read up to `size` bytes of directory entries into `output`.
+    /// Read directory entries into `output` (see
+    /// [`FileSystemManagerTrait::getdents`] for the format).
     ///
     /// Returns the number of bytes read.
-    ///
-    /// # Safety
-    ///
-    /// `output` must be valid for writing up to `size` bytes.
-    pub unsafe fn getdents(
-        &mut self,
-        fd: ProcessFileDescriptor,
-        output: *mut Dirent,
-        size: usize,
-    ) -> Result<usize> {
-        unsafe {
-            let file_info = self.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
-            match file_info {
-                OpenFile::Regular {
-                    fs,
-                    offset,
-                    is_dir: true,
-                    ..
-                } => {
-                    let fs = self.file_systems.get_mut(*fs);
-                    let read_count = fs.getdents(fd, offset, output, size)?;
-                    Ok(read_count)
-                }
-                _ => Err(Error::NotDirectory),
+    pub fn getdents(&mut self, fd: ProcessFileDescriptor, output: &mut [u8]) -> Result<usize> {
+        let file_info = self.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
+        match file_info {
+            OpenFile::Regular {
+                fs,
+                offset,
+                is_dir: true,
+                ..
+            } => {
+                let fs = self.file_systems.get_mut(*fs);
+                let read_count = fs.getdents(fd, offset, output)?;
+                Ok(read_count)
             }
+            _ => Err(Error::NotDirectory),
         }
     }
 
@@ -1488,6 +1458,7 @@ mod test {
     use crate::user_program::syscall;
     use crate::vfs::tempfs::TempFS;
     use std::ffi::CStr;
+    use zerocopy::IntoBytes;
     fn test_pcb(root: &RootFileSystem) -> ProcessControlBlock {
         ProcessControlBlock {
             pid: 0,
@@ -1672,14 +1643,7 @@ mod test {
         assert!(std::mem::align_of::<u64>() >= std::mem::align_of::<Dirent>());
         let mut dirents = vec![0u64; 1024];
         let dir = open(&mut root, "/", Mode::ReadWrite).unwrap();
-        let n = unsafe {
-            root.getdents(
-                dir,
-                dirents.as_mut_ptr().cast(),
-                dirents.len() * std::mem::size_of_val(&dirents[0]),
-            )
-        }
-        .unwrap();
+        let n = root.getdents(dir, dirents.as_mut_bytes()).unwrap();
         let mut offset = 0;
         let mut entries = vec![];
         let dirents_ptr: *const u8 = dirents.as_ptr().cast();
@@ -1696,14 +1660,7 @@ mod test {
         // seek back to entries[2] to test that lseek works correctly for directories
         root.lseek(dir, SeekFrom::Start, entries[2].1.offset)
             .unwrap();
-        let n = unsafe {
-            root.getdents(
-                dir,
-                dirents.as_mut_ptr().cast(),
-                dirents.len() * std::mem::size_of_val(&dirents[0]),
-            )
-        }
-        .unwrap();
+        let n = root.getdents(dir, dirents.as_mut_bytes()).unwrap();
         let dirent: Dirent = unsafe { dirents.as_ptr().cast::<Dirent>().read() };
         assert_eq!(dirent.inode, entries[2].1.inode);
         assert_eq!(usize::from(dirent.reclen), n);

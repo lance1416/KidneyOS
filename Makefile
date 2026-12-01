@@ -28,6 +28,8 @@ KIDNEYOS_INIT ?= pipes
 # system calls with bad arguments. A program started after them shows that the
 # kernel kept going.
 KIDNEYOS_TEST ?=
+# Set to 1 to make the kernel print each system call and its result.
+KIDNEYOS_TRACE_SYSCALLS ?=
 
 # What the smoke test waits for on the serial port (a list of quoted strings;
 # see build-support/qemu-smoke.bash): the IDE driver having read the disk, the
@@ -41,7 +43,7 @@ SMOKE_FATAL_USER := panicked at|boot error|exited with code [1-9]
 ifeq ($(KIDNEYOS_TEST),)
 SMOKE_EXPECT := 'IDE subsystem initialized' 'Root filesystem mounted' \
 	'was preempted while spinning' 'started after thread' \
-	'syscall number 0x2A' 'exited with code 0' 'kidney:/$$'
+	'exited with code 0' 'kidney:/$$'
 else ifeq ($(KIDNEYOS_TEST),pagefault)
 SMOKE_EXPECT := 'page fault: cr2=0x00000BADBEEF0128' 'KIDNEYOS_TEST=pagefault: passed'
 else ifeq ($(KIDNEYOS_TEST),usergp)
@@ -103,7 +105,7 @@ help: ## Show this help
 	@echo
 	@echo 'Variables: PROFILE=dev|release, QEMU_DEBUG=<qemu -d items>,'
 	@echo '           BOCHS_DISPLAY=<bochs display_library>, KIDNEYOS_INIT=<program>[,<program>...],'
-	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm'
+	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm, KIDNEYOS_TRACE_SYSCALLS=1'
 
 .PHONY: iso
 iso: $(ISO) ## Build the bootable ISO (build/kidneyos.iso); the default target
@@ -114,7 +116,7 @@ iso: $(ISO) ## Build the bootable ISO (build/kidneyos.iso); the default target
 # changing), so that the kernel is rebuilt when they change. PROFILE is here
 # because each profile's kernel is a different file: switching back to one
 # that is already built must still put it in the ISO.
-KERNEL_CONFIG := PROFILE=$(PROFILE) KIDNEYOS_TEST=$(KIDNEYOS_TEST) KIDNEYOS_INIT=$(KIDNEYOS_INIT)
+KERNEL_CONFIG := PROFILE=$(PROFILE) KIDNEYOS_TEST=$(KIDNEYOS_TEST) KIDNEYOS_INIT=$(KIDNEYOS_INIT) KIDNEYOS_TRACE_SYSCALLS=$(KIDNEYOS_TRACE_SYSCALLS)
 KERNEL_CONFIG_STAMP := build/kernel-config
 
 .PHONY: FORCE
@@ -215,7 +217,7 @@ PROGRAM_TEST_INIT_bss := bss
 PROGRAM_TEST_EXPECT_bss := 'exited with code 0'
 # execve runs example_rust, which exits with 1.
 PROGRAM_TEST_INIT_execve := execve
-PROGRAM_TEST_EXPECT_execve := 'syscall number 0xB' 'exited with code 1'
+PROGRAM_TEST_EXPECT_execve := 'exited with code 1'
 # waitpid waits for example_rust (see programs/waitpid).
 PROGRAM_TEST_INIT_waitpid := waitpid,example_rust
 PROGRAM_TEST_EXPECT_waitpid := 'exited with code 1' 'exited with code 0'

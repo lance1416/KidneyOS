@@ -227,6 +227,11 @@ typedef struct Stat {
   uint32_t nlink;
   uint64_t size;
   uint8_t type;
+  /**
+   * Always zero. (It makes the padding explicit, so that the kernel
+   * never copies uninitialized bytes to user memory.)
+   */
+  uint8_t _padding[7];
 } Stat;
 
 typedef struct Dirent {
