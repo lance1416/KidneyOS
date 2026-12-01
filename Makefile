@@ -60,8 +60,13 @@ else ifeq ($(KIDNEYOS_TEST),sleep)
 # Two kernel threads sleep for different times and must wake in order.
 SMOKE_EXPECT := 'KIDNEYOS_TEST=sleep: passed'
 SMOKE_FATAL := panicked at|boot error|KIDNEYOS_TEST=sleep: failed
+# printstorm: a kernel thread prints while interrupt and exception handlers
+# print (see kmain.rs); it passes when it ends without a fault or a hang.
+else ifeq ($(KIDNEYOS_TEST),printstorm)
+SMOKE_EXPECT := 'breakpoint at rip' 'printstorm: returned from the breakpoint' \
+	'printstorm: passed' 'kidney:/$$'
 else
-$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall or sleep))
+$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep or printstorm))
 endif
 
 KERNEL_TARGET := x86_64-unknown-none
@@ -98,7 +103,7 @@ help: ## Show this help
 	@echo
 	@echo 'Variables: PROFILE=dev|release, QEMU_DEBUG=<qemu -d items>,'
 	@echo '           BOCHS_DISPLAY=<bochs display_library>, KIDNEYOS_INIT=<program>[,<program>...],'
-	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep'
+	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm'
 
 .PHONY: iso
 iso: $(ISO) ## Build the bootable ISO (build/kidneyos.iso); the default target

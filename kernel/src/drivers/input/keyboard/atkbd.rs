@@ -1,8 +1,25 @@
 // https://wiki.osdev.org/%228042%22_PS/2_Controller#PS/2_Controller_IO_Ports
 use crate::system::unwrap_system;
-use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
-use kidneyos_shared::serial::inb;
+use core::sync::atomic::{AtomicBool, AtomicUsize};
+use kidneyos_shared::{println, serial::inb};
+
+/// Whether the interrupt handler prints each scancode (for
+/// `KIDNEYOS_TEST=printstorm`, which needs printing from an interrupt
+/// handler).
+static PRINT_SCANCODES: AtomicBool = AtomicBool::new(false);
+/// How many scancodes the handler printed.
+static PRINTED_SCANCODES: AtomicUsize = AtomicUsize::new(0);
+
+/// Makes the interrupt handler print each scancode it gets.
+pub fn print_scancodes(enable: bool) {
+    PRINT_SCANCODES.store(enable, Relaxed);
+}
+
+/// How many scancodes the interrupt handler has printed.
+pub fn printed_scancodes() -> usize {
+    PRINTED_SCANCODES.load(Relaxed)
+}
 
 /// Data port           Read/Write
 ///
@@ -145,6 +162,11 @@ pub fn on_keyboard_interrupt() {
         // Extended scancode
         // SAFETY: As above, the second byte of the scancode.
         code = code << 8 | u16::from(unsafe { inb(DATA_PORT) });
+    }
+
+    if PRINT_SCANCODES.load(Relaxed) {
+        let n = PRINTED_SCANCODES.fetch_add(1, Relaxed);
+        println!("keyboard interrupt {n}: scancode {code:#04X}");
     }
 
     // Bit 7 set means key release. Only that bit is cleared: the 0xE0 prefix

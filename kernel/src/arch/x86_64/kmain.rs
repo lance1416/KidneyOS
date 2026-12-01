@@ -10,13 +10,15 @@ use super::{
 };
 use crate::{
     INIT_PROGRAMS,
-    interrupts::{pic, timer},
+    drivers::input::keyboard::atkbd,
+    interrupts::{IntrLevel, mutex_irq::hold_interrupts, pic, timer},
     kernel_allocator,
     paging::{PageManager, PageManagerDefault},
     start_kernel,
     threading::thread_functions::ThreadFunction,
 };
 use core::{
+    fmt,
     hint::spin_loop,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
@@ -25,6 +27,7 @@ use kidneyos_shared::{
     mem::regions::PhysRegion,
     multiboot2::{EXPECTED_MAGIC, Info, InfoTag},
     println,
+    serial::{inb, outb},
 };
 
 /// Set at build time with `make KIDNEYOS_TEST=...` to run one of
@@ -95,8 +98,8 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     match TEST {
         None | Some("") => {}
         Some("pagefault") => page_fault_test(),
-        // Its kernel threads start below.
-        Some("sleep") => {}
+        // Their kernel threads start below.
+        Some("sleep" | "printstorm") => {}
         // These only choose the init programs, see the Makefile.
         Some("usergp" | "protfault" | "badsyscall") => {}
         Some(test) => panic!("unknown KIDNEYOS_TEST {test:?}"),
@@ -127,6 +130,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
 
     let kernel_threads: &[ThreadFunction] = match TEST {
         Some("sleep") => &[timer::sleep_test::long, timer::sleep_test::short],
+        Some("printstorm") => &[preemption_test, preemption_test, printstorm_test],
         _ => &[preemption_test, preemption_test],
     };
     start_kernel(page_manager, INIT_PROGRAMS, kernel_threads)
@@ -230,4 +234,136 @@ extern "C" fn preemption_test() -> i32 {
         println!("Preemption test: thread {me} started after thread {other}");
     }
     0
+}
+
+/// How many lines `KIDNEYOS_TEST=printstorm` prints.
+const PRINTSTORM_LINES: usize = 300;
+/// The scancodes it injects, in turn: left Shift press and release. The
+/// keyboard handler only changes its Shift state for them, so the shell gets
+/// no input.
+const PRINTSTORM_SCANCODES: [u8; 2] = [0x2A, 0xAA];
+/// The longest it waits for the keyboard handler, in timer ticks (about 18 a
+/// second).
+const PRINTSTORM_TIMEOUT_TICKS: u64 = 18 * 30;
+/// The longest it waits for the keyboard controller while interrupts are
+/// masked (the timer does not tick then), in status reads.
+const PRINTSTORM_MASKED_SPINS: u32 = 10_000_000;
+
+/// `KIDNEYOS_TEST=printstorm`: a kernel thread prints many lines while
+/// interrupt and exception handlers print too. The paths it covers:
+///
+/// - The keyboard interrupt (IRQ 1). For each line, the thread makes the
+///   keyboard controller send a scancode while it holds the console. Thus the
+///   interrupt is pending (masked) while the line is printed, and it arrives
+///   when the console is released. The handler then prints the scancode.
+/// - The breakpoint exception. Once, `int3` runs while the thread formats a
+///   line, thus while it holds the console. The handler finds the console
+///   held and writes its message to the serial port directly.
+/// - The timer interrupt (IRQ 0) preempts the thread between lines. It does
+///   not print.
+///
+/// The panic path (`console::emergency_print`, which takes the console even
+/// when it is held) is covered by the `console` host test `lock_rules`.
+///
+/// It passes when it prints "printstorm: passed" without a fault or a hang.
+extern "C" fn printstorm_test() -> i32 {
+    /// Raises a breakpoint exception while it is formatted, which is while
+    /// the console is held.
+    struct Breakpoint;
+
+    impl fmt::Display for Breakpoint {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            // SAFETY: The breakpoint handler prints a message and returns.
+            unsafe { core::arch::asm!("int3") };
+            f.write_str("printstorm: returned from the breakpoint")
+        }
+    }
+
+    atkbd::print_scancodes(true);
+    for line in 0..PRINTSTORM_LINES {
+        let scancode = PRINTSTORM_SCANCODES[line % PRINTSTORM_SCANCODES.len()];
+        // The handler must have taken the previous scancode. Interrupts are
+        // enabled here, so it does.
+        wait_for_keyboard_handler();
+        let mut console = console::lock();
+        send_scancode(scancode);
+        console.write_fmt_to_both(None, format_args!("printstorm {line:3}: {:=<60}\n", ""));
+        // The keyboard interrupt arrives here.
+        drop(console);
+        if line == PRINTSTORM_LINES / 2 {
+            println!("{Breakpoint}");
+        }
+    }
+
+    // Wait for the handler to print the last scancodes.
+    let start = idt::ticks();
+    while atkbd::printed_scancodes() < PRINTSTORM_LINES {
+        assert!(
+            idt::ticks() - start < PRINTSTORM_TIMEOUT_TICKS,
+            "printstorm: only {} of {PRINTSTORM_LINES} keyboard interrupts arrived",
+            atkbd::printed_scancodes()
+        );
+        spin_loop();
+    }
+    atkbd::print_scancodes(false);
+    println!(
+        "printstorm: passed ({PRINTSTORM_LINES} lines, {} keyboard interrupts printed)",
+        atkbd::printed_scancodes()
+    );
+    0
+}
+
+/// The PS/2 controller's data, status and command ports.
+const PS2_DATA: u16 = 0x60;
+const PS2_STATUS: u16 = 0x64;
+const PS2_COMMAND: u16 = 0x64;
+/// Status bits: the output buffer (to us) is full, the input buffer (to the
+/// controller) is full.
+const PS2_OUTPUT_FULL: u8 = 1 << 0;
+const PS2_INPUT_FULL: u8 = 1 << 1;
+
+/// Waits until the keyboard interrupt handler has read the controller's
+/// output buffer. Interrupts must be enabled.
+fn wait_for_keyboard_handler() {
+    let start = idt::ticks();
+    // SAFETY: Reading the status register changes nothing.
+    while unsafe { inb(PS2_STATUS) } & PS2_OUTPUT_FULL != 0 {
+        assert!(
+            idt::ticks() - start < PRINTSTORM_TIMEOUT_TICKS,
+            "printstorm: the keyboard handler did not read the last scancode"
+        );
+        spin_loop();
+    }
+}
+
+/// Makes the PS/2 controller send `scancode` as if the keyboard had sent it,
+/// which raises IRQ 1. The output buffer must be empty (see
+/// [`wait_for_keyboard_handler`]). It can be called with interrupts masked.
+fn send_scancode(scancode: u8) {
+    /// "Write the next byte to the first port's output buffer".
+    const WRITE_FIRST_PORT_OUTPUT: u8 = 0xD2;
+
+    let wait_for_controller = || {
+        let mut spins = 0;
+        // SAFETY: Reading the status register changes nothing.
+        while unsafe { inb(PS2_STATUS) } & PS2_INPUT_FULL != 0 {
+            spins += 1;
+            assert!(
+                spins < PRINTSTORM_MASKED_SPINS,
+                "printstorm: the keyboard controller is stuck"
+            );
+            spin_loop();
+        }
+    };
+
+    // The command and its byte must not be split by the handler reading the
+    // data port.
+    let _interrupts = hold_interrupts(IntrLevel::IntrOff);
+    wait_for_controller();
+    // SAFETY: A controller command that only puts a byte in the output
+    // buffer.
+    unsafe { outb(PS2_COMMAND, WRITE_FIRST_PORT_OUTPUT) };
+    wait_for_controller();
+    // SAFETY: The byte for the command above.
+    unsafe { outb(PS2_DATA, scancode) };
 }

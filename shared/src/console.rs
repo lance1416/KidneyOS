@@ -266,7 +266,9 @@ mod tests {
     use super::{CONSOLE, force_lock, try_lock};
     use core::sync::atomic::Ordering;
 
-    // One test, since the console is global and tests run in parallel.
+    // One test, since the console is global and tests run in parallel. It
+    // also covers the panic path: `emergency_print` takes the console with
+    // `force_lock`, which must not wait when the console is held.
     #[test]
     fn lock_rules() {
         let guard = try_lock().expect("free at first");
