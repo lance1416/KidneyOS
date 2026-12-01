@@ -1,3 +1,4 @@
+use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
 use core::arch::asm;
 use kidneyos_syscalls::Timespec;
 
@@ -73,8 +74,14 @@ pub fn get_rtc() -> Timespec {
     let mut month: u8;
     let mut year: u8;
 
-    // SAFETY: The blocks only use the CMOS ports (0x70 and 0x71), which
-    // nothing else uses, and write only al (and the flags).
+    // Each CMOS read selects a register on port 0x70 and then reads it from
+    // port 0x71. Another thread that gets the CPU between the two can select
+    // a different register, so interrupts stay off for the whole sequence.
+    let _interrupts = hold_interrupts(IntrLevel::IntrOff);
+
+    // SAFETY: The blocks only use the CMOS ports (0x70 and 0x71) and write
+    // only al (and the flags). With interrupts off, no other caller of this
+    // function can use the ports between a select and its read.
     unsafe {
         // Wait for the RTC to not be updating
         asm!(
