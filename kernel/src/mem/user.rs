@@ -25,6 +25,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+use crate::mem::vma::FaultError;
 use crate::system::unwrap_system;
 use crate::user_program::syscall::Errno;
 use alloc::vec::Vec;
@@ -384,6 +385,18 @@ pub fn read_cstr_in(
     }
 }
 
+/// The error that a system call gives when a page of its user memory can't
+/// be faulted in.
+impl From<FaultError> for Errno {
+    fn from(error: FaultError) -> Self {
+        match error {
+            FaultError::NotMapped => Errno::EFAULT,
+            FaultError::OutOfMemory => Errno::ENOMEM,
+            FaultError::Io => Errno::EIO,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,6 +405,13 @@ mod tests {
     use core::cell::RefCell;
 
     const PAGE: usize = PAGE_FRAME_SIZE;
+
+    #[test]
+    fn fault_errors() {
+        assert_eq!(Errno::from(FaultError::NotMapped), Errno::EFAULT);
+        assert_eq!(Errno::from(FaultError::OutOfMemory), Errno::ENOMEM);
+        assert_eq!(Errno::from(FaultError::Io), Errno::EIO);
+    }
 
     /// A fake page table: pages that exist are readable, and writeable if
     /// they say so. Their contents live in the map.
