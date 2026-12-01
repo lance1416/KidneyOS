@@ -39,13 +39,18 @@ pub const USER_STACK_BOTTOM_VIRT: usize = 0x7FFF_FFFF_F000 - USER_THREAD_STACK_S
 pub const USER_STACK_TOP_VIRT: usize = USER_STACK_BOTTOM_VIRT + USER_THREAD_STACK_SIZE;
 const _: () = assert!(USER_STACK_TOP_VIRT % 16 == 0);
 
-#[allow(unused)]
-#[derive(PartialEq, Debug)]
+/// Where a thread is in its life. Every thread has one of these from when it
+/// is created until it is freed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThreadStatus {
-    Invalid,
+    /// It is the running thread (`ThreadState::running_thread`).
     Running,
+    /// It can run, and waits in the scheduler's ready queue.
     Ready,
+    /// It sleeps until [`thread_wakeup`](super::thread_sleep::thread_wakeup)
+    /// (it is in the scheduler's blocked set).
     Blocked,
+    /// It has exited, and is freed by the next thread to run.
     Dying,
 }
 
@@ -108,9 +113,8 @@ impl ProcessControlBlock {
     }
 }
 
-// TODO: Use enums so that we never have garbage data (i.e. stacks that don't
-// need be freed for the kernel thread, information that doesn't make sense when
-// the thread is in certain states, etc.)
+// TODO: The kernel thread has no stack of its own to free, and no ip or sp;
+// make that impossible to get wrong when the TCB construction changes (WS-E).
 #[derive(Debug)]
 pub struct ThreadControlBlock {
     pub kernel_stack_pointer: NonNull<u8>,
@@ -131,9 +135,8 @@ pub struct ThreadControlBlock {
     pub is_kernel: bool,
     pub status: ThreadStatus,
     /// Whether a wakeup came while the thread wasn't blocked, for its next
-    /// `thread_sleep` (see there).
+    /// `thread_sleep` (see there). Always false while it is blocked.
     pub wake_pending: bool,
-    pub exit_code: Option<i32>,
     pub page_manager: PageManager,
     /// The thread's floating-point and SIMD registers, while it isn't running.
     pub fpu: FpuState,
@@ -324,7 +327,6 @@ impl ThreadControlBlock {
         new_thread.push_to_stack(SwitchThreadsContext::new());
 
         // Our thread can now be run via the `switch_threads` method.
-        new_thread.status = ThreadStatus::Ready;
         new_thread
     }
 
@@ -358,7 +360,6 @@ impl ThreadControlBlock {
         new_thread.ip = ip; // !!!
 
         // Our thread can now be run via the `switch_threads` method.
-        new_thread.status = ThreadStatus::Ready;
         new_thread
     }
 
@@ -382,9 +383,9 @@ impl ThreadControlBlock {
             tid,
             pid, // Potentially could be swapped to directly copy the pid of the running thread
             is_kernel,
-            status: ThreadStatus::Invalid,
+            // It can run once the callers below have set up its stack.
+            status: ThreadStatus::Ready,
             wake_pending: false,
-            exit_code: None,
             page_manager,
             fpu: FpuState::new(),
         }
@@ -426,7 +427,6 @@ impl ThreadControlBlock {
             is_kernel: true,
             status: ThreadStatus::Running,
             wake_pending: false,
-            exit_code: None,
             page_manager,
             fpu: FpuState::new(),
         }
@@ -482,10 +482,6 @@ impl ThreadControlBlock {
         unsafe { self.kernel_stack.add(KERNEL_THREAD_STACK_SIZE) }
     }
 
-    pub fn set_exit_code(&mut self, exit_code: i32) {
-        self.exit_code = Some(exit_code);
-    }
-
     pub fn reap(&mut self) {
         assert_eq!(
             self.status,
@@ -504,9 +500,31 @@ impl ThreadControlBlock {
 
             // TODO: drop up alloc'd memory
         }
+    }
 
-        self.status = ThreadStatus::Invalid;
+    /// A thread with id `tid` and status `status`, for the scheduler tests:
+    /// it has no stack, and can't run.
+    #[cfg(test)]
+    pub fn new_for_test(tid: Tid, status: ThreadStatus) -> Self {
+        Self {
+            kernel_stack_pointer: NonNull::dangling(),
+            kernel_stack: NonNull::dangling(),
+            ip: NonNull::dangling(),
+            sp: NonNull::dangling(),
+            tid,
+            pid: 0,
+            is_kernel: true,
+            status,
+            wake_pending: false,
+            page_manager: PageManager::new_in(alloc::alloc::Global, 0),
+            fpu: FpuState::new(),
+        }
     }
 }
 
+// SAFETY: A TCB owns what its pointers point to (its kernel stack; ip and sp
+// are addresses in its own address space, never dereferenced by the kernel),
+// so it can move between threads like a `Box`. It isn't `Sync`: it is only
+// reached through the `SpinLockIrq`s of `ThreadState`, or by the context
+// switch with interrupts masked.
 unsafe impl Send for ThreadControlBlock {}

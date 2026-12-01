@@ -17,18 +17,12 @@ pub type ThreadFunction = unsafe extern "C" fn() -> i32;
 
 /// A function to safely close the current thread.
 /// This is safe to call at any point in a threads runtime.
-#[allow(unused)]
-pub fn exit_thread(exit_code: i32) -> ! {
+///
+/// `exit_code` is the thread's result; nothing reads it yet (a process's exit
+/// code is in its PCB).
+pub fn exit_thread(_exit_code: i32) -> ! {
     // We will never return here so do not need to re-enable interrupts from here.
     intr_disable();
-
-    // Set current thread's exit code.
-    let threads = &unwrap_system().threads;
-    let mut guard = threads.running_thread.lock();
-    let mut current_thread = guard.as_mut().expect("Why is nothing running!?");
-    current_thread.set_exit_code(exit_code);
-    drop(guard);
-    // Yield.
     scheduler_yield_and_die();
 }
 
