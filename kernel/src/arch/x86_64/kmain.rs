@@ -245,6 +245,10 @@ const PRINTSTORM_SCANCODES: [u8; 2] = [0x2A, 0xAA];
 /// The longest it waits for the keyboard handler, in timer ticks (about 18 a
 /// second).
 const PRINTSTORM_TIMEOUT_TICKS: u64 = 18 * 30;
+/// The kernel address it writes to once: unmapped, in the higher half but
+/// below the kernel image (in its top-level page table entry, which every
+/// address space shares).
+const PRINTSTORM_FAULT_ADDRESS: u64 = 0xFFFF_FFA0_BADB_E000;
 /// The longest it waits for the keyboard controller while interrupts are
 /// masked (the timer does not tick then), in status reads.
 const PRINTSTORM_MASKED_SPINS: u32 = 10_000_000;
@@ -256,9 +260,10 @@ const PRINTSTORM_MASKED_SPINS: u32 = 10_000_000;
 ///   keyboard controller send a scancode while it holds the console. Thus the
 ///   interrupt is pending (masked) while the line is printed, and it arrives
 ///   when the console is released. The handler then prints the scancode.
-/// - The breakpoint exception. Once, `int3` runs while the thread formats a
-///   line, thus while it holds the console. The handler finds the console
-///   held and writes its message to the serial port directly.
+/// - The page fault exception. Once, the thread writes to an unmapped kernel
+///   address while it formats a line, thus while it holds the console. A
+///   page fault fixup maps a page there and prints. It finds the console
+///   held, so its message goes to the serial port directly.
 /// - The timer interrupt (IRQ 0) preempts the thread between lines. It does
 ///   not print.
 ///
@@ -267,18 +272,33 @@ const PRINTSTORM_MASKED_SPINS: u32 = 10_000_000;
 ///
 /// It passes when it prints "printstorm: passed" without a fault or a hang.
 extern "C" fn printstorm_test() -> i32 {
-    /// Raises a breakpoint exception while it is formatted, which is while
-    /// the console is held.
-    struct Breakpoint;
+    /// Maps a page at `PRINTSTORM_FAULT_ADDRESS`, and prints.
+    fn map_fault_page(cr2: u64, _frame: &TrapFrame) -> bool {
+        // SAFETY: Nothing uses this address yet.
+        let mapped = cr2 == PRINTSTORM_FAULT_ADDRESS && unsafe { paging::map_fresh_page(cr2) };
+        if mapped {
+            println!("printstorm: the page fault fixup mapped {cr2:#X}");
+        }
+        mapped
+    }
 
-    impl fmt::Display for Breakpoint {
+    /// Writes to an unmapped address while it is formatted, which is while
+    /// the console is held. The page fault happens only the first time: the
+    /// console formats the arguments once for each output.
+    struct PageFault;
+
+    impl fmt::Display for PageFault {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            // SAFETY: The breakpoint handler prints a message and returns.
-            unsafe { core::arch::asm!("int3") };
-            f.write_str("printstorm: returned from the breakpoint")
+            let pointer = PRINTSTORM_FAULT_ADDRESS as *mut u64;
+            // SAFETY: The fixup maps the page before the write is retried.
+            // Nothing else uses this address.
+            unsafe { pointer.write_volatile(0x5157_0F4E) };
+            f.write_str("printstorm: returned from the page fault")
         }
     }
 
+    // With interrupts enabled (see `set_page_fault_fixup`).
+    idt::set_page_fault_fixup(map_fault_page);
     atkbd::print_scancodes(true);
     for line in 0..PRINTSTORM_LINES {
         let scancode = PRINTSTORM_SCANCODES[line % PRINTSTORM_SCANCODES.len()];
@@ -291,7 +311,7 @@ extern "C" fn printstorm_test() -> i32 {
         // The keyboard interrupt arrives here.
         drop(console);
         if line == PRINTSTORM_LINES / 2 {
-            println!("{Breakpoint}");
+            println!("{PageFault}");
         }
     }
 

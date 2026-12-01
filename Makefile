@@ -63,8 +63,8 @@ SMOKE_FATAL := panicked at|boot error|KIDNEYOS_TEST=sleep: failed
 # printstorm: a kernel thread prints while interrupt and exception handlers
 # print (see kmain.rs); it passes when it ends without a fault or a hang.
 else ifeq ($(KIDNEYOS_TEST),printstorm)
-SMOKE_EXPECT := 'breakpoint at rip' 'printstorm: returned from the breakpoint' \
-	'printstorm: passed' 'kidney:/$$'
+SMOKE_EXPECT := 'printstorm: the page fault fixup mapped' \
+	'printstorm: returned from the page fault' 'printstorm: passed'
 else
 $(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep or printstorm))
 endif
