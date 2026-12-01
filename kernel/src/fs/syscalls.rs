@@ -14,9 +14,8 @@ use crate::mem::user::{
     Access, UserCStr, UserPtr, UserSlice, copy_from_user, copy_to_user, read_cstr,
 };
 use crate::system::{root_filesystem, running_process, running_thread_pid};
-use crate::user_program::abi::UserStat;
 use crate::user_program::syscall::{
-    Dirent, Errno, O_CREATE, PROT_EXEC, PROT_READ, PROT_WRITE, SEEK_CUR, SEEK_END, SEEK_SET,
+    Dirent, Errno, O_CREATE, PROT_EXEC, PROT_READ, PROT_WRITE, SEEK_CUR, SEEK_END, SEEK_SET, Stat,
 };
 use crate::vfs::tempfs::TempFS;
 use alloc::string::String;
@@ -132,10 +131,10 @@ pub fn mkdir(path: usize) -> Result<usize, Errno> {
 }
 
 pub fn fstat(fd: usize, statbuf: usize) -> Result<usize, Errno> {
-    let statbuf = UserPtr::<UserStat>::new(statbuf);
+    let statbuf = UserPtr::<Stat>::new(statbuf);
     let fd = process_fd(fd)?;
     let info = root_filesystem().lock().fstat(fd)?;
-    statbuf.write(&UserStat {
+    statbuf.write(&Stat {
         inode: info.inode,
         nlink: info.nlink,
         size: info.size,

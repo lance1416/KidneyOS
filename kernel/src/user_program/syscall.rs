@@ -14,7 +14,6 @@ use crate::threading::process_functions;
 use crate::threading::scheduling::{scheduler_yield_and_continue, scheduler_yield_and_die};
 use crate::threading::thread_control_block::{ThreadControlBlock, ThreadElfCreateError};
 use crate::threading::thread_sleep::{take_wakeup, thread_sleep};
-use crate::user_program::abi::UserTimespec;
 use crate::user_program::elf::Elf;
 use crate::user_program::random::getrandom;
 use crate::user_program::time::{get_rtc, get_tsc};
@@ -290,7 +289,7 @@ fn clock_gettime(clock: usize, time: usize) -> Result<usize, Errno> {
         CLOCK_MONOTONIC => get_tsc(),
         _ => return Err(Errno::EINVAL), // Only supporting realtime and monotonic for now
     };
-    UserPtr::<UserTimespec>::new(time).write(&timespec.into())?;
+    UserPtr::<Timespec>::new(time).write(&timespec)?;
     Ok(0)
 }
 

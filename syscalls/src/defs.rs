@@ -2,7 +2,16 @@
 // These are in a separate file so that both the kernel code and userspace libc can include/use them.
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "zerocopy",
+    derive(
+        zerocopy::FromBytes,
+        zerocopy::IntoBytes,
+        zerocopy::Immutable,
+        zerocopy::KnownLayout
+    )
+)]
 pub struct Stat {
     pub inode: u32,
     pub nlink: u32,
@@ -29,6 +38,15 @@ pub struct Dirent {
 /// A time, for `clock_gettime` and `nanosleep`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "zerocopy",
+    derive(
+        zerocopy::FromBytes,
+        zerocopy::IntoBytes,
+        zerocopy::Immutable,
+        zerocopy::KnownLayout
+    )
+)]
 pub struct Timespec {
     pub tv_sec: i64,
     pub tv_nsec: i64,

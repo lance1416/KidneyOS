@@ -13,8 +13,12 @@ default = ["stubs"]
 # The system call stubs (exported as C functions); without them, only the
 # definitions in `defs` (which the kernel uses).
 stubs = []
+# zerocopy derives on the structs that the kernel copies to user memory
+# (only the kernel turns this on; user programs don't need it).
+zerocopy = ["dep:zerocopy"]
 
 [dependencies]
+zerocopy = { workspace = true, optional = true }
 
 [build-dependencies]
 cbindgen = { version = "0.29.4", default-features = false }

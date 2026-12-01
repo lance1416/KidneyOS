@@ -1,35 +1,13 @@
-//! Kernel copies of the system call structs that the kernel writes to user
-//! memory.
+//! The system call layouts that [`kidneyos_syscalls::defs`] has no type for.
 //!
-//! The structs in [`kidneyos_syscalls::defs`] don't derive the zerocopy
-//! traits (that crate has no dependencies). The types here have the same
-//! layouts, so that [`crate::mem::user`] can copy them and getdents can encode
-//! its records safely. The `const` blocks check that the layouts agree.
+//! The kernel copies `Stat` and `Timespec` to user memory as they are (with
+//! that crate's `zerocopy` feature). A [`Dirent`] ends in its name, so
+//! getdents encodes a record as the header here followed by the name. The
+//! `const` block checks that the header's layout agrees with `Dirent`'s.
 
-use core::mem::{align_of, offset_of, size_of};
-use kidneyos_syscalls::defs::{Dirent, Stat, Timespec};
+use core::mem::{offset_of, size_of};
+use kidneyos_syscalls::defs::Dirent;
 use zerocopy::{FromBytes, Immutable, IntoBytes};
-
-/// The layout of [`Stat`].
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable)]
-pub struct UserStat {
-    pub inode: u32,
-    pub nlink: u32,
-    pub size: u64,
-    pub r#type: u8,
-    pub _padding: [u8; 7],
-}
-
-const _: () = {
-    assert!(size_of::<UserStat>() == size_of::<Stat>());
-    assert!(align_of::<UserStat>() == align_of::<Stat>());
-    assert!(offset_of!(UserStat, inode) == offset_of!(Stat, inode));
-    assert!(offset_of!(UserStat, nlink) == offset_of!(Stat, nlink));
-    assert!(offset_of!(UserStat, size) == offset_of!(Stat, size));
-    assert!(offset_of!(UserStat, r#type) == offset_of!(Stat, r#type));
-    assert!(offset_of!(UserStat, _padding) == offset_of!(Stat, _padding));
-};
 
 /// The fields of a [`Dirent`] before its name, which starts right after
 /// them (at [`DIRENT_NAME_OFFSET`]).
@@ -52,27 +30,3 @@ const _: () = {
     assert!(offset_of!(UserDirentHeader, reclen) == offset_of!(Dirent, reclen));
     assert!(offset_of!(UserDirentHeader, r#type) == offset_of!(Dirent, r#type));
 };
-
-/// The layout of [`Timespec`].
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable)]
-pub struct UserTimespec {
-    pub tv_sec: i64,
-    pub tv_nsec: i64,
-}
-
-const _: () = {
-    assert!(size_of::<UserTimespec>() == size_of::<Timespec>());
-    assert!(align_of::<UserTimespec>() == align_of::<Timespec>());
-    assert!(offset_of!(UserTimespec, tv_sec) == offset_of!(Timespec, tv_sec));
-    assert!(offset_of!(UserTimespec, tv_nsec) == offset_of!(Timespec, tv_nsec));
-};
-
-impl From<Timespec> for UserTimespec {
-    fn from(time: Timespec) -> Self {
-        Self {
-            tv_sec: time.tv_sec,
-            tv_nsec: time.tv_nsec,
-        }
-    }
-}

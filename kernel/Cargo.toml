@@ -7,7 +7,7 @@ edition.workspace = true
 kidneyos-shared.workspace = true
 # Only the definitions: the stubs are for user programs, and would replace the
 # C library's functions of the same names in the host tests.
-kidneyos-syscalls = { workspace = true, default-features = false }
+kidneyos-syscalls = { workspace = true, default-features = false, features = ["zerocopy"] }
 nom.workspace = true
 spin = { workspace = true, features = ["spin_mutex"] }
 zerocopy.workspace = true
