@@ -9,11 +9,11 @@
 use core::ffi::c_void;
 use core::ptr::null_mut;
 use kidneyos_syscalls::defs::{
-    CLOCK_MONOTONIC, Dirent, EBADF, EFAULT, EINVAL, ENOSYS, Errno, O_CREATE, PROT_READ,
+    CLOCK_MONOTONIC, Dirent, Errno, O_CREATE, PROT_READ, SEEK_CUR, SEEK_SET, Stat,
 };
 use kidneyos_syscalls::{
-    Pid, Timespec, clock_gettime, close, dup, dup2, exit, fork, getdents, getpid, getrandom, mmap,
-    nanosleep, open, pipe, read, waitpid, write,
+    Pid, Timespec, clock_gettime, close, dup, dup2, exit, fork, fstat, ftruncate, getdents, getpid,
+    getrandom, lseek, mmap, nanosleep, open, pipe, read, waitpid, write,
 };
 
 /// The end of the user stack, above which nothing is mapped.
@@ -30,8 +30,18 @@ fn check(number: i32, passed: bool) {
     }
 }
 
-fn is_error(result: i32, error: isize) -> bool {
-    isize::try_from(result).is_ok_and(|result| result == -error)
+fn is_error(result: i32, error: Errno) -> bool {
+    isize::try_from(result).is_ok_and(|result| result == error.to_result())
+}
+
+/// [`is_error`] for a 64-bit result.
+fn is_error64(result: i64, error: Errno) -> bool {
+    isize::try_from(result).is_ok_and(|result| result == error.to_result())
+}
+
+/// Whether `result`, as returned by `mmap`, is `-error`.
+fn is_mmap_error(result: *mut c_void, error: Errno) -> bool {
+    result as isize == error.to_result()
 }
 
 /// Whether `pid`, as returned by a stub that returns a `Pid`, is `-error`
@@ -45,20 +55,20 @@ fn check_getrandom() {
     let start = buffer.as_mut_ptr();
     // The first byte is fine, but the range runs off the end of the stack.
     let too_long = STACK_TOP - start as usize + 16;
-    check(1, is_error(getrandom(start, too_long, 0), EFAULT));
+    check(1, is_error(getrandom(start, too_long, 0), Errno::EFAULT));
     check(2, getrandom(start, buffer.len(), 0) == 16);
 }
 
 fn check_unimplemented() {
     // A Pid is unsigned, so the error comes back truncated.
-    check(3, fork() == (-ENOSYS).cast_unsigned() as u16);
+    check(3, is_pid_error(fork(), Errno::ENOSYS));
     let duration = Timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     check(
         4,
-        is_error(nanosleep(&raw const duration, null_mut()), ENOSYS),
+        is_error(nanosleep(&raw const duration, null_mut()), Errno::ENOSYS),
     );
 }
 
@@ -74,8 +84,19 @@ fn check_mmap() {
         (8, 0xFFFF_8000_0000_0000),
     ] {
         let result = mmap(addr as *mut c_void, 2 * PAGE_SIZE, PROT_READ, 0, fd, 0);
-        check(number, result as isize == -EINVAL);
+        check(number, is_mmap_error(result, Errno::EINVAL));
     }
+    // The offset is a 64-bit argument, passed by value: it must not be
+    // negative, and must be a whole number of pages.
+    let addr = 0x1000_0000 as *mut c_void;
+    for (number, offset) in [(31, -(PAGE_SIZE as i64)), (32, 1), (33, i64::MIN)] {
+        let result = mmap(addr, PAGE_SIZE, PROT_READ, 0, fd, offset);
+        check(number, is_mmap_error(result, Errno::EINVAL));
+    }
+    check(
+        34,
+        is_mmap_error(mmap(addr, PAGE_SIZE, PROT_READ, 0, -1, 0), Errno::EBADF),
+    );
     check(9, close(fd) == 0);
 }
 
@@ -85,7 +106,10 @@ fn check_getdents() {
     let mut buffer = DirentBuffer([0; 256]);
     let size = buffer.0.len() - 1;
     let misaligned = buffer.0.as_mut_ptr().wrapping_add(1).cast::<Dirent>();
-    check(11, is_error(getdents(fd, misaligned, size), EINVAL));
+    check(11, is_error(getdents(fd, misaligned, size), Errno::EINVAL));
+    // Aligned, but in the kernel's half.
+    let kernel = 0xFFFF_8000_0000_0000_usize as *mut Dirent;
+    check(35, is_error(getdents(fd, kernel, size), Errno::EFAULT));
     check(12, close(fd) == 0);
 }
 
@@ -125,18 +149,73 @@ fn check_waitpid() {
 
 fn check_clock_gettime() {
     let mut time = Timespec::default();
-    check(25, is_error(clock_gettime(99, &raw mut time), EINVAL));
+    check(
+        25,
+        is_error(clock_gettime(99, &raw mut time), Errno::EINVAL),
+    );
     // CLOCK_MONOTONIC is a usize, the stub's clock_id an int.
     let monotonic = i32::try_from(CLOCK_MONOTONIC).unwrap_or(-1);
-    check(26, is_error(clock_gettime(monotonic, null_mut()), EFAULT));
+    check(
+        26,
+        is_error(clock_gettime(monotonic, null_mut()), Errno::EFAULT),
+    );
     check(27, clock_gettime(monotonic, &raw mut time) == 0);
 }
 
 fn check_dup2_bounds() {
     // Past the largest descriptor, and negative.
-    check(28, is_error(dup2(0, 1024), EBADF));
-    check(29, is_error(dup2(0, -1), EBADF));
+    check(28, is_error(dup2(0, 1024), Errno::EBADF));
+    check(29, is_error(dup2(0, -1), Errno::EBADF));
     check(30, dup2(0, 1023) == 0 && close(1023) == 0);
+}
+
+fn check_zero_length() {
+    let fd = open(c"/bad_syscalls".as_ptr(), 0);
+    check(36, fd >= 0);
+    // Zero bytes never touch memory, so a null buffer is fine.
+    check(37, read(fd, null_mut(), 0) == 0);
+    check(38, write(fd, core::ptr::null(), 0) == 0);
+    check(39, getrandom(null_mut(), 0, 0) == 0);
+    // But one byte at null is a fault.
+    check(40, is_error(read(fd, null_mut(), 1), Errno::EFAULT));
+    check(41, is_error(write(fd, core::ptr::null(), 1), Errno::EFAULT));
+    check(42, close(fd) == 0);
+}
+
+fn check_lseek_ftruncate() {
+    let fd = open(c"/bad_syscalls".as_ptr(), 0);
+    check(43, fd >= 0);
+    check(44, ftruncate(fd, 0) == 0);
+    check(45, write(fd, b"0123456789".as_ptr(), 10) == 10);
+
+    // The 64-bit offset and the result go by value.
+    check(46, lseek(fd, 4, SEEK_SET) == 4);
+    let mut byte = 0;
+    check(47, read(fd, &raw mut byte, 1) == 1 && byte == b'4');
+    check(48, lseek(fd, 1 << 40, SEEK_SET) == 1 << 40);
+    check(49, lseek(fd, 2, SEEK_SET) == 2);
+    // A bad whence, and offsets that would be negative.
+    check(50, is_error64(lseek(fd, 0, 99), Errno::EINVAL));
+    check(51, is_error64(lseek(fd, -1, SEEK_SET), Errno::EINVAL));
+    check(52, is_error64(lseek(fd, -3, SEEK_CUR), Errno::EINVAL));
+    check(53, is_error64(lseek(fd, i64::MAX, SEEK_CUR), Errno::EINVAL));
+    // The offset didn't move.
+    check(54, lseek(fd, 0, SEEK_CUR) == 2);
+
+    // A size doesn't fit in an off_t.
+    check(55, is_error(ftruncate(fd, u64::MAX), Errno::EINVAL));
+    check(56, is_error(ftruncate(fd, 1 << 63), Errno::EINVAL));
+    check(57, ftruncate(fd, 3) == 0);
+    let mut stat = Stat {
+        inode: 0,
+        nlink: 0,
+        size: 0,
+        r#type: 0,
+        _padding: [0; 7],
+    };
+    check(58, fstat(fd, &raw mut stat) == 0 && stat.size == 3);
+    check(59, is_error(fstat(fd, null_mut()), Errno::EFAULT));
+    check(60, close(fd) == 0);
 }
 
 kidneyos_syscalls::entry_point!(main);
@@ -150,6 +229,8 @@ extern "C" fn main() -> ! {
     check_waitpid();
     check_clock_gettime();
     check_dup2_bounds();
+    check_zero_length();
+    check_lseek_ftruncate();
 
     exit(0);
 
