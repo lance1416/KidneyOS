@@ -294,6 +294,8 @@ fn clock_gettime(clock: usize, time: usize) -> Result<usize, Errno> {
     Ok(0)
 }
 
+// The Errno tests are here, not in kidneyos-syscalls, because `make test`
+// leaves that crate out (it is built for user programs).
 #[cfg(test)]
 mod tests {
     use super::*;
