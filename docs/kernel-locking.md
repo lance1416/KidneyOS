@@ -152,6 +152,12 @@ From this:
 These do not follow the rules yet. Other workstreams of the
 [modernization plan](./modernization-plan.md) fix them:
 
+- `root_filesystem` and the `ProcessControlBlock` locks are plain `Mutex`es
+  (ticket spinlocks), but code holds them across work that blocks: for
+  example, ATA I/O waits on a semaphore while the `root_filesystem` lock is
+  held. This breaks the rule "can wait: use a sleep lock". WS-F
+  (`root_filesystem`) and WS-E (the PCB) must make them sleep locks. Until
+  then, do not add new blocking work under them.
 - The keyboard interrupt takes `input_buffer`, a `Mutex`, which the shell
   also takes (WS-B).
 - `FRAMES` and `KERNEL_PAGES` in `arch/x86_64/paging.rs`, and
