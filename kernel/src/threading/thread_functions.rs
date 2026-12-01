@@ -39,10 +39,15 @@ pub unsafe fn clean_up_thread(mut dying_thread: Box<ThreadControlBlock>) {
     drop(dying_thread);
 }
 
-// Focibly stops the thread specified by Tid
+/// Forcibly stops the thread `tid`, which must be ready or blocked (not
+/// running).
 pub fn stop_thread(tid: Tid) {
     let mut scheduler = unwrap_system().threads.scheduler.lock();
-    let tcb = scheduler.remove(tid).expect("Why is nothing running !?");
+    let mut tcb = scheduler
+        .remove(tid)
+        .expect("no such thread waiting to run");
+    tcb.status = ThreadStatus::Dying;
+    // SAFETY: It isn't running: it was waiting in the scheduler.
     unsafe { clean_up_thread(tcb) };
 }
 
