@@ -10,6 +10,8 @@ members = [
     "bss",
     "example_rust",
     "execve",
+    "frame_leak",
+    "frame_leak_round",
     "pipes",
     "prot_fault",
     "sse",

@@ -90,3 +90,11 @@ clean-programs: clean-syscall ## Remove all built user programs
 .PHONY: clean
 clean:: clean-programs
 	@:
+
+# frame_leak (WS-M) embeds frame_leak_round's binary, so it has to be built
+# after it.
+RUST_PROGRAMS += frame_leak_round frame_leak
+PROGRAMS += $(addprefix $(RUST_PROGRAMS_DIR)/,frame_leak_round frame_leak)
+$(foreach p,frame_leak_round frame_leak,$(eval $(call rust-program,$(p))))
+programs: $(addprefix $(RUST_PROGRAMS_DIR)/,frame_leak_round frame_leak)
+$(RUST_PROGRAMS_DIR)/frame_leak: $(RUST_PROGRAMS_DIR)/frame_leak_round
