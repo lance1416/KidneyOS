@@ -1,6 +1,8 @@
 //! The timer tick count, and sleeping until a tick: the timer interrupt
 //! wakes the threads whose time has come.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use super::mutex_irq::SpinLockIrq;
 use crate::system::running_thread_tid;
 use crate::threading::process::Tid;

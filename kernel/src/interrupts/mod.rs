@@ -5,14 +5,12 @@ pub mod timer;
 
 use crate::arch;
 
-#[allow(unused)]
 #[derive(Debug, PartialEq)]
 pub enum IntrLevel {
     IntrOn,
     IntrOff,
 }
 
-#[allow(unused)]
 pub fn intr_get_level() -> IntrLevel {
     if arch::interrupts_enabled() {
         IntrLevel::IntrOn

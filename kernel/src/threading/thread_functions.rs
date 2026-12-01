@@ -1,3 +1,6 @@
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
+use super::context_switch::requeue;
 use super::process::Tid;
 use super::thread_control_block::{ThreadControlBlock, ThreadStatus};
 use crate::system::unwrap_system;
@@ -55,46 +58,40 @@ pub fn stop_thread(tid: Tid) {
 ///
 /// Newly created threads start here (via the architecture's thread entry
 /// trampoline) the first time they are switched to.
+///
+/// # Safety
+///
+/// Only the thread entry trampoline may call it, with interrupts disabled,
+/// right after `arch::context_switch` switched from `switched_from` to
+/// `switched_to` (both from `Box::into_raw` in `switch_threads`).
 pub(crate) unsafe extern "C" fn run_thread(
     switched_from: *mut ThreadControlBlock,
     switched_to: *mut ThreadControlBlock,
 ) -> ! {
-    unsafe {
-        let threads = &unwrap_system().threads;
-        let mut switched_to = Box::from_raw(switched_to);
+    // SAFETY: Per the caller, both come from `Box::into_raw`, and nothing
+    // else refers to them now.
+    let (switched_to, switched_from) =
+        unsafe { (Box::from_raw(switched_to), Box::from_raw(switched_from)) };
+    let ThreadControlBlock {
+        ip, sp, is_kernel, ..
+    } = *switched_to;
+    requeue(switched_to, switched_from);
 
-        // We assume that switched_from had its status changed already.
-        // We must only mark this thread as running.
-        switched_to.status = ThreadStatus::Running;
+    // Our scheduler will operate without interrupts.
+    // Every new thread should start with them enabled.
+    intr_enable();
 
-        let ThreadControlBlock {
-            ip, sp, is_kernel, ..
-        } = *switched_to;
-
-        // Reschedule our threads.
-        *threads.running_thread.lock() = Some(switched_to);
-
-        let switched_from = Box::from_raw(switched_from);
-
-        if switched_from.status == ThreadStatus::Dying {
-            clean_up_thread(switched_from);
-        } else {
-            threads.scheduler.lock().push(switched_from);
-        }
-
-        // Our scheduler will operate without interrupts.
-        // Every new thread should start with them enabled.
-        intr_enable();
-
-        // Kernel threads have no associated PCB, denoted by its PID being 0
-        if is_kernel {
-            let entry_function: ThreadFunction = core::mem::transmute(ip.as_ptr());
-            let exit_code = entry_function();
-
-            // Safely exit the thread.
-            exit_thread(exit_code);
-        } else {
-            arch::enter_user_mode(ip, sp);
-        }
+    if is_kernel {
+        // SAFETY: A kernel thread's `ip` is the `ThreadFunction` it was
+        // created with.
+        let entry_function: ThreadFunction = unsafe { core::mem::transmute(ip.as_ptr()) };
+        // SAFETY: Kernel thread functions take no arguments and may run in
+        // any kernel thread.
+        let exit_code = unsafe { entry_function() };
+        exit_thread(exit_code);
+    } else {
+        // SAFETY: `ip` and `sp` are the user entry point and stack, which
+        // the thread's page tables (loaded by the switch) map.
+        unsafe { arch::enter_user_mode(ip, sp) }
     }
 }

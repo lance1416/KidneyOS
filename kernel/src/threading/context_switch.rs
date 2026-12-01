@@ -1,3 +1,5 @@
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::{
     arch,
     interrupts::{IntrLevel, intr_get_level},
@@ -8,68 +10,100 @@ use super::thread_control_block::{ThreadControlBlock, ThreadStatus};
 use crate::system::unwrap_system;
 use alloc::boxed::Box;
 
-/// Public facing method to perform a context switch between two threads.
+/// Switches from the running thread to `switch_to`, leaving the running one
+/// with the status `status_for_current_thread` (`Ready`, `Blocked` or
+/// `Dying`). Returns when the running thread is switched to again (a dying
+/// one never is).
+///
+/// After the switch, the thread switched from goes back to the scheduler (a
+/// blocked one to its blocked set), or is freed if it is dying.
+///
 /// # Safety
-/// This function should only be called by methods within the Scheduler crate.
-/// Interrupts must be disabled.
+///
+/// Only the scheduler may call it, with interrupts disabled, and with
+/// `switch_to` taken from the scheduler (so it is ready).
 pub unsafe fn switch_threads(
     status_for_current_thread: ThreadStatus,
     switch_to: Box<ThreadControlBlock>,
 ) {
-    unsafe {
-        assert_eq!(intr_get_level(), IntrLevel::IntrOff);
-        let threads = &unwrap_system().threads;
+    assert_eq!(intr_get_level(), IntrLevel::IntrOff);
+    let threads = &unwrap_system().threads;
 
-        let switch_from = Box::into_raw(
-            threads
-                .running_thread
-                .lock()
-                .take()
-                .expect("Why is nothing running!?"),
-        );
-        let switch_to = Box::into_raw(switch_to);
+    // The TCBs are handed to the assembly as raw pointers, since the thread
+    // switched to takes ownership of the one switched from.
+    let switch_from = Box::into_raw(
+        threads
+            .running_thread
+            .lock()
+            .take()
+            .expect("Why is nothing running!?"),
+    );
+    let switch_to = Box::into_raw(switch_to);
 
-        // Ensure we are switching to a valid thread.
+    {
+        // SAFETY: Both pointers come from `Box::into_raw` above, and nothing
+        // else refers to the TCBs until they are boxed again.
+        let (from, to) = unsafe { (&mut *switch_from, &*switch_to) };
+
         assert_eq!(
-            (*switch_to).status,
+            to.status,
             ThreadStatus::Ready,
             "Cannot switch to a non-ready thread."
         );
-
-        // Ensure that the previous thread is running.
         assert_eq!(
-            (*switch_from).status,
+            from.status,
             ThreadStatus::Running,
             "The thread to switch out of must be in the running state."
         );
+        from.status = status_for_current_thread;
 
-        // Update the status of the current thread.
-        (*switch_from).status = status_for_current_thread;
-
-        let page_manager = &(*switch_to).page_manager;
-        page_manager.load();
+        // SAFETY: Every address space maps the kernel half (where this code,
+        // the stacks and the TCBs are) the same way.
+        unsafe { to.page_manager.load() };
 
         // Interrupts taken in user mode switch to the stack in the TSS, so it
         // must point at the top of the kernel stack of the thread we resume,
         // whether it runs for the first time or not. Kernel threads never
         // leave ring 0, so the TSS isn't used for them.
-        if !(*switch_to).is_kernel {
-            arch::set_kernel_stack((*switch_to).kernel_stack_top());
+        if !to.is_kernel {
+            // SAFETY: The thread's kernel stack lives as long as its TCB, and
+            // only it runs in user mode until the next switch.
+            unsafe { arch::set_kernel_stack(to.kernel_stack_top()) };
         }
 
-        arch::switch_fpu(&mut (*switch_from).fpu, &(*switch_to).fpu);
-        let previous = Box::from_raw(arch::context_switch(switch_from, switch_to));
+        // SAFETY: SSE is enabled at boot, and `to.fpu` was either created by
+        // `FpuState::new` or saved by an earlier switch.
+        unsafe { arch::switch_fpu(&mut from.fpu, &to.fpu) };
+    }
 
-        // We must mark this thread as running once again.
-        (*switch_from).status = ThreadStatus::Running;
+    // SAFETY: Both are valid threads (the running one, and a ready one whose
+    // stack holds a `SwitchThreadsContext`), and interrupts are disabled.
+    let previous = unsafe { arch::context_switch(switch_from, switch_to) };
+    // We run again: some thread switched back to this one, and `previous`
+    // is the thread it switched from.
 
-        // After threads have switched, we must update the scheduler and running thread.
-        *threads.running_thread.lock() = Some(Box::from_raw(switch_from));
+    // SAFETY: `switch_from` is this thread's TCB, which the thread that
+    // switched back passed in after taking it out of the scheduler; nothing
+    // else refers to it now. `previous` is that thread's TCB, from
+    // `Box::into_raw` in its own call of this function.
+    let (this, previous) = unsafe { (Box::from_raw(switch_from), Box::from_raw(previous)) };
+    requeue(this, previous);
+}
 
-        if previous.status == ThreadStatus::Dying {
-            clean_up_thread(previous);
-        } else {
-            threads.scheduler.lock().push(previous);
-        }
+/// The second half of a switch, in the thread switched to (`this`): makes it
+/// the running thread, and puts `previous` (the thread switched from) back in
+/// the scheduler, or frees it if it is dying. Interrupts must be disabled.
+pub(super) fn requeue(mut this: Box<ThreadControlBlock>, previous: Box<ThreadControlBlock>) {
+    let threads = &unwrap_system().threads;
+
+    this.status = ThreadStatus::Running;
+    *threads.running_thread.lock() = Some(this);
+
+    if previous.status == ThreadStatus::Dying {
+        // SAFETY: It isn't running: this thread is, on its own stack and with
+        // its own page tables loaded.
+        unsafe { clean_up_thread(previous) };
+    } else {
+        threads.scheduler.lock().push(previous);
     }
 }

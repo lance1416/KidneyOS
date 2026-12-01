@@ -18,7 +18,9 @@ pub struct Mutex<T: ?Sized> {
     inner: InnerMutex<T>,
 }
 
+// SAFETY: Same as `std::sync::Mutex`, which `TicketMutex` implements.
 unsafe impl<T: ?Sized + Send> Sync for Mutex<T> {}
+// SAFETY: See above.
 unsafe impl<T: ?Sized + Send> Send for Mutex<T> {}
 
 /// A guard that provides mutable data access.

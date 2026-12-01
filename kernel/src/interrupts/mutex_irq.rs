@@ -3,6 +3,8 @@
 //!
 //! See `docs/kernel-locking.md` for when to use which lock.
 
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 use crate::interrupts::{IntrLevel, intr_disable, intr_enable, intr_get_level};
 use crate::sync::mutex::{Mutex, MutexGuard};
 use core::{

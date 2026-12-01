@@ -36,11 +36,16 @@ pub struct TicketMutexGuard<'a, T: ?Sized + 'a> {
     data: &'a mut T,
 }
 
-// Same unsafe impls as `std::sync::Mutex`
+// SAFETY: Same as `std::sync::Mutex`: the lock hands out `&mut T` to one
+// thread at a time.
 unsafe impl<T: ?Sized + Send> Sync for TicketMutex<T> {}
+// SAFETY: See above.
 unsafe impl<T: ?Sized + Send> Send for TicketMutex<T> {}
 
+// SAFETY: A shared guard only gives out `&T`.
 unsafe impl<T: ?Sized + Sync> Sync for TicketMutexGuard<'_, T> {}
+// SAFETY: The lock isn't tied to a thread (it is released by storing the
+// next ticket), so the guard may be dropped on another one.
 unsafe impl<T: ?Sized + Send> Send for TicketMutexGuard<'_, T> {}
 
 impl<T> TicketMutex<T> {
@@ -82,6 +87,8 @@ impl<T: ?Sized> TicketMutex<T> {
         TicketMutexGuard {
             next_serving: &self.next_serving,
             ticket,
+            // SAFETY: It is this ticket's turn, so nobody else has the data
+            // until the guard is dropped.
             data: unsafe { &mut *self.data.get() },
         }
     }
@@ -107,13 +114,15 @@ impl<T: ?Sized> TicketMutex<T> {
         ticket.ok().map(|ticket| TicketMutexGuard {
             next_serving: &self.next_serving,
             ticket,
+            // SAFETY: The ticket taken is the one being served, so nobody else
+            // has the data until the guard is dropped.
             data: unsafe { &mut *self.data.get() },
         })
     }
 
     #[inline(always)]
     pub fn get_mut(&mut self) -> &mut T {
-        unsafe { &mut *self.data.get() }
+        self.data.get_mut()
     }
 }
 
@@ -146,6 +155,8 @@ impl<'a, T: ?Sized> TicketMutexGuard<'a, T> {
     pub fn leak(this: Self) -> &'a mut T {
         let data = this.data as *mut _; // Keep it in pointer form temporarily to avoid double-aliasing
         core::mem::forget(this);
+        // SAFETY: The guard had exclusive access for 'a, and is forgotten, so
+        // the lock is never released.
         unsafe { &mut *data }
     }
 }
