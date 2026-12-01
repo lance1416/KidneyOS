@@ -147,9 +147,10 @@ pub fn on_keyboard_interrupt() {
         code = code << 8 | u16::from(unsafe { inb(DATA_PORT) });
     }
 
-    // > 0x80 means key release
+    // Bit 7 set means key release. Only that bit is cleared: the 0xE0 prefix
+    // of extended scancodes (right Alt and Ctrl) stays.
     let release: bool = code & 0x80 != 0;
-    code &= 0x7F;
+    code &= !0x80;
 
     // Caps Lock
     if code == 0x3A {
