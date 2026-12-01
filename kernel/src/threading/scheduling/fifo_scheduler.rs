@@ -1,16 +1,12 @@
 use super::super::ThreadControlBlock;
-use super::super::thread_control_block::ThreadStatus;
 use super::scheduler::Scheduler;
 use crate::threading::process::Tid;
 use alloc::{boxed::Box, collections::VecDeque};
 
+/// Runs threads in the order they became ready (first in, first out).
 pub struct FIFOScheduler {
     ready_queue: VecDeque<Box<ThreadControlBlock>>,
 }
-
-// TODO: Will be removed, requires a change to stack type.
-// SAFETY: Schedulers should be run with interrupts disabled.
-unsafe impl Sync for FIFOScheduler {}
 
 impl Scheduler for FIFOScheduler {
     fn new() -> FIFOScheduler {
@@ -23,21 +19,19 @@ impl Scheduler for FIFOScheduler {
         self.ready_queue.push_back(thread);
     }
 
-    fn pop_runnable(&mut self) -> Option<Box<ThreadControlBlock>> {
-        let pos = self
-            .ready_queue
-            .iter()
-            .position(|tcb| tcb.status != ThreadStatus::Blocked);
+    fn pop(&mut self) -> Option<Box<ThreadControlBlock>> {
+        self.ready_queue.pop_front()
+    }
+
+    fn remove(&mut self, tid: Tid) -> Option<Box<ThreadControlBlock>> {
+        let pos = self.ready_queue.iter().position(|tcb| tcb.tid == tid);
         self.ready_queue.remove(pos?)
     }
 
-    fn remove(&mut self, _tid: Tid) -> Option<Box<ThreadControlBlock>> {
-        let pos = self.ready_queue.iter().position(|tcb| tcb.tid == _tid);
-        self.ready_queue.remove(pos?)
-    }
-
-    fn get_mut(&mut self, _tid: Tid) -> Option<&mut ThreadControlBlock> {
-        let pos = self.ready_queue.iter().position(|tcb| tcb.tid == _tid);
-        pos.and_then(|index| self.ready_queue.get_mut(index).map(|tcb| &mut **tcb))
+    fn get_mut(&mut self, tid: Tid) -> Option<&mut ThreadControlBlock> {
+        self.ready_queue
+            .iter_mut()
+            .find(|tcb| tcb.tid == tid)
+            .map(|tcb| &mut **tcb)
     }
 }

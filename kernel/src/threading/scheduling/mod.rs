@@ -1,8 +1,10 @@
 mod fifo_scheduler;
 mod scheduler;
+pub mod thread_queues;
 
 pub use fifo_scheduler::FIFOScheduler;
 pub use scheduler::Scheduler;
+pub use thread_queues::ThreadQueues;
 
 use alloc::boxed::Box;
 
@@ -13,11 +15,12 @@ use crate::arch;
 use crate::interrupts::{IntrLevel, intr_get_level, mutex_irq::hold_interrupts};
 use crate::system::unwrap_system;
 
+/// The scheduler the kernel keeps (in `ThreadState::scheduler`): the FIFO
+/// policy for the ready threads, plus the blocked ones.
 pub fn create_scheduler() -> Box<dyn Scheduler + Send> {
     assert_eq!(intr_get_level(), IntrLevel::IntrOff);
 
-    // SAFETY: Interrupts should be off.
-    Box::new(FIFOScheduler::new())
+    Box::new(ThreadQueues::<FIFOScheduler>::new())
 }
 
 /// Voluntarily relinquishes control of the CPU to another processor in the scheduler.
@@ -37,7 +40,7 @@ fn scheduler_yield(status_for_current_thread: ThreadStatus) {
             return;
         }
 
-        let switch_to = unwrap_system().threads.scheduler.lock().pop_runnable();
+        let switch_to = unwrap_system().threads.scheduler.lock().pop();
         if let Some(switch_to) = switch_to {
             // SAFETY: Threads and Scheduler must be initialized and active.
             // Interrupts must be disabled.
@@ -64,8 +67,9 @@ pub fn scheduler_yield_and_die() -> ! {
     panic!("A thread was rescheduled after dying.");
 }
 
-/// Voluntarily relinquishes control of the CPU and marks the current thread as blocked.
-#[allow(unused)]
+/// Voluntarily relinquishes control of the CPU and marks the current thread
+/// as blocked, unless it has a pending wakeup. Use
+/// [`thread_sleep`](super::thread_sleep::thread_sleep), which says so.
 pub fn scheduler_yield_and_block() {
     scheduler_yield(ThreadStatus::Blocked);
 }
