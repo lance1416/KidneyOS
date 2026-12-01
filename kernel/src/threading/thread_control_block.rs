@@ -508,17 +508,27 @@ impl ThreadControlBlock {
             "A thread must be dying to be reaped."
         );
 
-        // Most of the TCB is dropped automatically.
-        // But the stack must be manually deallocated.
-        // However, the first TCB is the kernel stack and not treated as such.
-        if self.tid != 0 {
-            self.kernel_stack_pointer = NonNull::dangling();
-
-            self.ip = NonNull::dangling();
-            self.sp = NonNull::dangling();
-
-            // TODO: drop up alloc'd memory
+        // Most of the TCB (including the address space) is dropped
+        // automatically, but the kernel stack must be freed here. Every
+        // constructor except `new_kernel_thread` gets it from `map_stacks`
+        // (the frame allocator). The kernel thread runs on the boot stack,
+        // which isn't the frame allocator's, and its `kernel_stack` is
+        // dangling.
+        // TODO(WS-E): make who owns the kernel stack part of the type.
+        if self.kernel_stack == NonNull::dangling() {
+            debug_assert!(
+                self.is_kernel,
+                "only the kernel thread has no kernel stack of its own"
+            );
+        } else {
+            // The caller guarantees that the thread doesn't run, so nothing
+            // uses its kernel stack.
+            kernel_allocator().frame_dealloc(self.kernel_stack);
+            self.kernel_stack = NonNull::dangling();
         }
+        self.kernel_stack_pointer = NonNull::dangling();
+        self.ip = NonNull::dangling();
+        self.sp = NonNull::dangling();
     }
 
     /// A thread with id `tid` and status `status`, for the scheduler tests:
