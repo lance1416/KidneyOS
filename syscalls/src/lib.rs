@@ -124,12 +124,19 @@ mod stubs {
     // because the C programs link this crate without core's panic code.
     const _: () = assert!(usize::BITS == 64);
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "an i64 fills a 64-bit register, sign bits included"
+    )]
     fn arg_i64(value: i64) -> usize {
         value as usize
     }
 
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a u64 fills a 64-bit register"
+    )]
     fn arg_u64(value: u64) -> usize {
         value as usize
     }

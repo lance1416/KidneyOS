@@ -121,8 +121,11 @@ fn arg_i64(arg: usize) -> i64 {
 }
 
 /// Converts an int argument (passed sign-extended) back from its register.
-// Intentional: an int is passed sign-extended, so truncating gets it back.
-#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    reason = "an int is passed sign-extended, so truncating gets it back"
+)]
 fn arg_i32(arg: usize) -> i32 {
     arg as i32
 }
