@@ -1,149 +1,136 @@
-use crate::sync::mutex::Mutex;
-use crate::system::running_thread_tid;
-use crate::threading::process::Tid;
-use crate::threading::thread_sleep::{thread_sleep, thread_wakeup};
-use alloc::collections::VecDeque;
+//! A readers-writer lock that blocks, built on [`WaitQueue`].
+
+use crate::interrupts::mutex_irq::NotSend;
+use crate::sync::wait_queue::WaitQueue;
 use core::cell::UnsafeCell;
+use core::marker::PhantomData;
+use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
-struct Waiter {
-    is_writer: bool,
-    tid: Tid,
-}
+/// The bit of [`RwLock::state`] that is set while a writer holds the lock.
+/// The other bits count the readers.
+const WRITER: usize = 1 << (usize::BITS - 1);
 
-struct RwLockState {
-    reader_count: usize,
-    any_writer: bool,
-    wait_queue: VecDeque<Waiter>,
-}
-
-/// A read-write lock, like `std::sync::RwLock`.
-///
-/// This lock can be acquired for either reading (`&T`) or writing (`&mut T`).
-/// It allows any number of concurrent readers, but only one writer at a time.
+/// A read-write lock, like `std::sync::RwLock`: any number of readers at a
+/// time, or one writer. Waiting threads sleep. Thread context only.
 pub struct RwLock<T> {
-    state: Mutex<RwLockState>,
+    state: AtomicUsize,
+    waiters: WaitQueue,
     data: UnsafeCell<T>,
 }
 
+/// Shared access to the data of an [`RwLock`]. It is `!Send`.
 pub struct RwLockReadGuard<'a, T> {
     lock: &'a RwLock<T>,
+    _not_send: NotSend,
 }
 
+/// Exclusive access to the data of an [`RwLock`]. It is `!Send`.
 pub struct RwLockWriteGuard<'a, T> {
     lock: &'a RwLock<T>,
+    _not_send: NotSend,
 }
 
-impl<T> core::ops::Deref for RwLockReadGuard<'_, T> {
+// SAFETY: Like `std::sync::RwLock`: the lock hands out `&T` to several threads
+// at once (so `T: Sync`) and `&mut T` to one thread at a time (so `T: Send`).
+unsafe impl<T: Send> Send for RwLock<T> {}
+// SAFETY: See above.
+unsafe impl<T: Send + Sync> Sync for RwLock<T> {}
+// SAFETY: A read guard only gives out `&T`.
+unsafe impl<T: Sync> Sync for RwLockReadGuard<'_, T> {}
+// SAFETY: A shared write guard only gives out `&T`.
+unsafe impl<T: Sync> Sync for RwLockWriteGuard<'_, T> {}
+
+impl<T> RwLock<T> {
+    pub const fn new(data: T) -> Self {
+        Self {
+            state: AtomicUsize::new(0),
+            waiters: WaitQueue::new(),
+            data: UnsafeCell::new(data),
+        }
+    }
+
+    /// Takes the lock for reading, sleeping while a writer holds it.
+    pub fn read(&self) -> RwLockReadGuard<'_, T> {
+        if !self.try_read() {
+            self.waiters.wait_until(|| self.try_read());
+        }
+        RwLockReadGuard {
+            lock: self,
+            _not_send: PhantomData,
+        }
+    }
+
+    /// Takes the lock for writing, sleeping while anyone else holds it.
+    pub fn write(&self) -> RwLockWriteGuard<'_, T> {
+        if !self.try_write() {
+            self.waiters.wait_until(|| self.try_write());
+        }
+        RwLockWriteGuard {
+            lock: self,
+            _not_send: PhantomData,
+        }
+    }
+
+    fn try_read(&self) -> bool {
+        self.state
+            .try_update(Ordering::Acquire, Ordering::Relaxed, |state| {
+                // The reader count must not reach the writer bit.
+                (state & WRITER == 0 && state + 1 < WRITER).then_some(state + 1)
+            })
+            .is_ok()
+    }
+
+    fn try_write(&self) -> bool {
+        self.state
+            .compare_exchange(0, WRITER, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+    }
+}
+
+impl<T> Deref for RwLockReadGuard<'_, T> {
     type Target = T;
-    fn deref(&self) -> &Self::Target {
-        // SAFETY: The fact that we have a read guard means that there are no writers currently.
+
+    fn deref(&self) -> &T {
+        // SAFETY: While a read guard exists, no writer holds the lock.
         unsafe { &*self.lock.data.get() }
     }
 }
 
-impl<T> core::ops::Deref for RwLockWriteGuard<'_, T> {
+impl<T> Deref for RwLockWriteGuard<'_, T> {
     type Target = T;
-    fn deref(&self) -> &Self::Target {
-        // SAFETY: The fact that we have a write guard means that there are no other readers currently.
+
+    fn deref(&self) -> &T {
+        // SAFETY: While the write guard exists, nobody else holds the lock.
         unsafe { &*self.lock.data.get() }
     }
 }
 
-impl<T> core::ops::DerefMut for RwLockWriteGuard<'_, T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: The fact that we have a write guard means that there are no other readers or writers currently.
+impl<T> DerefMut for RwLockWriteGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: While the write guard exists, nobody else holds the lock.
         unsafe { &mut *self.lock.data.get() }
     }
 }
 
-impl<'a, T> Drop for RwLockReadGuard<'a, T> {
+impl<T> Drop for RwLockReadGuard<'_, T> {
     fn drop(&mut self) {
-        let mut state = self.lock.state.lock();
-        let needs_wakeup = state.reader_count == 1 && !state.wait_queue.is_empty();
-        debug_assert!(!state.any_writer);
-        state.reader_count -= 1;
-        drop(state);
-        if needs_wakeup {
-            // we were the last reader, so wake up any sleeping writers
-            self.lock.wakeup();
+        let before = self.lock.state.fetch_sub(1, Ordering::Release);
+        debug_assert!(before & WRITER == 0 && before > 0);
+        if before == 1 {
+            // The last reader: a writer may be waiting.
+            self.lock.waiters.wake_all();
         }
     }
 }
 
-impl<'a, T> Drop for RwLockWriteGuard<'a, T> {
+impl<T> Drop for RwLockWriteGuard<'_, T> {
     fn drop(&mut self) {
-        let mut state = self.lock.state.lock();
-        let needs_wakeup = !state.wait_queue.is_empty();
-        debug_assert!(state.reader_count == 0);
-        state.any_writer = false;
-        drop(state);
-        if needs_wakeup {
-            // wake up any sleeping readers/writers
-            self.lock.wakeup();
-        }
+        debug_assert_eq!(self.lock.state.load(Ordering::Relaxed), WRITER);
+        self.lock.state.store(0, Ordering::Release);
+        self.lock.waiters.wake_all();
     }
 }
-
-impl<T> RwLock<T> {
-    /// Create new RwLock with data
-    pub const fn new(data: T) -> Self {
-        Self {
-            state: Mutex::new(RwLockState {
-                any_writer: false,
-                reader_count: 0,
-                wait_queue: VecDeque::new(),
-            }),
-            data: UnsafeCell::new(data),
-        }
-    }
-    /// Acquire the lock for reading.
-    pub fn read(&self) -> RwLockReadGuard<'_, T> {
-        loop {
-            let mut state = self.state.lock();
-            if state.reader_count < usize::MAX && !state.any_writer {
-                state.reader_count += 1;
-                // SAFETY: there are no writers, since any_writers is false
-                return RwLockReadGuard { lock: self };
-            }
-            state.wait_queue.push_back(Waiter {
-                tid: running_thread_tid(),
-                is_writer: false,
-            });
-            drop(state);
-            thread_sleep();
-        }
-    }
-    /// Acquire the lock for writing.
-    pub fn write(&self) -> RwLockWriteGuard<'_, T> {
-        loop {
-            let mut state = self.state.lock();
-            if state.reader_count == 0 && !state.any_writer {
-                state.any_writer = true;
-                // SAFETY: there are no readers or writers, according to state.
-                return RwLockWriteGuard { lock: self };
-            }
-            state.wait_queue.push_back(Waiter {
-                tid: running_thread_tid(),
-                is_writer: true,
-            });
-            drop(state);
-            thread_sleep();
-        }
-    }
-    /// Wake up sleeping threads waiting on the lock.
-    fn wakeup(&self) {
-        while let Some(waiter) = self.state.lock().wait_queue.pop_front() {
-            thread_wakeup(waiter.tid);
-            if waiter.is_writer {
-                // no point in waking up more threads since they won't succeed in acquiring the lock
-                break;
-            }
-        }
-    }
-}
-
-unsafe impl<T: Send> Send for RwLock<T> {}
-unsafe impl<T: Send + Sync> Sync for RwLock<T> {}
 
 impl<T> From<T> for RwLock<T> {
     fn from(value: T) -> Self {

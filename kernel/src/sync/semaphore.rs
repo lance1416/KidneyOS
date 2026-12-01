@@ -1,122 +1,97 @@
-#![allow(unused)]
+//! A counting semaphore that blocks, built on [`WaitQueue`].
 
-use crate::interrupts::mutex_irq::MutexIrq;
-use crate::system::unwrap_system;
-use crate::threading::process::Tid;
-use crate::threading::thread_control_block::ThreadStatus;
-use crate::threading::thread_sleep::{thread_sleep, thread_wakeup};
-use alloc::collections::VecDeque;
+use crate::sync::wait_queue::WaitQueue;
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicI32, Ordering};
 
+/// A counting semaphore: [`acquire`](Self::acquire) takes one of `value`
+/// permits, sleeping until one is free, and [`post`](Self::post) adds one.
+///
+/// Interrupt handlers may [`post`](Self::post) to it (it only wakes a thread);
+/// acquiring blocks, so only threads may do it.
+pub struct Semaphore {
+    inner: Arc<SemaphoreInner>,
+}
+
+/// A permit taken from a [`Semaphore`], given back when it is dropped (or
+/// never, if it is [`forget`](Self::forget)-ed).
 pub struct SemaphorePermit {
     forgotten: bool,
-    inner: Arc<MutexIrq<SemaphoreInner>>,
+    inner: Arc<SemaphoreInner>,
 }
 
 struct SemaphoreInner {
-    value: i32,
-    queue: VecDeque<Tid>,
-}
-
-// Sleep Semaphore
-//
-// Interrupt handlers can post to it, so `inner` can't be held with interrupts
-// enabled.
-pub struct Semaphore {
-    inner: Arc<MutexIrq<SemaphoreInner>>,
-}
-
-impl SemaphorePermit {
-    fn new(inner: Arc<MutexIrq<SemaphoreInner>>) -> Self {
-        Self {
-            forgotten: false,
-            inner,
-        }
-    }
-
-    pub fn forget(mut self) {
-        self.forgotten = true;
-
-        drop(self)
-    }
+    value: AtomicI32,
+    waiters: WaitQueue,
 }
 
 impl SemaphoreInner {
-    fn post(&mut self) {
-        self.value += 1;
+    /// Takes a permit if one is free.
+    fn try_take(&self) -> bool {
+        self.value
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+                (value > 0).then(|| value - 1)
+            })
+            .is_ok()
+    }
 
-        // Wake one thread.
-        if let Some(tid) = self.queue.pop_front() {
-            thread_wakeup(tid)
-        }
+    fn post(&self) {
+        self.value.fetch_add(1, Ordering::AcqRel);
+        self.waiters.wake_one();
     }
 }
 
 impl Semaphore {
     pub fn new(value: i32) -> Self {
         Self {
-            inner: Arc::new(MutexIrq::new(SemaphoreInner {
-                value,
-                queue: VecDeque::new(),
-            })),
+            inner: Arc::new(SemaphoreInner {
+                value: AtomicI32::new(value),
+                waiters: WaitQueue::new(),
+            }),
         }
     }
 
+    /// Adds a permit, waking a thread that waits for one.
     pub fn post(&self) {
-        self.inner.lock().post()
+        self.inner.post();
     }
 
+    /// Takes a permit, sleeping until one is free.
     #[must_use]
     pub fn acquire(&self) -> SemaphorePermit {
-        loop {
-            {
-                // Release inner at the end of this scope, so we don't hold it through thread_sleep.
-                let mut inner = self.inner.lock();
+        if !self.inner.try_take() {
+            self.inner.waiters.wait_until(|| self.inner.try_take());
+        }
+        SemaphorePermit::new(self.inner.clone())
+    }
 
-                if inner.value > 0 {
-                    inner.value -= 1;
+    /// Takes a permit if one is free, without sleeping.
+    #[must_use]
+    pub fn try_acquire(&self) -> Option<SemaphorePermit> {
+        self.inner
+            .try_take()
+            .then(|| SemaphorePermit::new(self.inner.clone()))
+    }
+}
 
-                    return SemaphorePermit::new(self.inner.clone());
-                }
-
-                let running_tid = unsafe {
-                    unwrap_system()
-                        .threads
-                        .running_thread
-                        .lock()
-                        .as_ref()
-                        .expect("why is nothing running?")
-                        .tid
-                };
-
-                // Push ourselves (back) on the wait queue.
-                if !inner.queue.contains(&running_tid) {
-                    inner.queue.push_back(running_tid);
-                }
-            }
-
-            thread_sleep();
+impl SemaphorePermit {
+    fn new(inner: Arc<SemaphoreInner>) -> Self {
+        Self {
+            forgotten: false,
+            inner,
         }
     }
 
-    #[must_use]
-    pub fn try_acquire(&self) -> Option<SemaphorePermit> {
-        let mut inner = self.inner.lock();
-
-        if inner.value > 0 {
-            inner.value -= 1;
-
-            Some(SemaphorePermit::new(self.inner.clone()))
-        } else {
-            None
-        }
+    /// Consumes the permit without giving it back to the semaphore.
+    pub fn forget(mut self) {
+        self.forgotten = true;
     }
 }
 
 impl Drop for SemaphorePermit {
     fn drop(&mut self) {
         if !self.forgotten {
-            self.inner.lock().post()
+            self.inner.post();
         }
     }
 }
