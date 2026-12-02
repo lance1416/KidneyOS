@@ -73,6 +73,41 @@ pub fn sleep_until(deadline: u64) {
     }
 }
 
+/// A wakeup that the timer interrupt gives thread `tid` (with
+/// [`thread_wakeup`]) when the tick count reaches `deadline`. Dropping it
+/// cancels the wakeup if it hasn't happened yet, so no path can forget to.
+///
+/// For timed waits, which arm it before they sleep on something else; see
+/// `WaitQueue::wait_until_timeout`. Never take `SLEEPERS` while you hold a
+/// `WaitQueue`'s waiters lock, or the other way around: arm and drop this
+/// with no other lock held.
+#[must_use = "dropping the guard cancels the wakeup"]
+pub(crate) struct TimedWakeup {
+    deadline: u64,
+    tid: Tid,
+}
+
+impl TimedWakeup {
+    /// Arms the wakeup of thread `tid` at tick `deadline`.
+    pub(crate) fn arm(deadline: u64, tid: Tid) -> Self {
+        SLEEPERS.lock().insert(deadline, tid);
+        Self { deadline, tid }
+    }
+}
+
+impl Drop for TimedWakeup {
+    fn drop(&mut self) {
+        SLEEPERS.lock().remove(self.deadline, self.tid);
+    }
+}
+
+/// The tick count at which `duration` from now is over: the ticks it
+/// covers, rounded up, plus one, since the current tick is already partly
+/// over.
+pub(crate) fn deadline_after(duration: Duration) -> u64 {
+    ticks().saturating_add(ticks_for(duration).saturating_add(1))
+}
+
 /// Blocks the running thread for at least `duration`.
 ///
 /// It sleeps in whole ticks (about 55 ms each, see
@@ -80,7 +115,7 @@ pub fn sleep_until(deadline: u64) {
 /// one, since the current tick is already partly over.
 pub fn sleep(duration: Duration) {
     if !duration.is_zero() {
-        sleep_until(ticks().saturating_add(ticks_for(duration).saturating_add(1)));
+        sleep_until(deadline_after(duration));
     }
 }
 

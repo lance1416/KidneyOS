@@ -7,10 +7,13 @@
 //! that comes between a thread joining the queue and going to sleep.
 
 use crate::interrupts::mutex_irq::SpinLockIrq;
+use crate::interrupts::timer;
+use crate::interrupts::{IntrLevel, intr_get_level};
 use crate::system::running_thread_tid;
 use crate::threading::process::Tid;
 use crate::threading::thread_sleep::{thread_sleep, wake_thread};
 use alloc::collections::VecDeque;
+use core::time::Duration;
 
 /// Threads waiting for a condition, woken in the order they started waiting.
 ///
@@ -49,6 +52,48 @@ impl WaitQueue {
             }
             // A wakeup that comes after the lock is released, but before this
             // thread sleeps, makes `thread_sleep` return at once.
+            thread_sleep();
+        }
+    }
+
+    /// Like [`wait_until`](Self::wait_until), but gives up when `timeout`
+    /// has passed (in whole timer ticks, rounded up). Returns whether
+    /// `condition` returned true.
+    ///
+    /// On return, by either path, the thread is neither in this queue nor in
+    /// the timer's sleep queue. Thread context only, with interrupts enabled.
+    pub fn wait_until_timeout(
+        &self,
+        timeout: Duration,
+        mut condition: impl FnMut() -> bool,
+    ) -> bool {
+        debug_assert_eq!(
+            intr_get_level(),
+            IntrLevel::IntrOn,
+            "sleeping with interrupts masked (or in an interrupt handler)"
+        );
+        let me = running_thread_tid();
+        let deadline = timer::deadline_after(timeout);
+        // Lock rule: never hold the waiters lock and the timer's `SLEEPERS`
+        // together. The timer's wakeup is armed here, before this thread
+        // joins the queue, and the guard cancels it after the loop, when the
+        // waiters lock is released. Any wakeup makes the loop check again.
+        let _wakeup = timer::TimedWakeup::arm(deadline, me);
+        loop {
+            {
+                let mut waiters = self.waiters.lock();
+                // The condition is checked before the deadline, so a wakeup
+                // that comes at the same time as the timeout is not lost.
+                if condition() {
+                    waiters.remove(me);
+                    return true;
+                }
+                if timer::ticks() >= deadline {
+                    waiters.remove(me);
+                    return false;
+                }
+                waiters.push(me);
+            }
             thread_sleep();
         }
     }
@@ -193,5 +238,16 @@ mod tests {
         assert!(waiters.remove(2));
         assert!(!waiters.remove(2));
         assert_eq!(waiters.tids(), [1, 3]);
+    }
+
+    #[test]
+    fn a_timed_out_waiter_is_not_woken() {
+        // `wait_until_timeout` removes a waiter that timed out, so a later
+        // wakeup goes to the next waiter, and nothing wakes it twice.
+        let mut waiters = list(&[1, 2]);
+        assert!(waiters.remove(1));
+        assert_eq!(waiters.wake_one(|_| true), Some(2));
+        assert_eq!(waiters.wake_all(|tid| panic!("{tid} was removed")), 0);
+        assert!(waiters.tids().is_empty());
     }
 }
