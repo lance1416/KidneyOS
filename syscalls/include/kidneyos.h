@@ -89,11 +89,18 @@
 #define SYS_GETRANDOM 355
 
 /**
- * `spawn(path)`: starts the program at `path` as a new child process, which
- * shares the caller's open files and working directory, and returns its
- * pid. KidneyOS's own call (there is no fork): the number is above Linux's.
+ * `spawn(path, argv, envp)`: starts the program at `path` as a new child
+ * process, which shares the caller's open files and working directory, and
+ * returns its pid. KidneyOS's own call (there is no fork); its number is
+ * above i386 Linux's.
  */
-#define SYS_SPAWN 4096
+#define SYS_SPAWN 512
+
+/**
+ * `frames_in_use()`: the number of physical frames that the kernel has in
+ * use, for the leak tests; the kernel also logs it. KidneyOS's own call.
+ */
+#define SYS_FRAMES_IN_USE 513
 
 #define S_REGULAR_FILE 1
 
@@ -326,9 +333,16 @@ int32_t waitpid(int32_t pid, int32_t *stat, int32_t options);
 
 /**
  * Starts the program at `path` as a child process (see `SYS_SPAWN`).
- * Returns its pid, or `-errno`.
+ * Returns its pid, or `-errno`. `argv` and `envp` are not passed on
+ * yet (as in `execve`).
  */
-int32_t spawn(const char *path);
+int32_t spawn(const char *path, const char *const *argv, const char *const *envp);
+
+/**
+ * The number of physical frames that the kernel has in use (see
+ * `SYS_FRAMES_IN_USE`).
+ */
+int64_t frames_in_use(void);
 
 int32_t dup(int32_t fd);
 
