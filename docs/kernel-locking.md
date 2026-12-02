@@ -91,7 +91,8 @@ returns false. The ATA driver uses it to wait for a disk interrupt.
 
 Take locks in this order (top first). Never take a lock above one you hold.
 
-1. `root_filesystem` (`Mutex`)
+1. `root_filesystem` (`SleepMutex`; it may be held across disk I/O, but not
+   across a pipe read or write, which take no file system lock)
 2. The block manager (`RwLock`), then an ATA channel (`SleepMutex`, held for
    a whole disk command; see [Block Devices](./block-devices.md))
 3. A process's `ProcessControlBlock` (`Process::pcb`, a `Mutex`)
@@ -191,10 +192,5 @@ From this:
 These do not follow the rules yet. Other workstreams of the
 [modernization plan](./modernization-plan.md) fix them:
 
-- `root_filesystem` is a plain `Mutex` (a ticket spinlock), but code holds
-  it across work that blocks: for example, ATA I/O sleeps on a wait queue
-  while it is held. This breaks the rule "can wait: use a sleep lock". WS-F
-  must make it a sleep lock. Until then, do not add new blocking work under
-  it.
 - `PAGE_FAULT_FIXUP` in `arch/x86_64/idt.rs` uses `spin::Mutex`, which does
   not mask interrupts.

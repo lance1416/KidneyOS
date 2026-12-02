@@ -29,7 +29,7 @@ use crate::fs::fs_manager::OpenFile;
 use crate::fs::fs_manager::RootFileSystem;
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::mem::vma::VMAList;
-use crate::sync::mutex::Mutex;
+use crate::sync::mutex::sleep::SleepMutex;
 use crate::sync::rwlock::sleep::RwLock;
 use crate::system::SystemState;
 use crate::threading::process::{
@@ -145,7 +145,7 @@ pub fn start_kernel(
         threads,
         process,
         block_manager: RwLock::new(block_manager),
-        root_filesystem: Mutex::new(root),
+        root_filesystem: SleepMutex::new(root),
         input_buffer,
     });
     println!("initialized system");
