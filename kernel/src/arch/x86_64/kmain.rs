@@ -299,7 +299,6 @@ extern "C" fn printstorm_test() -> i32 {
         }
     }
 
-    // With interrupts enabled (see `set_page_fault_fixup`).
     idt::set_page_fault_fixup(map_fault_page);
     atkbd::print_scancodes(true);
     for line in 0..PRINTSTORM_LINES {

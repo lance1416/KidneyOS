@@ -207,10 +207,12 @@ From this:
   `root_filesystem` lock and a caller would do it under the PCB lock. A
   future `fork` must take the `root_filesystem` lock first.
 
-## Known exceptions
+### The page fault fixup
 
-These do not follow the rules yet. Other workstreams of the
-[modernization plan](./modernization-plan.md) fix them:
-
-- `PAGE_FAULT_FIXUP` in `arch/x86_64/idt.rs` uses `spin::Mutex`, which does
-  not mask interrupts.
+The handler for page faults on kernel addresses (`set_page_fault_fixup` in
+`arch/x86_64/idt.rs`) is in an atomic slot, not behind a lock. It used to be
+behind a `spin::Mutex`, which does not mask interrupts. That could deadlock:
+the old deadlock needs a preemption inside `set_page_fault_fixup`, and then a
+page fault in another thread, which spun on the lock with interrupts off. The
+page fault handler now takes no lock to find the fixup, and the fixup may be
+set anywhere.

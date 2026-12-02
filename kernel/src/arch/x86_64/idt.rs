@@ -23,12 +23,12 @@ use crate::{
 };
 use core::{
     arch::{asm, global_asm},
-    mem::size_of,
-    sync::atomic::{AtomicU64, Ordering},
+    mem::{self, size_of},
+    ptr,
+    sync::atomic::{AtomicPtr, AtomicU64, Ordering},
 };
 use kidneyos_shared::mem::USER_TOP;
 use kidneyos_shared::{eprintln, println};
-use spin::Mutex;
 
 pub const DIVIDE_ERROR: u8 = 0;
 pub const NMI: u8 = 2;
@@ -255,13 +255,28 @@ pub fn ticks() -> u64 {
 /// returns false, the page fault is fatal.
 type PageFaultFixup = fn(cr2: u64, frame: &TrapFrame) -> bool;
 
-static PAGE_FAULT_FIXUP: Mutex<Option<PageFaultFixup>> = Mutex::new(None);
+/// The [`PageFaultFixup`] as a pointer, or null for none. It is an atomic and
+/// not a lock, so the page fault handler never waits for it: with a lock, a
+/// thread preempted inside `set_page_fault_fixup` would deadlock every page
+/// fault on a kernel address until it ran again.
+static PAGE_FAULT_FIXUP: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
 
-/// Sets the handler for page faults that aren't fatal (there is no demand
-/// paging yet). Must be called with interrupts enabled or outside of a page
-/// fault, or it deadlocks.
+/// Sets the handler for page faults on kernel addresses that aren't fatal.
+/// It may be called anywhere, also with interrupts disabled.
 pub fn set_page_fault_fixup(fixup: PageFaultFixup) {
-    *PAGE_FAULT_FIXUP.lock() = Some(fixup);
+    store_page_fault_fixup(Some(fixup));
+}
+
+fn store_page_fault_fixup(fixup: Option<PageFaultFixup>) {
+    let pointer = fixup.map_or(ptr::null_mut(), |fixup| fixup as *mut ());
+    PAGE_FAULT_FIXUP.store(pointer, Ordering::Release);
+}
+
+fn page_fault_fixup() -> Option<PageFaultFixup> {
+    let pointer = PAGE_FAULT_FIXUP.load(Ordering::Acquire);
+    // SAFETY: Only `store_page_fault_fixup` stores to the slot, and a pointer
+    // that isn't null is a `PageFaultFixup` it cast.
+    (!pointer.is_null()).then(|| unsafe { mem::transmute::<*mut (), PageFaultFixup>(pointer) })
 }
 
 /// Called by `interrupt_common` for every interrupt, with interrupts disabled.
@@ -385,7 +400,7 @@ fn page_fault(frame: &TrapFrame) {
         frame.rip,
     );
 
-    let fixup = *PAGE_FAULT_FIXUP.lock();
+    let fixup = page_fault_fixup();
     if !fixup.is_some_and(|fixup| fixup(cr2, frame)) {
         fatal(frame, "unhandled page fault");
     }
@@ -420,5 +435,57 @@ fn exception_name(vector: u8) -> &'static str {
         20 => "virtualization exception",
         21 => "control protection exception",
         _ => "reserved exception",
+    }
+}
+
+#[cfg(target_os = "none")]
+mod ktests {
+    use super::super::paging;
+    use super::{
+        PageFaultFixup, TrapFrame, page_fault_fixup, set_page_fault_fixup, store_page_fault_fixup,
+    };
+    use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
+
+    /// Unmapped kernel addresses that only this test uses.
+    const FIXUP_TEST_ADDRESSES: [u64; 2] = [0xFFFF_FFA0_F1C5_0000, 0xFFFF_FFA0_F1C5_1000];
+
+    fn map_test_page(cr2: u64, _frame: &TrapFrame) -> bool {
+        // SAFETY: Nothing else uses these addresses.
+        FIXUP_TEST_ADDRESSES.contains(&cr2) && unsafe { paging::map_fresh_page(cr2) }
+    }
+
+    fn address(fixup: Option<PageFaultFixup>) -> Option<usize> {
+        fixup.map(|fixup| fixup as usize)
+    }
+
+    /// Writes to `address`, which faults, and reads the value back.
+    fn write_through_fault(address: u64, value: u64) {
+        let pointer = address as *mut u64;
+        // SAFETY: The fixup maps the page before the write is retried.
+        // Volatile, so that the write and read really happen.
+        let read = unsafe {
+            pointer.write_volatile(value);
+            pointer.read_volatile()
+        };
+        assert_eq!(read, value);
+    }
+
+    kernel_test! {
+        /// The page fault handler reads the fixup slot without a lock: a
+        /// fixup set with interrupts enabled or disabled handles kernel page
+        /// faults, and the test leaves the slot as it found it.
+        fn page_fault_fixup_slot() {
+            let before = page_fault_fixup();
+            set_page_fault_fixup(map_test_page);
+            assert_eq!(address(page_fault_fixup()), address(Some(map_test_page)));
+            write_through_fault(FIXUP_TEST_ADDRESSES[0], 0xF1C5_0001);
+            {
+                let _off = hold_interrupts(IntrLevel::IntrOff);
+                set_page_fault_fixup(map_test_page);
+                write_through_fault(FIXUP_TEST_ADDRESSES[1], 0xF1C5_0002);
+            }
+            store_page_fault_fixup(before);
+            assert_eq!(address(page_fault_fixup()), address(before));
+        }
     }
 }
