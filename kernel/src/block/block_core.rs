@@ -218,6 +218,18 @@ impl BlockManager {
         self.all_blocks.push(Arc::clone(&block));
         block
     }
+
+    /// Get the block device with the given `name`.
+    ///
+    /// If the name is not found, returns `None`.
+    ///
+    /// **Note:** This function is very inefficient and should be avoided.
+    pub fn by_name(&self, name: &str) -> Option<Arc<Block>> {
+        self.all_blocks
+            .iter()
+            .find(|b| b.block_name == name)
+            .cloned()
+    }
 }
 
 impl fmt::Display for BlockManager {

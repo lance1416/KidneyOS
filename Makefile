@@ -67,8 +67,13 @@ SMOKE_FATAL := panicked at|boot error|KIDNEYOS_TEST=sleep: failed
 else ifeq ($(KIDNEYOS_TEST),printstorm)
 SMOKE_EXPECT := 'printstorm: the page fault fixup mapped' \
 	'printstorm: returned from the page fault' 'printstorm: passed'
+# ata: the IDE driver reads and writes a second disk, the slave of the
+# secondary channel (see ATA_TEST_DISK below and drivers/ata/ata_core.rs).
+else ifeq ($(KIDNEYOS_TEST),ata)
+SMOKE_EXPECT := 'KIDNEYOS_TEST=ata: passed'
+SMOKE_FATAL := panicked at|boot error|KIDNEYOS_TEST=ata: failed
 else
-$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep or printstorm))
+$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep, printstorm or ata))
 endif
 
 KERNEL_TARGET := x86_64-unknown-none
@@ -105,7 +110,7 @@ help: ## Show this help
 	@echo
 	@echo 'Variables: PROFILE=dev|release, QEMU_DEBUG=<qemu -d items>,'
 	@echo '           BOCHS_DISPLAY=<bochs display_library>, KIDNEYOS_INIT=<program>[,<program>...],'
-	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm, KIDNEYOS_TRACE_SYSCALLS=1'
+	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm|ata, KIDNEYOS_TRACE_SYSCALLS=1'
 
 .PHONY: iso
 iso: $(ISO) ## Build the bootable ISO (build/kidneyos.iso); the default target
@@ -182,6 +187,17 @@ QEMU_FLAGS := -no-reboot -no-shutdown -m 4G -cdrom $(ISO) \
 	-boot d \
 	-cpu Haswell,+rdrand \
 	$(if $(QEMU_DEBUG),-d $(QEMU_DEBUG))
+
+# KIDNEYOS_TEST=ata attaches a second disk as the slave of the secondary
+# channel (the CD-ROM is its master), made by a script.
+ATA_TEST_DISK := build/ata-test.img
+$(ATA_TEST_DISK): build-support/make-ata-test-disk.bash
+	mkdir -p $(dir $@)
+	$< $@
+ifeq ($(KIDNEYOS_TEST),ata)
+QEMU_FLAGS += -drive format=raw,file=$(ATA_TEST_DISK),if=ide,index=3
+run-qemu run-qemu-gdb run-qemu-ng run-qemu-ng-gdb smoke-test smoke-test-iso: $(ATA_TEST_DISK)
+endif
 
 .PHONY: run-qemu
 run-qemu: $(ISO) $(DISK) ## Run KidneyOS in QEMU
