@@ -9,7 +9,7 @@
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::interrupts::timer;
 use crate::interrupts::{IntrLevel, intr_get_level};
-use crate::system::running_thread_tid;
+use crate::threading::current_tid;
 use crate::threading::process::Tid;
 use crate::threading::thread_sleep::{thread_sleep, wake_thread};
 use alloc::collections::VecDeque;
@@ -39,7 +39,7 @@ impl WaitQueue {
     /// atomically with the check. Whoever makes `condition` true must call
     /// [`wake_one`](Self::wake_one) or [`wake_all`](Self::wake_all) afterwards.
     pub fn wait_until(&self, mut condition: impl FnMut() -> bool) {
-        let me = running_thread_tid();
+        let me = current_tid();
         loop {
             {
                 let mut waiters = self.waiters.lock();
@@ -72,7 +72,7 @@ impl WaitQueue {
             IntrLevel::IntrOn,
             "sleeping with interrupts masked (or in an interrupt handler)"
         );
-        let me = running_thread_tid();
+        let me = current_tid();
         let deadline = timer::deadline_after(timeout);
         // Lock rule: never hold the waiters lock and the timer's `SLEEPERS`
         // together. The timer's wakeup is armed here, before this thread
@@ -182,7 +182,7 @@ kernel_test! {
     fn wait_until_timeout_wakes_before_the_timeout() {
         const WAKE_AFTER_TICKS: u64 = 2;
         let queue = WaitQueue::new();
-        let me = running_thread_tid();
+        let me = current_tid();
         let start = timer::ticks();
         let woken_at = start + WAKE_AFTER_TICKS;
         let early_wakeup = timer::TimedWakeup::arm(woken_at, me);
@@ -214,7 +214,7 @@ kernel_test! {
     fn wait_until_timeout_times_out() {
         const TIMEOUT_TICKS: u32 = 3;
         let queue = WaitQueue::new();
-        let me = running_thread_tid();
+        let me = current_tid();
         let start = timer::ticks();
         let became_true =
             queue.wait_until_timeout(timer::TIMER_INTERRUPT_INTERVAL * TIMEOUT_TICKS, || false);

@@ -1,7 +1,7 @@
-use crate::system::running_process;
+use crate::threading::process;
 use kidneyos_shared::println;
 
 pub fn pwd() {
-    let curr_path = running_process().lock().cwd_path.clone();
+    let curr_path = process::current().pcb.lock().cwd.path.clone();
     println!("{}", curr_path);
 }

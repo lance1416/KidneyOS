@@ -1,8 +1,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::context_switch::requeue;
-use super::process::Tid;
-use super::thread_control_block::{ThreadControlBlock, ThreadStatus};
+use super::thread_control_block::ThreadControlBlock;
 use crate::system::unwrap_system;
 use crate::{
     arch,
@@ -18,11 +17,15 @@ use alloc::boxed::Box;
 /// The return value will be the exit code of this thread.
 pub type ThreadFunction = unsafe extern "C" fn() -> i32;
 
-/// A function to safely close the current thread.
-/// This is safe to call at any point in a threads runtime.
+/// Ends the running thread.
+///
+/// The caller must hold no lock and no sleep lock: the thread never returns,
+/// so it would never release them. That is why a thread exits only at the
+/// end of its own system call (or in the fault handler for a fault in user
+/// mode), and never because another thread asks it to.
 ///
 /// `exit_code` is the thread's result; nothing reads it yet (a process's exit
-/// code is in its PCB).
+/// code is in the process tree).
 pub fn exit_thread(_exit_code: i32) -> ! {
     // We will never return here so do not need to re-enable interrupts from here.
     intr_disable();
@@ -37,21 +40,12 @@ pub fn exit_thread(_exit_code: i32) -> ! {
 /// and the current stack mustn't be its kernel stack.
 pub unsafe fn clean_up_thread(mut dying_thread: Box<ThreadControlBlock>) {
     dying_thread.reap();
+    let tid = dying_thread.tid;
     // The running thread's page tables are loaded, not these, so they can be
-    // freed (dropping loaded page tables panics).
+    // freed (dropping loaded page tables panics) if this was the last thread
+    // in them.
     drop(dying_thread);
-}
-
-/// Forcibly stops the thread `tid`, which must be ready or blocked (not
-/// running).
-pub fn stop_thread(tid: Tid) {
-    // The scheduler lock is a leaf lock, so it is released before the thread
-    // is freed (which frees its memory).
-    let tcb = unwrap_system().threads.scheduler.lock().remove(tid);
-    let mut tcb = tcb.expect("no such thread waiting to run");
-    tcb.status = ThreadStatus::Dying;
-    // SAFETY: It isn't running: it was waiting in the scheduler.
-    unsafe { clean_up_thread(tcb) };
+    unwrap_system().process.release_tid(tid);
 }
 
 /// A wrapper function to execute a thread's true function.

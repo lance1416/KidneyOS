@@ -104,3 +104,6 @@ RUST_PROGRAMS += pipe_eof
 PROGRAMS += $(RUST_PROGRAMS_DIR)/pipe_eof
 $(eval $(call rust-program,pipe_eof))
 programs: $(RUST_PROGRAMS_DIR)/pipe_eof
+
+# waitpid (WS-E) embeds example_rust's binary, so it has to be built after it.
+$(RUST_PROGRAMS_DIR)/waitpid: $(RUST_PROGRAMS_DIR)/example_rust

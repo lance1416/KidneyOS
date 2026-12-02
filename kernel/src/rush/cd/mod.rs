@@ -1,4 +1,5 @@
-use crate::system::{root_filesystem, running_process};
+use crate::system::root_filesystem;
+use crate::threading::process;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use kidneyos_shared::eprintln;
@@ -25,7 +26,7 @@ pub fn cd(args: Vec<&str>) {
             cd_path = home_dir.to_string() + stripped;
         } else {
             // Relative path
-            let curr_path = running_process().lock().cwd_path.clone();
+            let curr_path = process::current().pcb.lock().cwd.path.clone();
             // let curr_path = "/".to_string();
             // curr_path.push('/'); // Pad with a slash to avoid edge cases
             cd_path = curr_path + &new_path;
@@ -42,15 +43,13 @@ pub fn cd(args: Vec<&str>) {
 
     // Change the directory to the new path
     // eprintln!("DEBUG | cd | {}", path);
-    let running = running_process();
-    let mut pcb = running.lock();
-
-    root_filesystem()
-        .lock()
-        .chdir(&mut pcb, &path)
-        .unwrap_or_else(|_| {
-            eprintln!("rush: cd: No such file or directory");
-        });
+    // Changed outside the PCB lock, as in the chdir system call.
+    let me = process::current();
+    let mut cwd = me.pcb.lock().cwd.clone();
+    match root_filesystem().lock().chdir(&mut cwd, &path) {
+        Ok(()) => me.pcb.lock().cwd = cwd,
+        Err(_) => eprintln!("rush: cd: No such file or directory"),
+    }
 }
 
 fn resolve_path(path: String) -> Result<String, String> {

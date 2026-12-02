@@ -4,7 +4,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use super::mutex_irq::SpinLockIrq;
-use crate::system::running_thread_tid;
+use crate::threading::current_tid;
 use crate::threading::process::Tid;
 use crate::threading::thread_sleep::{thread_sleep, thread_wakeup};
 use alloc::collections::BTreeSet;
@@ -54,7 +54,7 @@ pub fn sleep_until(deadline: u64) {
     if ticks() >= deadline {
         return;
     }
-    let me = running_thread_tid();
+    let me = current_tid();
     loop {
         {
             // With interrupts masked, the tick can't pass between the check

@@ -1,19 +1,14 @@
 use super::thread_functions::ThreadFunction;
 use crate::arch::{FpuState, PrepareThreadContext, SwitchThreadsContext};
-use crate::fs::fs_manager::RootFileSystem;
-use crate::system::{running_thread_ppid, unwrap_system};
-use crate::threading::process::{Pid, ProcessState, Tid};
+use crate::threading::process::{AddressSpace, Process, ProcessState, Tid};
 use crate::user_program::elf::{
     ElfArchitecture, ElfClass, ElfProgramHeader, ElfProgramType, ElfUsage,
 };
 use crate::{
-    Mutex,
-    fs::fs_manager::FileSystemID,
     kernel_allocator,
     mem::vma::{VMA, VMAInfo, VMAList},
     paging::{PageManager, PageManagerDefault},
     user_program::elf::Elf,
-    vfs::{INodeNum, OwnedPath},
 };
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -55,63 +50,30 @@ pub enum ThreadStatus {
     Dying,
 }
 
-pub struct ProcessControlBlock {
-    pub pid: Pid,
-    // The Pid of the process' parent
-    pub ppid: Pid,
-    // The TIDs of this process' children threads
-    pub child_tids: Vec<Tid>,
-    // The TIDs of the threads waiting on this process to end
-    pub waiting_thread: Option<Tid>,
-
-    pub exit_code: Option<i32>,
-    /// filesystem and inode of current working directory
-    pub cwd: (FileSystemID, INodeNum),
-    /// path to cwd (needed for getcwd syscall)
-    pub cwd_path: OwnedPath,
-    pub vmas: VMAList,
+/// The VMAs of a new user address space: the stack, and the guard page
+/// below it.
+pub fn user_stack_vmas() -> VMAList {
+    let mut vmas = VMAList::new();
+    // TODO: Handle stack section defined in the ELF file?
+    let stack_avail = vmas.add_vma(
+        VMA::new(VMAInfo::Stack, USER_THREAD_STACK_SIZE, true),
+        USER_STACK_BOTTOM_VIRT,
+    );
+    assert!(stack_avail, "stack virtual address range not available");
+    // A stack overflow faults on the guard page (killing the process)
+    // rather than running into whatever is below.
+    let guard_avail = vmas.add_vma(
+        VMA::new(VMAInfo::Guard, PAGE_FRAME_SIZE, false),
+        USER_STACK_BOTTOM_VIRT - PAGE_FRAME_SIZE,
+    );
+    assert!(guard_avail, "stack guard page address range not available");
+    vmas
 }
 
-impl ProcessControlBlock {
-    pub fn create(
-        state: &ProcessState,
-        root: &mut RootFileSystem,
-        parent_pid: Pid,
-    ) -> Arc<Mutex<ProcessControlBlock>> {
-        let pid = state.allocate_pid();
-        // open stdin, stdout, stderr
-        root.open_standard_fds(pid);
-        // TODO: inherit cwd from parent
-        let cwd = root.get_root().expect("root filesystem is mounted");
-        let mut vmas = VMAList::new();
-        // set up stack
-        // TODO: Handle stack section defined in the ELF file?
-        let stack_avail = vmas.add_vma(
-            VMA::new(VMAInfo::Stack, USER_THREAD_STACK_SIZE, true),
-            USER_STACK_BOTTOM_VIRT,
-        );
-        assert!(stack_avail, "stack virtual address range not available");
-        // A stack overflow faults on the guard page (killing the process)
-        // rather than running into whatever is below.
-        let guard_avail = vmas.add_vma(
-            VMA::new(VMAInfo::Guard, PAGE_FRAME_SIZE, false),
-            USER_STACK_BOTTOM_VIRT - PAGE_FRAME_SIZE,
-        );
-        assert!(guard_avail, "stack guard page address range not available");
-
-        let pcb = Self {
-            pid,
-            ppid: parent_pid,
-            child_tids: Vec::new(),
-            waiting_thread: None,
-            exit_code: None,
-            vmas,
-            cwd,
-            cwd_path: "/".into(),
-        };
-
-        state.table.add(pcb)
-    }
+/// A program loaded into a new address space, ready to run.
+pub struct ProgramImage {
+    pub entry: NonNull<u8>,
+    pub page_manager: PageManager,
 }
 
 // TODO: The kernel thread has no stack of its own to free, and no ip or sp;
@@ -129,8 +91,8 @@ pub struct ThreadControlBlock {
     pub sp: NonNull<u8>,
 
     pub tid: Tid,
-    // The PID of the parent PCB.
-    pub pid: Pid,
+    /// The process the thread belongs to.
+    pub process: Arc<Process>,
     // If true, we'll make an effort to run this thread in kernel mode.
     // Otherwise, we'll run this thread in user mode.
     pub is_kernel: bool,
@@ -138,7 +100,10 @@ pub struct ThreadControlBlock {
     /// Whether a wakeup came while the thread wasn't blocked, for its next
     /// `thread_sleep` (see there). Always false while it is blocked.
     pub wake_pending: bool,
-    pub page_manager: PageManager,
+    /// The address space the thread runs in, loaded when it is switched
+    /// to. The thread holds it so that it isn't freed while the thread can
+    /// still run in it, even after its process has given it up.
+    pub address_space: Arc<AddressSpace>,
     /// The thread's floating-point and SIMD registers, while it isn't running.
     pub fpu: FpuState,
 }
@@ -163,10 +128,8 @@ struct LoadedSegment {
 }
 
 impl ThreadControlBlock {
-    pub fn new_from_elf(
-        elf: Elf,
-        state: &ProcessState,
-    ) -> Result<ThreadControlBlock, ThreadElfCreateError> {
+    /// Loads the program `elf` into a new address space.
+    pub fn load_program(elf: &Elf) -> Result<ProgramImage, ThreadElfCreateError> {
         // Shared ELFs can count as a "Relocatable Executable" if the entry point is set.
         let executable = matches!(elf.header.usage, ElfUsage::Executable | ElfUsage::Shared);
 
@@ -199,22 +162,10 @@ impl ThreadControlBlock {
             Self::load_segment(program_header, &mut page_manager, &mut segments)?;
         }
 
-        let any_running_thread = unwrap_system().threads.running_thread.lock().is_some();
-        let ppid = if !any_running_thread {
-            0
-        } else {
-            running_thread_ppid()
-        };
-        let pcb =
-            ProcessControlBlock::create(state, &mut unwrap_system().root_filesystem.lock(), ppid);
-        let pid = pcb.lock().pid;
-
-        Ok(ThreadControlBlock::new_with_page_manager(
+        Ok(ProgramImage {
             entry,
-            pid,
             page_manager,
-            state,
-        ))
+        })
     }
 
     /// Maps a loadable segment in `page_manager` (in frames the page manager
@@ -334,40 +285,34 @@ impl ThreadControlBlock {
         Ok(())
     }
 
-    pub fn new_with_page_manager(
-        entry_instruction: NonNull<u8>,
-        pid: Pid,
-        page_manager: PageManager,
+    /// A user thread of `process` that starts at `entry` in user mode, or
+    /// `None` if every tid is in use.
+    pub fn new_user(
+        entry: NonNull<u8>,
+        process: Arc<Process>,
+        address_space: Arc<AddressSpace>,
         state: &ProcessState,
-    ) -> Self {
-        let mut new_thread = Self::new(entry_instruction, false, pid, page_manager, state);
+    ) -> Option<Self> {
+        let mut new_thread = Self::new(entry, false, process, address_space, state)?;
 
         // Now, we must build the stack frames for our new thread.
         new_thread.push_to_stack(SwitchThreadsContext::new());
 
         // Our thread can now be run via the `switch_threads` method.
-        new_thread
+        Some(new_thread)
     }
 
-    #[allow(unused)]
+    /// A kernel thread of `process` (the kernel process) that runs `entry`.
     pub fn new_with_setup(
         entry: ThreadFunction,
-        is_kernel: bool,
-        parent_pid: Pid,
-        file_system: &mut RootFileSystem,
-        state: &mut ProcessState,
+        process: Arc<Process>,
+        address_space: Arc<AddressSpace>,
+        state: &ProcessState,
     ) -> Self {
         let ip = NonNull::new(entry as *mut u8).expect("function pointers are non-null");
 
-        let mut new_thread = Self::new(
-            ip,
-            is_kernel,
-            ProcessControlBlock::create(state, file_system, parent_pid)
-                .lock()
-                .pid,
-            PageManager::default(),
-            state,
-        );
+        let mut new_thread =
+            Self::new(ip, true, process, address_space, state).expect("a tid for a kernel thread");
 
         // Now, we must build the stack frames for our new thread.
         // In order (of creation), we have:
@@ -382,32 +327,32 @@ impl ThreadControlBlock {
         new_thread
     }
 
-    pub fn new(
+    fn new(
         entry_instruction: NonNull<u8>,
         is_kernel: bool,
-        pid: Pid,
-        page_manager: PageManager,
+        process: Arc<Process>,
+        address_space: Arc<AddressSpace>,
         state: &ProcessState,
-    ) -> Self {
-        let tid: Tid = state.allocate_tid();
+    ) -> Option<Self> {
+        let tid: Tid = state.allocate_tid()?;
 
         let (kernel_stack, kernel_stack_pointer) = Self::map_stacks();
 
         // Create our new TCB.
-        Self {
+        Some(Self {
             kernel_stack_pointer,
             kernel_stack,
-            ip: NonNull::new(entry_instruction.as_ptr()).expect("failed to create ip"),
+            ip: entry_instruction,
             sp: NonNull::new(USER_STACK_TOP_VIRT as *mut u8).expect("failed to create sp"),
             tid,
-            pid, // Potentially could be swapped to directly copy the pid of the running thread
+            process,
             is_kernel,
             // It can run once the callers below have set up its stack.
             status: ThreadStatus::Ready,
             wake_pending: false,
-            page_manager,
+            address_space,
             fpu: FpuState::new(),
-        }
+        })
     }
 
     fn map_stacks() -> (NonNull<u8>, NonNull<u8>) {
@@ -430,8 +375,8 @@ impl ThreadControlBlock {
     /// # Safety
     /// Should only be used once while starting the threading system.
     pub fn new_kernel_thread(
-        page_manager: PageManager,
-        file_system: &mut RootFileSystem,
+        process: Arc<Process>,
+        address_space: Arc<AddressSpace>,
         state: &ProcessState,
     ) -> Self {
         ThreadControlBlock {
@@ -439,14 +384,12 @@ impl ThreadControlBlock {
             kernel_stack: NonNull::dangling(),
             ip: NonNull::dangling(),
             sp: NonNull::dangling(),
-            tid: state.allocate_tid(),
-            pid: ProcessControlBlock::create(state, file_system, 0)
-                .lock()
-                .pid,
+            tid: state.allocate_tid().expect("the first tid"),
+            process,
             is_kernel: true,
             status: ThreadStatus::Running,
             wake_pending: false,
-            page_manager,
+            address_space,
             fpu: FpuState::new(),
         }
     }
@@ -541,11 +484,14 @@ impl ThreadControlBlock {
             ip: NonNull::dangling(),
             sp: NonNull::dangling(),
             tid,
-            pid: 0,
+            process: Arc::new(Process::new_for_test()),
             is_kernel: true,
             status,
             wake_pending: false,
-            page_manager: PageManager::new_in(alloc::alloc::Global, 0),
+            address_space: Arc::new(AddressSpace::new(PageManager::new_in(
+                alloc::alloc::Global,
+                0,
+            ))),
             fpu: FpuState::new(),
         }
     }

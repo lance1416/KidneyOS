@@ -18,7 +18,8 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::fs::fs_manager::FileSystemID;
-use crate::system::{running_process, unwrap_system};
+use crate::system::unwrap_system;
+use crate::threading::process;
 use crate::vfs::INodeNum;
 use alloc::alloc::Global;
 use alloc::collections::BTreeMap;
@@ -249,7 +250,17 @@ impl Drop for NewFrame {
 /// The caller must not hold the PCB lock, the running thread's lock or the
 /// root file system lock (see the module documentation for the lock order).
 pub fn fault_in_user_page(vaddr: usize) -> Result<(), FaultError> {
-    let pcb = running_process();
+    let process = process::current();
+    let pcb = &process.pcb;
+    // The address space the running thread runs in (its process's).
+    let address_space = unwrap_system()
+        .threads
+        .running_thread
+        .lock()
+        .as_ref()
+        .expect("no running thread")
+        .address_space
+        .clone();
     loop {
         let plan = pcb.lock().vmas.page_plan(vaddr)?;
         // Filled with no lock but the file system's.
@@ -261,11 +272,7 @@ pub fn fault_in_user_page(vaddr: usize) -> Result<(), FaultError> {
             // The VMA changed while the PCB lock wasn't held: start again.
             continue;
         }
-        let mut running_thread = unwrap_system().threads.running_thread.lock();
-        let page_manager = &mut running_thread
-            .as_mut()
-            .expect("no running thread")
-            .page_manager;
+        let mut page_manager = address_space.lock();
         if page_manager.is_mapped(plan.page) {
             // Another fault installed it; `frame` is freed.
             return Ok(());

@@ -9,10 +9,8 @@ use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::sync::mutex::Mutex;
 use crate::sync::rwlock::sleep::RwLock;
 use crate::threading::ThreadState;
-use crate::threading::process::{Pid, ProcessState, Tid};
-use crate::threading::thread_control_block::ProcessControlBlock;
+use crate::threading::process::ProcessState;
 use alloc::boxed::Box;
-use alloc::sync::Arc;
 
 pub struct SystemState {
     pub threads: ThreadState,
@@ -57,42 +55,6 @@ pub fn system_initialized() -> bool {
 /// Returns the kernel state. Panics if [`init_system`] has not finished.
 pub fn unwrap_system() -> &'static SystemState {
     SYSTEM.get().expect("System not initialized.")
-}
-
-/// Get reference to running process (panicks if no process is running)
-pub fn running_process() -> Arc<Mutex<ProcessControlBlock>> {
-    let system = unwrap_system();
-    let pid = system
-        .threads
-        .running_thread
-        .lock()
-        .as_ref()
-        .expect("no running thread")
-        .pid;
-    system
-        .process
-        .table
-        .get(pid)
-        .expect("running thread has no process")
-}
-
-pub fn running_thread_pid() -> Pid {
-    let tcb = unwrap_system().threads.running_thread.lock();
-    tcb.as_ref().expect("Why is nothing running?").as_ref().pid
-}
-
-pub fn running_thread_ppid() -> Pid {
-    running_process().lock().ppid
-}
-
-pub fn running_thread_tid() -> Tid {
-    unwrap_system()
-        .threads
-        .running_thread
-        .lock()
-        .as_ref()
-        .expect("no running thread")
-        .tid
 }
 
 pub fn root_filesystem() -> &'static Mutex<RootFileSystem> {

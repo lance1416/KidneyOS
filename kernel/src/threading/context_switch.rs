@@ -59,7 +59,7 @@ pub unsafe fn switch_threads(
 
         // SAFETY: Every address space maps the kernel half (where this code,
         // the stacks and the TCBs are) the same way.
-        unsafe { to.page_manager.load() };
+        unsafe { to.address_space.lock().load() };
 
         // Interrupts taken in user mode switch to the stack in the TSS, so it
         // must point at the top of the kernel stack of the thread we resume,

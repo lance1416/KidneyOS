@@ -5,20 +5,27 @@
 //! handler touches user memory while it holds the root file system's lock.
 //! When a call can't be undone (a read from a pipe, a new pipe), the handler
 //! checks the user buffer that receives the result first.
+//!
+//! A handler takes what it needs from the running process's PCB (a clone of
+//! a file's `Arc`, the working directory) and lets go of the PCB lock before
+//! it does any I/O. Every `Arc<OpenFile>` it cloned or took out of the file
+//! descriptor table goes to [`put_file`] at the end, with no lock held.
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::fs::fs_manager::{MAX_OPEN_FILES, Mode, RootFileSystem, SeekFrom};
-use crate::fs::{FileDescriptor, ProcessFileDescriptor};
+use crate::fs::fs_manager::{FsLocation, Mode, OpenFile, RootFileSystem, SeekFrom};
+use crate::fs::{FileDescriptor, put_file};
 use crate::mem::user::{
     Access, UserCStr, UserPtr, UserSlice, copy_from_user, copy_to_user, read_cstr,
 };
-use crate::system::{root_filesystem, running_process, running_thread_pid};
+use crate::system::root_filesystem;
+use crate::threading::process;
 use crate::user_program::syscall::{
     Dirent, Errno, O_CREATE, PROT_EXEC, PROT_READ, PROT_WRITE, SEEK_CUR, SEEK_END, SEEK_SET, Stat,
 };
 use crate::vfs::tempfs::TempFS;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
 
@@ -36,12 +43,36 @@ pub(crate) fn read_path(addr: usize, bad_utf8: Errno) -> Result<String, Errno> {
     String::from_utf8(bytes).map_err(|_| bad_utf8)
 }
 
-/// The running process's file descriptor `fd`.
-fn process_fd(fd: usize) -> Result<ProcessFileDescriptor, Errno> {
-    Ok(ProcessFileDescriptor {
-        pid: running_thread_pid(),
-        fd: FileDescriptor::try_from(fd).map_err(|_| Errno::EBADF)?,
-    })
+/// A file descriptor argument. One that doesn't fit is never open.
+fn fd_arg(fd: usize) -> Result<FileDescriptor, Errno> {
+    FileDescriptor::try_from(fd).map_err(|_| Errno::EBADF)
+}
+
+/// Runs `f` on the file that the running process's descriptor `fd` refers
+/// to, with no lock held.
+fn with_file<T>(fd: usize, f: impl FnOnce(&OpenFile) -> Result<T, Errno>) -> Result<T, Errno> {
+    let fd = fd_arg(fd)?;
+    let file = process::current().pcb.lock().fds.get(fd)?;
+    let result = f(&file);
+    let closed = put_file(file);
+    let value = result?;
+    closed?;
+    Ok(value)
+}
+
+/// The running process's working directory.
+fn cwd() -> FsLocation {
+    process::current().pcb.lock().cwd.dir
+}
+
+/// Gives `file` the lowest free descriptor of the running process, or
+/// closes it if there is none.
+fn install(file: OpenFile) -> Result<usize, Errno> {
+    let file = Arc::new(file);
+    let result = process::current().pcb.lock().fds.insert(file.clone());
+    // The table holds the file now, unless the insert failed.
+    put_file(file)?;
+    Ok(fd_result(result?))
 }
 
 /// A new file descriptor as a system call result.
@@ -59,14 +90,11 @@ pub fn open(path: usize, flags: usize) -> Result<usize, Errno> {
     } else {
         Mode::ReadWrite
     };
-    let fd = root_filesystem()
-        .lock()
-        .open(&running_process().lock(), &path, mode)?;
-    Ok(fd_result(fd))
+    let file = root_filesystem().lock().open(cwd(), &path, mode)?;
+    install(file)
 }
 
 pub fn read(fd: usize, buf: usize, count: usize) -> Result<usize, Errno> {
-    let fd = process_fd(fd)?;
     let buf = UserSlice::<u8>::new(buf, count).truncate(MAX_TRANSFER);
     // The whole (truncated) buffer must be mapped and present, not only the
     // part that the call fills: a large count into a short buffer gives
@@ -75,49 +103,57 @@ pub fn read(fd: usize, buf: usize, count: usize) -> Result<usize, Errno> {
     // What a pipe gives can't be put back, so fail before the read.
     buf.check(Access::Write)?;
     let mut data = vec![0; buf.len()];
-    let n = RootFileSystem::read(root_filesystem(), fd, &mut data)?;
+    let n = with_file(fd, |file| {
+        Ok(RootFileSystem::read(root_filesystem(), file, &mut data)?)
+    })?;
     copy_to_user(buf, &data[..n])?;
     Ok(n)
 }
 
 pub fn write(fd: usize, buf: usize, count: usize) -> Result<usize, Errno> {
-    let fd = process_fd(fd)?;
     let buf = UserSlice::<u8>::new(buf, count).truncate(MAX_TRANSFER);
     let mut data = vec![0; buf.len()];
     copy_from_user(&mut data, buf)?;
-    Ok(RootFileSystem::write(root_filesystem(), fd, &data)?)
+    with_file(fd, |file| {
+        Ok(RootFileSystem::write(root_filesystem(), file, &data)?)
+    })
 }
 
 /// Returns the new offset.
 pub fn lseek(fd: usize, offset: i64, whence: i32) -> Result<usize, Errno> {
-    let fd = process_fd(fd)?;
     let whence = match whence {
         SEEK_SET => SeekFrom::Start,
         SEEK_CUR => SeekFrom::Current,
         SEEK_END => SeekFrom::End,
         _ => return Err(Errno::EINVAL),
     };
-    let offset = root_filesystem().lock().lseek(fd, whence, offset)?;
+    let offset = with_file(fd, |file| {
+        Ok(root_filesystem().lock().lseek(file, whence, offset)?)
+    })?;
     // A negative offset would read as an error.
     usize::try_from(offset).map_err(|_| Errno::EINVAL)
 }
 
 pub fn close(fd: usize) -> Result<usize, Errno> {
-    let fd = process_fd(fd)?;
-    root_filesystem().lock().close(fd)?;
+    let file = process::current().pcb.lock().fds.remove(fd_arg(fd)?)?;
+    put_file(file)?;
     Ok(0)
 }
 
 pub fn chdir(path: usize) -> Result<usize, Errno> {
     let path = read_path(path, Errno::ENOENT)?;
-    root_filesystem()
-        .lock()
-        .chdir(&mut running_process().lock(), &path)?;
+    let me = process::current();
+    // Changed outside the PCB lock: `chdir` reads the file system. The
+    // process has one thread (this one), so nothing else changes it
+    // meanwhile.
+    let mut cwd = me.pcb.lock().cwd.clone();
+    root_filesystem().lock().chdir(&mut cwd, &path)?;
+    me.pcb.lock().cwd = cwd;
     Ok(0)
 }
 
 pub fn getcwd(buf: usize, size: usize) -> Result<usize, Errno> {
-    let mut cwd = running_process().lock().cwd_path.clone().into_bytes();
+    let mut cwd = process::current().pcb.lock().cwd.path.clone().into_bytes();
     cwd.push(0);
     if size < cwd.len() {
         return Err(Errno::ERANGE);
@@ -128,16 +164,13 @@ pub fn getcwd(buf: usize, size: usize) -> Result<usize, Errno> {
 
 pub fn mkdir(path: usize) -> Result<usize, Errno> {
     let path = read_path(path, Errno::EINVAL)?;
-    root_filesystem()
-        .lock()
-        .mkdir(&running_process().lock(), &path)?;
+    root_filesystem().lock().mkdir(cwd(), &path)?;
     Ok(0)
 }
 
 pub fn fstat(fd: usize, statbuf: usize) -> Result<usize, Errno> {
     let statbuf = UserPtr::<Stat>::new(statbuf);
-    let fd = process_fd(fd)?;
-    let info = root_filesystem().lock().fstat(fd)?;
+    let info = with_file(fd, |file| Ok(root_filesystem().lock().fstat(file)?))?;
     statbuf.write(&Stat {
         inode: info.inode,
         nlink: info.nlink,
@@ -150,17 +183,13 @@ pub fn fstat(fd: usize, statbuf: usize) -> Result<usize, Errno> {
 
 pub fn unlink(path: usize) -> Result<usize, Errno> {
     let path = read_path(path, Errno::EINVAL)?;
-    root_filesystem()
-        .lock()
-        .unlink(&running_process().lock(), &path)?;
+    root_filesystem().lock().unlink(cwd(), &path)?;
     Ok(0)
 }
 
 pub fn rmdir(path: usize) -> Result<usize, Errno> {
     let path = read_path(path, Errno::EINVAL)?;
-    root_filesystem()
-        .lock()
-        .rmdir(&running_process().lock(), &path)?;
+    root_filesystem().lock().rmdir(cwd(), &path)?;
     Ok(0)
 }
 
@@ -171,7 +200,6 @@ pub fn sync() -> Result<usize, Errno> {
 
 /// Fills `output` with [`Dirent`]s and returns the number of bytes used.
 pub fn getdents(fd: usize, output: usize, size: usize) -> Result<usize, Errno> {
-    let fd = process_fd(fd)?;
     if !output.is_multiple_of(align_of::<Dirent>()) {
         return Err(Errno::EINVAL);
     }
@@ -183,7 +211,9 @@ pub fn getdents(fd: usize, output: usize, size: usize) -> Result<usize, Errno> {
     // getdents moves the directory's offset, so fail before it does.
     output.check(Access::Write)?;
     let mut data = vec![0; output.len()];
-    let n = root_filesystem().lock().getdents(fd, &mut data)?;
+    let n = with_file(fd, |file| {
+        Ok(root_filesystem().lock().getdents(file, &mut data)?)
+    })?;
     copy_to_user(output, &data[..n])?;
     Ok(n)
 }
@@ -191,45 +221,38 @@ pub fn getdents(fd: usize, output: usize, size: usize) -> Result<usize, Errno> {
 pub fn link(source: usize, dest: usize) -> Result<usize, Errno> {
     let source = read_path(source, Errno::ENOENT)?;
     let dest = read_path(dest, Errno::EINVAL)?;
-    root_filesystem()
-        .lock()
-        .link(&running_process().lock(), &source, &dest)?;
+    root_filesystem().lock().link(cwd(), &source, &dest)?;
     Ok(0)
 }
 
 pub fn symlink(source: usize, dest: usize) -> Result<usize, Errno> {
     let source = read_path(source, Errno::EINVAL)?;
     let dest = read_path(dest, Errno::EINVAL)?;
-    root_filesystem()
-        .lock()
-        .symlink(&running_process().lock(), &source, &dest)?;
+    root_filesystem().lock().symlink(cwd(), &source, &dest)?;
     Ok(0)
 }
 
 pub fn rename(source: usize, dest: usize) -> Result<usize, Errno> {
     let source = read_path(source, Errno::ENOENT)?;
     let dest = read_path(dest, Errno::EINVAL)?;
-    root_filesystem()
-        .lock()
-        .rename(&running_process().lock(), &source, &dest)?;
+    root_filesystem().lock().rename(cwd(), &source, &dest)?;
     Ok(0)
 }
 
 pub fn ftruncate(fd: usize, size: u64) -> Result<usize, Errno> {
-    let fd = process_fd(fd)?;
     // The size is an off_t, which is signed.
     if i64::try_from(size).is_err() {
         return Err(Errno::EINVAL);
     }
-    root_filesystem().lock().ftruncate(fd, size)?;
+    with_file(fd, |file| {
+        Ok(root_filesystem().lock().ftruncate(file, size)?)
+    })?;
     Ok(0)
 }
 
 pub fn unmount(path: usize) -> Result<usize, Errno> {
     let path = read_path(path, Errno::ENOENT)?;
-    root_filesystem()
-        .lock()
-        .unmount(&running_process().lock(), &path)?;
+    root_filesystem().lock().unmount(cwd(), &path)?;
     Ok(0)
 }
 
@@ -245,7 +268,7 @@ pub fn mount(device: usize, target: usize, file_system_type: usize) -> Result<us
             }
             root_filesystem()
                 .lock()
-                .mount(&running_process().lock(), &target, TempFS::new())?;
+                .mount(cwd(), &target, TempFS::new())?;
             Ok(0)
         }
         _ => Err(Errno::ENODEV),
@@ -253,20 +276,26 @@ pub fn mount(device: usize, target: usize, file_system_type: usize) -> Result<us
 }
 
 pub fn dup(fd: usize) -> Result<usize, Errno> {
-    let fd = process_fd(fd)?;
-    let new = root_filesystem().lock().dup(fd.pid, fd)?;
-    Ok(fd_result(new))
+    let fd = fd_arg(fd)?;
+    let me = process::current();
+    let mut pcb = me.pcb.lock();
+    let file = pcb.fds.get(fd)?;
+    // On failure, the clone is dropped with the PCB lock held, which is
+    // fine: `fd` still refers to the file, so it isn't closed.
+    Ok(fd_result(pcb.fds.insert(file)?))
 }
 
 pub fn dup2(old: usize, new: usize) -> Result<usize, Errno> {
-    let old = process_fd(old)?;
-    // Like the descriptors that open and dup make, `new` must be in
-    // 0..MAX_OPEN_FILES.
-    let new = process_fd(new)?;
-    if !u16::try_from(new.fd).is_ok_and(|fd| fd < MAX_OPEN_FILES) {
-        return Err(Errno::EBADF);
+    let (old, new) = (fd_arg(old)?, fd_arg(new)?);
+    let me = process::current();
+    let mut pcb = me.pcb.lock();
+    let file = pcb.fds.get(old)?;
+    let replaced = pcb.fds.insert_at(new, file)?;
+    drop(pcb);
+    // `new` referred to another file, which it no longer does.
+    if let Some(replaced) = replaced {
+        put_file(replaced)?;
     }
-    root_filesystem().lock().dup2(old, new)?;
     Ok(0)
 }
 
@@ -275,9 +304,22 @@ pub fn pipe(fds: usize) -> Result<usize, Errno> {
     let fds = UserSlice::<i32>::new(fds, 2);
     // A pipe that the process never hears of would never be closed.
     fds.check(Access::Write)?;
-    let pid = running_thread_pid();
-    let (read_end, write_end) = root_filesystem().lock().pipe(pid)?;
-    copy_to_user(fds, &[i32::from(read_end), i32::from(write_end)])?;
+    let (read_end, write_end) = OpenFile::pipe();
+    let me = process::current();
+    let mut pcb = me.pcb.lock();
+    let read_fd = pcb.fds.insert(Arc::new(read_end))?;
+    let write_fd = match pcb.fds.insert(Arc::new(write_end)) {
+        Ok(fd) => fd,
+        Err(errno) => {
+            let read_end = pcb.fds.remove(read_fd);
+            drop(pcb);
+            // Pipe ends close when they are dropped.
+            drop(read_end);
+            return Err(errno);
+        }
+    };
+    drop(pcb);
+    copy_to_user(fds, &[i32::from(read_fd), i32::from(write_fd)])?;
     Ok(0)
 }
 
@@ -307,7 +349,7 @@ pub fn mmap(
     if !u64::try_from(offset).is_ok_and(|offset| offset.is_multiple_of(PAGE_FRAME_SIZE as u64)) {
         return Err(Errno::EINVAL);
     }
-    let fd = process_fd(usize::try_from(fd).map_err(|_| Errno::EBADF)?)?;
+    let fd = usize::try_from(fd).map_err(|_| Errno::EBADF)?;
     // align addr to page
     let addr = addr & !(PAGE_FRAME_SIZE - 1);
     // round length up to page frame size
@@ -315,10 +357,14 @@ pub fn mmap(
     if !addr.checked_add(length).is_some_and(|end| end <= USER_TOP) {
         return Err(Errno::EINVAL);
     }
-    let mapped =
-        root_filesystem()
-            .lock()
-            .mmap_file(addr, fd, length, offset, (prot & PROT_WRITE) != 0)?;
+    let me = process::current();
+    let mapped = with_file(fd, |file| {
+        // Root file system, then PCB: the lock order.
+        let mut root = root_filesystem().lock();
+        let mut pcb = me.pcb.lock();
+        let writeable = (prot & PROT_WRITE) != 0;
+        Ok(root.mmap_file(&mut pcb.vmas, addr, file, length, offset, writeable)?)
+    })?;
     if mapped {
         Ok(addr)
     } else {

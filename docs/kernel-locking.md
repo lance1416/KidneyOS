@@ -94,20 +94,24 @@ Take locks in this order (top first). Never take a lock above one you hold.
 1. `root_filesystem` (`Mutex`)
 2. The block manager (`RwLock`), then an ATA channel (`SleepMutex`, held for
    a whole disk command; see [Block Devices](./block-devices.md))
-3. The process table (`RwLock`), then a process's `ProcessControlBlock`
-   (`Mutex`)
-4. The waiters of a `WaitQueue`, or the timer's `SLEEPERS` (`SpinLockIrq`;
-   never both: a timed wait arms the timer before it joins the queue)
-5. `running_thread` (`SpinLockIrq`; the running TCB, which holds its
-   `PageManager`)
-6. `scheduler` (`SpinLockIrq`)
-7. The memory allocators: the kernel heap (interrupts off), then
+3. A process's `ProcessControlBlock` (`Process::pcb`, a `Mutex`)
+4. The waiters of a `WaitQueue` (for example `Process::child_exited`), or
+   the timer's `SLEEPERS` (`SpinLockIrq`; never both: a timed wait arms the
+   timer before it joins the queue)
+5. `running_thread` (`SpinLockIrq`; the running TCB, which holds an `Arc` of
+   its process and of its address space)
+6. The process tree (`ProcessState::tree`) and the tid allocator
+   (`SpinLockIrq` leaf locks)
+7. An `AddressSpace` (`SpinLockIrq`, a leaf lock: the page tables)
+8. `scheduler` (`SpinLockIrq`)
+9. The memory allocators: the kernel heap (interrupts off), then
    `KERNEL_PAGES` and then `FRAMES` (both `SpinLockIrq` leaf locks, in
    `arch/x86_64/paging.rs`). Anything may allocate, so they are always last.
 
 ### `running_thread` and `scheduler` are leaf locks
 
-While you hold `running_thread`, you may take only `scheduler` and the memory
+While you hold `running_thread`, you may take only the leaf locks below it
+(the process tree, an address space, `scheduler`) and the memory
 allocators. While you hold `scheduler`, you may take only the memory
 allocators. Never block while you hold either of them.
 
@@ -120,7 +124,8 @@ The scheduler code follows this rule:
 - `switch_threads` takes `running_thread` to take the running TCB out, and
   after the switch takes `running_thread` and then `scheduler` one at a time,
   with interrupts off. It frees a dying thread with no lock held.
-- `stop_thread` releases `scheduler` before it frees the stopped thread.
+- `switch_threads` loads the address space of the thread it switches to with
+  the address space's lock held.
 
 Notes:
 
@@ -128,6 +133,26 @@ Notes:
   waiters' lock comes before `running_thread` and `scheduler`.
 - The timer interrupt takes `SLEEPERS` only to remove the next expired
   sleeper. It releases it before it calls `thread_wakeup`.
+
+### Processes
+
+- The PCB holds what a process owns: its file descriptor table, working
+  directory, VMAs and address space. Never hold the PCB lock across I/O, a
+  sleep lock or a user copy. A system call clones what it needs (the
+  `Arc<OpenFile>` of a descriptor, the working directory) under the lock,
+  releases the lock, and then does the work.
+- A regular file is closed when its last `Arc<OpenFile>` goes to
+  `fs::put_file`, which takes the `root_filesystem` lock. So drop a file's
+  `Arc` with no lock held, unless another reference (the descriptor table)
+  is sure to outlive it. Pipe ends close when they are dropped.
+- `waitpid` checks the process tree in the condition of
+  `Process::child_exited.wait_until`, so the tree lock comes after the
+  waiters' lock. A process that exits updates the tree, releases the tree
+  lock, and then wakes its parent.
+- A process exits only from its own (and only) thread, with no lock held:
+  at the end of the `exit` system call, or in the fault handler for a fault
+  in user mode. The thread never returns, so a lock or sleep lock that it
+  held would never be released. No system call ends another process.
 
 ### Page faults in user memory
 
@@ -139,14 +164,15 @@ faulting code holds. It works in four steps:
    releases it.
 2. It allocates and fills the frame. For a memory-mapped file, it takes only
    the `root_filesystem` lock.
-3. It locks the PCB and then `running_thread` to install the page.
+3. It locks the PCB and then the running thread's address space to install
+   the page.
 4. It checks the VMA again, and does not install the page if another fault
    mapped it in the meantime.
 
 From this:
 
-- No code may hold the PCB lock or the `running_thread` lock and then take
-  the `root_filesystem` lock.
+- No code may hold the PCB lock, the `running_thread` lock or an address
+  space lock and then take the `root_filesystem` lock.
 - No code may touch a memory-mapped user page while it holds the
   `root_filesystem`, PCB or `running_thread` lock: the fault would deadlock.
   The user-copy work of WS-A removes the violations that exist now (`read`,
@@ -160,13 +186,10 @@ From this:
 These do not follow the rules yet. Other workstreams of the
 [modernization plan](./modernization-plan.md) fix them:
 
-- `root_filesystem` and the `ProcessControlBlock` locks are plain `Mutex`es
-  (ticket spinlocks), but code holds them across work that blocks: for
-  example, ATA I/O sleeps on a wait queue while the `root_filesystem` lock
-  is held. This breaks the rule "can wait: use a sleep lock". WS-F
-  (`root_filesystem`) and WS-E (the PCB) must make them sleep locks. Until
-  then, do not add new blocking work under them.
-- The keyboard interrupt takes `input_buffer`, a `Mutex`, which the shell
-  also takes (WS-B).
+- `root_filesystem` is a plain `Mutex` (a ticket spinlock), but code holds
+  it across work that blocks: for example, ATA I/O sleeps on a wait queue
+  while it is held. This breaks the rule "can wait: use a sleep lock". WS-F
+  must make it a sleep lock. Until then, do not add new blocking work under
+  it.
 - `PAGE_FAULT_FIXUP` in `arch/x86_64/idt.rs` uses `spin::Mutex`, which does
   not mask interrupts.

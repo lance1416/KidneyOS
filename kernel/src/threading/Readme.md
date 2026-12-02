@@ -197,3 +197,26 @@ Notably, students will likely be implementing a MLFQ or similar scheduler.
 The kernel will not need to make any assumptions about scheduling order.
 
 The implementation found within the kernel currently (the [FIFOScheduler](./scheduling/fifo_scheduler.rs)) is an incomplete scheduler that simply maintains a FIFO queue of threads.
+
+## Processes
+
+A process ([`Process`](./process.rs)) owns what its threads share: its open files (a file descriptor table), its working directory, its memory areas (VMAs) and its address space.
+These are in the process control block, behind `Process::pcb`.
+Each thread holds an `Arc` of its process and of its address space, and `process::current()` gives the running thread's process.
+
+There is no `fork` or `clone`, so a user process has exactly one thread.
+`spawn(path, argv, envp)` starts a program as a new child process, which shares the parent's open file descriptions (with their offsets) and working directory.
+`execve` loads a new program into the running process, which keeps its pid, files and working directory.
+
+### The process tree and init
+
+The kernel process is pid 1 (`INIT_PID`), the init process.
+All kernel threads belong to it, and it never exits.
+The programs that the kernel starts at boot are its children.
+
+When a process exits (`process_functions::exit_process`), it closes its files and pipe ends, releases its working directory and memory, and becomes a zombie that keeps only its exit code.
+Its parent then reaps it with `waitpid`, which waits on the parent's `child_exited` wait queue and works only on the parent's own children (otherwise it fails with `ECHILD`).
+The children of a process that exits go to init, which reaps them (and its own children) at once, so no zombie stays behind.
+
+A thread exits only at the end of its own system call (or in the fault handler for a fault in user mode), so it never exits while it holds a lock or a sleep lock.
+No system call ends another process.

@@ -107,7 +107,8 @@ impl AddressSpace for CurrentAddressSpace {
             .lock()
             .as_ref()
             .expect("user memory is accessed without a running thread")
-            .page_manager
+            .address_space
+            .lock()
             .can_access(page, access == Access::Write, true)
     }
 
@@ -115,8 +116,8 @@ impl AddressSpace for CurrentAddressSpace {
         // SAFETY: The caller checked that the range is mapped and readable
         // for user mode in the running thread's page tables, which are the
         // active ones, so it can't fault (there is no SMAP). Mappings are
-        // only removed when a thread's page manager is dropped, which the
-        // running thread's isn't. User memory is never a Rust object of the
+        // only removed when an address space is dropped, which the
+        // running thread's isn't (the thread holds it). User memory is never a Rust object of the
         // kernel's, so the copy can't alias one; `dst` is kernel memory.
         unsafe {
             core::ptr::copy_nonoverlapping(addr as *const u8, dst.as_mut_ptr(), dst.len());

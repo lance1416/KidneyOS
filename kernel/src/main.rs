@@ -24,15 +24,21 @@ extern crate alloc;
 use crate::block::block_core::BlockManager;
 use crate::drivers::ata::ata_core::ide_init;
 use crate::drivers::input::input_core::InputBuffer;
+use crate::fs::fd_table::FdTable;
+use crate::fs::fs_manager::OpenFile;
 use crate::fs::fs_manager::RootFileSystem;
 use crate::interrupts::mutex_irq::SpinLockIrq;
+use crate::mem::vma::VMAList;
 use crate::sync::mutex::Mutex;
 use crate::sync::rwlock::sleep::RwLock;
 use crate::system::SystemState;
-use crate::threading::process::create_process_state;
+use crate::threading::process::{
+    AddressSpace, INIT_PID, Process, ProcessControlBlock, create_process_state,
+};
 use crate::threading::thread_control_block::ThreadControlBlock;
 use crate::threading::thread_functions::ThreadFunction;
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use kidneyos_shared::println;
 use mem::KernelAllocator;
 use paging::PageManager;
@@ -84,7 +90,7 @@ pub fn start_kernel(
 ) -> ! {
     println!("Initializing Thread System...");
     let threads = create_thread_state();
-    let mut process = create_process_state();
+    let process = create_process_state();
     println!("Finished Thread System initialization. Ready to start threading.");
 
     println!("Mounting root filesystem...");
@@ -94,10 +100,41 @@ pub fn start_kernel(
         .expect("Couldn't mount root FS");
     println!("Root filesystem mounted");
 
-    let ide_tcb = ThreadControlBlock::new_with_setup(ide_init, true, 0, &mut root, &mut process);
+    // The kernel process (init), whose threads are the kernel's. They all
+    // run in the kernel's address space.
+    let kernel_space = Arc::new(AddressSpace::new(page_manager));
+    let mut fds = FdTable::new();
+    for file in OpenFile::standard_files() {
+        fds.insert(file).expect("a new table has room");
+    }
+    let mut kernel_pcb = Some(ProcessControlBlock {
+        cwd: root.root_cwd().expect("the root is mounted"),
+        vmas: VMAList::new(),
+        fds,
+        address_space: Some(kernel_space.clone()),
+    });
+    let mut tree = process.tree.lock();
+    let pid = tree.add(0, |pid| {
+        Arc::new(Process::new(pid, kernel_pcb.take().expect("made once")))
+    });
+    assert_eq!(pid, Some(INIT_PID), "the kernel process is the first");
+    let kernel = tree.get(INIT_PID).cloned().expect("just added");
+    drop(tree);
+
+    let ide_tcb = ThreadControlBlock::new_with_setup(
+        ide_init,
+        kernel.clone(),
+        kernel_space.clone(),
+        &process,
+    );
     threads.scheduler.lock().push(Box::new(ide_tcb));
     for &function in kernel_threads {
-        let tcb = ThreadControlBlock::new_with_setup(function, true, 0, &mut root, &mut process);
+        let tcb = ThreadControlBlock::new_with_setup(
+            function,
+            kernel.clone(),
+            kernel_space.clone(),
+            &process,
+        );
         threads.scheduler.lock().push(Box::new(tcb));
     }
 
@@ -113,5 +150,5 @@ pub fn start_kernel(
     });
     println!("initialized system");
 
-    thread_system_start(page_manager, init);
+    thread_system_start(kernel, kernel_space, init);
 }

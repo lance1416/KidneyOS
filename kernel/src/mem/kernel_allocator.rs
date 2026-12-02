@@ -212,6 +212,12 @@ impl KernelAllocator {
         self.with_subblocks(|subblocks| unsafe { subblocks.get_frame_allocator().dealloc(ptr) });
     }
 
+    /// The number of frames in use (handed out by `frame_alloc`, or holding
+    /// heap allocations).
+    pub fn frames_in_use(&self) -> usize {
+        self.with_subblocks(|subblocks| subblocks.get_frame_allocator().num_allocated())
+    }
+
     /// Checks that everything allocated has been freed, and stops the
     /// allocator.
     ///

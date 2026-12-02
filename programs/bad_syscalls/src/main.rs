@@ -13,7 +13,7 @@ use kidneyos_syscalls::defs::{
 };
 use kidneyos_syscalls::{
     Pid, Timespec, clock_gettime, close, dup, dup2, exit, fork, fstat, ftruncate, getdents, getpid,
-    getrandom, lseek, mmap, nanosleep, open, pipe, read, waitpid, write,
+    getrandom, lseek, mmap, nanosleep, open, pipe, read, spawn, waitpid, write,
 };
 
 /// The end of the user stack, above which nothing is mapped.
@@ -222,6 +222,26 @@ fn check_lseek_ftruncate() {
     check(60, close(fd) == 0);
 }
 
+/// spawn fails cleanly on a bad path, and then starts no child.
+fn check_spawn() {
+    let argv = [core::ptr::null()];
+    let envp = [core::ptr::null()];
+    let kernel = 0xFFFF_8000_0000_0000_usize as *const core::ffi::c_char;
+    for (number, path) in [(63, core::ptr::null()), (64, kernel)] {
+        check(
+            number,
+            is_error(spawn(path, argv.as_ptr(), envp.as_ptr()), Errno::EFAULT),
+        );
+    }
+    let missing = c"/no_such_program".as_ptr();
+    check(
+        65,
+        is_error(spawn(missing, argv.as_ptr(), envp.as_ptr()), Errno::ENOENT),
+    );
+    let mut status = 0;
+    check(66, is_error(waitpid(-1, &raw mut status, 0), Errno::ECHILD));
+}
+
 kidneyos_syscalls::entry_point!(main);
 
 extern "C" fn main() -> ! {
@@ -235,6 +255,7 @@ extern "C" fn main() -> ! {
     check_dup2_bounds();
     check_zero_length();
     check_lseek_ftruncate();
+    check_spawn();
 
     exit(0);
 

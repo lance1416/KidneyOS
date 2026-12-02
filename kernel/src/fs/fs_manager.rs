@@ -1,9 +1,6 @@
 use crate::fs::pipe::{PipeInner, PipeReadEnd, PipeWriteEnd};
-use crate::fs::{FileDescriptor, ProcessFileDescriptor};
-use crate::mem::vma::{VMA, VMAInfo};
+use crate::mem::vma::{VMA, VMAInfo, VMAList};
 use crate::sync::mutex::Mutex;
-use crate::system::{running_process, unwrap_system};
-use crate::threading::{process::Pid, thread_control_block::ProcessControlBlock};
 use crate::user_program::abi::{DIRENT_NAME_OFFSET, UserDirentHeader};
 use crate::user_program::syscall::Dirent;
 use crate::vfs::{
@@ -18,13 +15,12 @@ use alloc::{
     format,
     string::String,
     vec,
-    vec::Vec,
 };
 use core::cmp::min;
 use core::fmt::Debug;
 use core::mem::{align_of, size_of};
 use core::num::NonZeroUsize;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 use kidneyos_shared::mem::PAGE_FRAME_SIZE;
 use zerocopy::IntoBytes;
 
@@ -48,10 +44,6 @@ pub enum Mode {
     // (if not, we could just do that at the libc level)
 }
 
-/// Maximum number of simultaneously open files for a process.
-///
-/// 1024 is the default on Linux.
-pub const MAX_OPEN_FILES: u16 = 1024;
 /// Maximum number of simultaneous mounts.
 pub const MAX_MOUNT_POINTS: u16 = 256;
 /// Maximum number of nested symbolic links
@@ -189,7 +181,7 @@ struct FileSystemManager<F: FileSystem> {
     /// Number of open files pointing to inodes.
     open_file_count: BTreeMap<INodeNum, NonZeroUsize>,
     /// VFS file handles for each file descriptor
-    open_files: BTreeMap<ProcessFileDescriptor, F::FileHandle>,
+    open_files: BTreeMap<OpenFileId, F::FileHandle>,
     /// Cached directory entries
     directories: BTreeMap<INodeNum, Directory>,
     /// Number of mount points in this file system.
@@ -256,7 +248,7 @@ impl<F: FileSystem + 'static> FileSystemManager<F> {
         temp_close(&mut self.fs, file, &self.open_file_count)
     }
 
-    fn open_file_handle(&mut self, fd: ProcessFileDescriptor, handle: F::FileHandle) -> Result<()> {
+    fn open_file_handle(&mut self, fd: OpenFileId, handle: F::FileHandle) -> Result<()> {
         self.inc_ref(handle.inode());
         let _prev = self.open_files.insert(fd, handle);
         debug_assert!(_prev.is_none(), "duplicate fd");
@@ -271,23 +263,23 @@ trait FileSystemManagerTrait: 'static + Send + Sync {
     /// Get root inode
     fn root(&self) -> INodeNum;
     /// Get inode number for file descriptor
-    fn inode_of(&self, fd: ProcessFileDescriptor) -> Result<INodeNum>;
+    fn inode_of(&self, fd: OpenFileId) -> Result<INodeNum>;
     /// Get location where this FS is mounted, or `None` if this is the root FS.
     fn mount_point(&self) -> Option<(FileSystemID, INodeNum)>;
     fn lookup(&mut self, dir: INodeNum, entry: &Path) -> Result<INodeNum>;
-    fn open(&mut self, inode: INodeNum, fd: ProcessFileDescriptor) -> Result<()>;
-    fn create(&mut self, parent: INodeNum, name: &Path, fd: ProcessFileDescriptor) -> Result<()>;
-    fn close(&mut self, fd: ProcessFileDescriptor) -> Result<()>;
-    fn read(&mut self, fd: ProcessFileDescriptor, offset: u64, buf: &mut [u8]) -> Result<usize>;
-    fn write(&mut self, fd: ProcessFileDescriptor, offset: u64, buf: &[u8]) -> Result<usize>;
+    fn open(&mut self, inode: INodeNum, fd: OpenFileId) -> Result<()>;
+    fn create(&mut self, parent: INodeNum, name: &Path, fd: OpenFileId) -> Result<()>;
+    fn close(&mut self, fd: OpenFileId) -> Result<()>;
+    fn read(&mut self, fd: OpenFileId, offset: u64, buf: &mut [u8]) -> Result<usize>;
+    fn write(&mut self, fd: OpenFileId, offset: u64, buf: &[u8]) -> Result<usize>;
     fn sync(&mut self) -> Result<()>;
     fn mkdir(&mut self, parent: INodeNum, name: &Path) -> Result<()>;
     fn can_be_safely_unmounted(&self) -> bool;
     fn mount(&mut self, dir: INodeNum, fs: FileSystemID) -> Result<()>;
     fn unmount(&mut self, dir: INodeNum) -> Result<()>;
     fn mount_point_at(&self, dir: INodeNum) -> Option<FileSystemID>;
-    fn fstat(&mut self, fd: ProcessFileDescriptor) -> Result<FileInfo>;
-    fn size_of_file(&mut self, fd: ProcessFileDescriptor) -> Result<u64>;
+    fn fstat(&mut self, fd: OpenFileId) -> Result<FileInfo>;
+    fn size_of_file(&mut self, fd: OpenFileId) -> Result<u64>;
     fn inode_type(&mut self, inode: INodeNum) -> Result<INodeType>;
     fn read_link<'a>(&mut self, inode: INodeNum, buf: &'a mut [u8]) -> Result<Cow<'a, Path>>;
     fn unlink(&mut self, parent: INodeNum, name: &Path) -> Result<()>;
@@ -306,13 +298,8 @@ trait FileSystemManagerTrait: 'static + Send + Sync {
     /// alignment of a `Dirent`.
     /// Returns the number of bytes read.
     /// Advances `offset` past the directory entries read.
-    fn getdents(
-        &mut self,
-        dir: ProcessFileDescriptor,
-        offset: &mut u64,
-        entries: &mut [u8],
-    ) -> Result<usize>;
-    fn ftruncate(&mut self, file: ProcessFileDescriptor, size: u64) -> Result<()>;
+    fn getdents(&mut self, dir: OpenFileId, offset: &mut u64, entries: &mut [u8]) -> Result<usize>;
+    fn ftruncate(&mut self, file: OpenFileId, size: u64) -> Result<()>;
     /// increase reference count of inode (pretend there is an extra open file to it)
     fn inc_ref(&mut self, inode: INodeNum);
     /// decrease reference count of inode (pretend there is one fewer open file to it)
@@ -348,17 +335,17 @@ impl<F: 'static + FileSystem> FileSystemManagerTrait for FileSystemManager<F> {
     fn root(&self) -> INodeNum {
         self.fs.root()
     }
-    fn inode_of(&self, fd: ProcessFileDescriptor) -> Result<INodeNum> {
+    fn inode_of(&self, fd: OpenFileId) -> Result<INodeNum> {
         Ok(self.open_files.get(&fd).ok_or(Error::BadFd)?.inode())
     }
     fn mount_point(&self) -> Option<(FileSystemID, INodeNum)> {
         self.mount_point
     }
-    fn open(&mut self, inode: INodeNum, fd: ProcessFileDescriptor) -> Result<()> {
+    fn open(&mut self, inode: INodeNum, fd: OpenFileId) -> Result<()> {
         let handle = self.fs.open(inode)?;
         self.open_file_handle(fd, handle)
     }
-    fn create(&mut self, parent: INodeNum, name: &Path, fd: ProcessFileDescriptor) -> Result<()> {
+    fn create(&mut self, parent: INodeNum, name: &Path, fd: OpenFileId) -> Result<()> {
         if name.is_empty() || name == "." || name == ".." {
             // e.g. create("foo/"), create("foo/."), create("foo/..")
             return Err(Error::IsDirectory);
@@ -373,7 +360,7 @@ impl<F: 'static + FileSystem> FileSystemManagerTrait for FileSystemManager<F> {
         }
         self.open_file_handle(fd, file)
     }
-    fn close(&mut self, fd: ProcessFileDescriptor) -> Result<()> {
+    fn close(&mut self, fd: OpenFileId) -> Result<()> {
         let handle = self.open_files.remove(&fd).ok_or(Error::BadFd)?;
         self.dec_ref(handle.inode());
         Ok(())
@@ -400,19 +387,19 @@ impl<F: 'static + FileSystem> FileSystemManagerTrait for FileSystemManager<F> {
         self.directories.insert(inode, Directory::empty(parent));
         Ok(())
     }
-    fn read(&mut self, fd: ProcessFileDescriptor, offset: u64, buf: &mut [u8]) -> Result<usize> {
+    fn read(&mut self, fd: OpenFileId, offset: u64, buf: &mut [u8]) -> Result<usize> {
         let handle = self.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
         self.fs.read(handle, offset, buf)
     }
-    fn write(&mut self, fd: ProcessFileDescriptor, offset: u64, buf: &[u8]) -> Result<usize> {
+    fn write(&mut self, fd: OpenFileId, offset: u64, buf: &[u8]) -> Result<usize> {
         let handle = self.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
         self.fs.write(handle, offset, buf)
     }
-    fn fstat(&mut self, fd: ProcessFileDescriptor) -> Result<FileInfo> {
+    fn fstat(&mut self, fd: OpenFileId) -> Result<FileInfo> {
         let handle = self.open_files.get(&fd).ok_or(Error::BadFd)?;
         self.fs.stat(handle)
     }
-    fn size_of_file(&mut self, fd: ProcessFileDescriptor) -> Result<u64> {
+    fn size_of_file(&mut self, fd: OpenFileId) -> Result<u64> {
         Ok(self.fstat(fd)?.size)
     }
     fn mount(&mut self, dir: INodeNum, fs: FileSystemID) -> Result<()> {
@@ -530,12 +517,7 @@ impl<F: 'static + FileSystem> FileSystemManagerTrait for FileSystemManager<F> {
         dir.remove(name);
         result
     }
-    fn getdents(
-        &mut self,
-        dir: ProcessFileDescriptor,
-        offset: &mut u64,
-        entries: &mut [u8],
-    ) -> Result<usize> {
+    fn getdents(&mut self, dir: OpenFileId, offset: &mut u64, entries: &mut [u8]) -> Result<usize> {
         let inode = self.open_files.get(&dir).ok_or(Error::BadFd)?.inode();
         // ensure directory entries are loaded
         let _ = self.lookup(inode, "x");
@@ -597,7 +579,7 @@ impl<F: 'static + FileSystem> FileSystemManagerTrait for FileSystemManager<F> {
         self.link(source_inode, dest_parent, dest_name)?;
         self.unlink(source_parent, source_name)
     }
-    fn ftruncate(&mut self, fd: ProcessFileDescriptor, size: u64) -> Result<()> {
+    fn ftruncate(&mut self, fd: OpenFileId, size: u64) -> Result<()> {
         let handle = self.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
         self.fs.truncate(handle, size)
     }
@@ -665,14 +647,36 @@ impl<F: 'static + FileSystem> FileSystemManagerTrait for FileSystemManager<F> {
 
 pub type FileSystemID = u16;
 
-/// Metadata for an open file
-#[derive(Debug, Clone)]
-enum OpenFile {
+/// Identifies an open regular file (or directory) in its file system's
+/// manager, which keeps the file system's handle for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OpenFileId(u64);
+
+/// A file system and an inode in it.
+pub type FsLocation = (FileSystemID, INodeNum);
+
+/// The working directory of a process.
+#[derive(Clone, Debug)]
+pub struct Cwd {
+    pub dir: FsLocation,
+    /// The absolute path to `dir` (for getcwd).
+    pub path: OwnedPath,
+}
+
+/// An open file description: what a file descriptor refers to. Descriptors
+/// made by `dup` share one (an `Arc<OpenFile>`), and so its offset.
+///
+/// A regular file must be given to [`RootFileSystem::close`] when the last
+/// reference goes (see [`crate::fs::put_file`]); the other kinds can just be
+/// dropped.
+#[derive(Debug)]
+pub enum OpenFile {
     /// regular file/directory
     Regular {
         fs: FileSystemID,
-        inode: INodeNum,
-        offset: u64,
+        id: OpenFileId,
+        /// Only changed with the root file system lock held.
+        offset: AtomicU64,
         is_dir: bool,
     },
 
@@ -685,6 +689,24 @@ enum OpenFile {
     PipeRead(PipeReadEnd),
     // Write end of a pipe
     PipeWrite(PipeWriteEnd),
+}
+
+impl OpenFile {
+    /// A new pipe: its read end and its write end.
+    pub fn pipe() -> (Self, Self) {
+        let pipe_inner = Arc::new(PipeInner::default());
+        (
+            Self::PipeRead(PipeInner::read_end(pipe_inner.clone())),
+            Self::PipeWrite(PipeInner::write_end(pipe_inner)),
+        )
+    }
+
+    /// The standard input, output and error of a new process with nothing
+    /// to inherit: no input, and output to the console.
+    pub fn standard_files() -> [Arc<Self>; 3] {
+        let stdout = Arc::new(Self::StdOut);
+        [Arc::new(Self::Null), stdout.clone(), stdout]
+    }
 }
 
 // wrapper around an array of filesystems for convenience
@@ -747,7 +769,8 @@ impl FileSystemList {
 pub struct RootFileSystem {
     file_systems: FileSystemList,
     root_mount: Option<FileSystemID>,
-    open_files: BTreeMap<ProcessFileDescriptor, OpenFile>,
+    /// The id of the next regular file opened.
+    next_open_file_id: u64,
 }
 
 impl RootFileSystem {
@@ -755,15 +778,15 @@ impl RootFileSystem {
         Self {
             file_systems: FileSystemList::new(),
             root_mount: None,
-            open_files: BTreeMap::new(),
+            next_open_file_id: 0,
         }
     }
     fn resolve_path_relative_to(
         &mut self,
-        cwd: (FileSystemID, INodeNum),
+        cwd: FsLocation,
         path: &Path,
         level_of_links: usize,
-    ) -> Result<(FileSystemID, INodeNum)> {
+    ) -> Result<FsLocation> {
         if level_of_links > MAX_LEVEL_OF_LINKS {
             return Err(Error::TooManyLevelsOfLinks);
         }
@@ -817,34 +840,44 @@ impl RootFileSystem {
         Ok((fs_id, inode))
     }
     /// Determine which filesystem a path belongs to, and inode number in the filesystem.
-    fn resolve_path(
-        &mut self,
-        process: &ProcessControlBlock,
-        path: &Path,
-    ) -> Result<(FileSystemID, INodeNum)> {
-        self.resolve_path_relative_to(process.cwd, path, 0)
+    fn resolve_path(&mut self, cwd: FsLocation, path: &Path) -> Result<FsLocation> {
+        self.resolve_path_relative_to(cwd, path, 0)
     }
-    pub fn get_root(&self) -> Result<(FileSystemID, INodeNum)> {
+    pub fn get_root(&self) -> Result<FsLocation> {
         let root_fs = self.root_mount.ok_or(Error::NotFound)?;
         Ok((root_fs, self.file_systems.get(root_fs).root()))
     }
-    fn new_fd(&mut self, pid: Pid, file_info: OpenFile) -> Result<ProcessFileDescriptor> {
-        for fd in 0..MAX_OPEN_FILES.cast_signed() {
-            let fd = ProcessFileDescriptor { pid, fd };
-            if let alloc::collections::btree_map::Entry::Vacant(entry) = self.open_files.entry(fd) {
-                entry.insert(file_info);
-                return Ok(fd);
-            }
-        }
-        Err(Error::TooManyOpenFiles)
+    /// The working directory of the first process: `/`, with a reference
+    /// (see [`Self::release_cwd`]).
+    pub fn root_cwd(&mut self) -> Result<Cwd> {
+        let dir = self.get_root()?;
+        self.increment_inode_ref_count(dir.0, dir.1);
+        Ok(Cwd {
+            dir,
+            path: "/".into(),
+        })
+    }
+    /// A copy of `cwd`, for a new process, with its own reference.
+    pub fn share_cwd(&mut self, cwd: &Cwd) -> Cwd {
+        self.increment_inode_ref_count(cwd.dir.0, cwd.dir.1);
+        cwd.clone()
+    }
+    /// Gives up the reference a process holds on its working directory.
+    pub fn release_cwd(&mut self, cwd: Cwd) {
+        self.decrement_inode_ref_count(cwd.dir.0, cwd.dir.1);
+    }
+    fn new_open_file_id(&mut self) -> OpenFileId {
+        let id = OpenFileId(self.next_open_file_id);
+        self.next_open_file_id += 1;
+        id
     }
     pub fn mount<F: FileSystem + 'static>(
         &mut self,
-        process: &ProcessControlBlock,
+        cwd: FsLocation,
         path: &Path,
         fs: F,
     ) -> Result<()> {
-        let (parent_fs, inode) = self.resolve_path(process, path)?;
+        let (parent_fs, inode) = self.resolve_path(cwd, path)?;
         let new_fs = self.file_systems.add(fs, Some((parent_fs, inode)))?;
         let result = self.file_systems.get_mut(parent_fs).mount(inode, new_fs);
         if result.is_err() {
@@ -852,8 +885,8 @@ impl RootFileSystem {
         }
         result
     }
-    pub fn unmount(&mut self, process: &ProcessControlBlock, path: &Path) -> Result<()> {
-        let (child_fs_id, _) = self.resolve_path(process, path)?;
+    pub fn unmount(&mut self, cwd: FsLocation, path: &Path) -> Result<()> {
+        let (child_fs_id, _) = self.resolve_path(cwd, path)?;
         let Some((parent_fs_id, inode)) = self.file_systems.get(child_fs_id).mount_point() else {
             // ordinary processes probably shouldn't unmount /
             return Err(Error::FileSystemInUse);
@@ -881,122 +914,52 @@ impl RootFileSystem {
         self.root_mount = Some(new_fs);
         Ok(())
     }
-    pub fn pipe(&mut self, pid: Pid) -> Result<(FileDescriptor, FileDescriptor)> {
-        let pipe_inner = Arc::new(PipeInner::default());
-
-        // Ignoring the case where read_end succeeds but write_end fails for elegance.
-        let read_end = self.new_fd(
-            pid,
-            OpenFile::PipeRead(PipeInner::read_end(pipe_inner.clone())),
-        )?;
-
-        let write_end = self.new_fd(pid, OpenFile::PipeWrite(PipeInner::write_end(pipe_inner)))?;
-
-        Ok((read_end.fd, write_end.fd))
+    /// Opens the file at `path` (relative to `cwd`). Give it to
+    /// [`Self::close`] when it isn't needed any more.
+    pub fn open(&mut self, cwd: FsLocation, path: &Path, mode: Mode) -> Result<OpenFile> {
+        let (fs_id, inode) = match mode {
+            Mode::ReadWrite => self.resolve_path(cwd, path)?,
+            Mode::CreateReadWrite => self.resolve_path(cwd, dirname_of(path))?,
+        };
+        let id = self.new_open_file_id();
+        let fs = self.file_systems.get_mut(fs_id);
+        let is_dir = match mode {
+            Mode::ReadWrite => {
+                fs.open(inode, id)?;
+                match fs.fstat(id) {
+                    Ok(info) => info.r#type == INodeType::Directory,
+                    Err(e) => {
+                        // The handle was opened, so it must be closed.
+                        let _ = fs.close(id);
+                        return Err(e);
+                    }
+                }
+            }
+            Mode::CreateReadWrite => {
+                fs.create(inode, filename_of(path), id)?;
+                false
+            }
+        };
+        Ok(OpenFile::Regular {
+            fs: fs_id,
+            id,
+            offset: AtomicU64::new(0),
+            is_dir,
+        })
     }
-    fn dup_inc_ref(&mut self, open_file: &OpenFile) {
-        if let OpenFile::Regular { fs, inode, .. } = open_file {
-            self.file_systems.get_mut(*fs).inc_ref(*inode);
+    /// Closes an open file description (the last reference to it).
+    ///
+    /// If this returns an error, the file is still closed (as on Linux).
+    pub fn close(&mut self, file: OpenFile) -> Result<()> {
+        if let OpenFile::Regular { fs, id, .. } = file {
+            return self.file_systems.get_mut(fs).close(id);
         }
-    }
-    pub fn dup(&mut self, pid: Pid, fd: ProcessFileDescriptor) -> Result<FileDescriptor> {
-        let open_file = self.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
-
-        let new_file = open_file.clone();
-        self.dup_inc_ref(&new_file);
-
-        Ok(self.new_fd(pid, new_file)?.fd)
-    }
-    pub fn dup2(&mut self, fd: ProcessFileDescriptor, into: ProcessFileDescriptor) -> Result<()> {
-        if !self.open_files.contains_key(&fd) {
-            return Err(Error::BadFd);
-        }
-        if fd == into {
-            return Ok(());
-        }
-        if self.open_files.contains_key(&into) {
-            self.close(into).ok(); // errors are discarded
-        }
-
-        let open_file = self.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
-
-        // Note on cloning in self.dup() function.
-        let new_file = open_file.clone();
-        self.dup_inc_ref(&new_file);
-
-        self.open_files.insert(into, new_file);
-
+        // Pipe ends are released when they are dropped.
         Ok(())
     }
-    pub fn open(
-        &mut self,
-        process: &ProcessControlBlock,
-        path: &Path,
-        mode: Mode,
-    ) -> Result<FileDescriptor> {
-        let (fs, inode) = match mode {
-            Mode::ReadWrite => self.resolve_path(process, path)?,
-            Mode::CreateReadWrite => self.resolve_path(process, dirname_of(path))?,
-        };
-        let fd = self.new_fd(
-            process.pid,
-            OpenFile::Regular {
-                fs,
-                inode,
-                offset: 0,
-                is_dir: false,
-            },
-        )?;
-        let fs = self.file_systems.get_mut(fs);
-        let result = match mode {
-            Mode::ReadWrite => {
-                fs.open(inode, fd).and_then(|()| {
-                    if fs.fstat(fd)?.r#type == INodeType::Directory {
-                        // set is_dir to true in open file info
-                        let OpenFile::Regular { is_dir, .. } =
-                            self.open_files.get_mut(&fd).expect("fd was just inserted")
-                        else {
-                            panic!();
-                        };
-                        *is_dir = true;
-                    }
-                    Ok(())
-                })
-            }
-            Mode::CreateReadWrite => fs.create(inode, filename_of(path), fd),
-        };
-        if let Err(e) = result {
-            self.open_files.remove(&fd);
-            return Err(e);
-        }
-        Ok(fd.fd)
-    }
-    pub fn open_stdout(&mut self, pid: Pid) -> Result<FileDescriptor> {
-        let fd = self.new_fd(pid, OpenFile::StdOut)?;
-        Ok(fd.fd)
-    }
-    pub fn open_null(&mut self, pid: Pid) -> Result<FileDescriptor> {
-        let fd = self.new_fd(pid, OpenFile::Null)?;
-        Ok(fd.fd)
-    }
-    /// Close an open file
-    ///
-    /// If this returns an error other than [`Error::BadFd`], the file is still closed,
-    /// and you should not try to close it again (as on Linux).
-    pub fn close(&mut self, fd: ProcessFileDescriptor) -> Result<()> {
-        let mut result = Ok(());
-        let file_info = self.open_files.get(&fd).ok_or(Error::BadFd)?;
-        if let OpenFile::Regular { fs, .. } = file_info {
-            let fs = self.file_systems.get_mut(*fs);
-            result = fs.close(fd);
-        }
-        // don't need to do anything for non-regular files
-        self.open_files.remove(&fd);
-        result
-    }
-    pub fn mkdir(&mut self, process: &ProcessControlBlock, path: &Path) -> Result<()> {
+    pub fn mkdir(&mut self, cwd: FsLocation, path: &Path) -> Result<()> {
         let (parent, name) = dirname_and_filename(path);
-        let (fs, parent) = self.resolve_path(process, parent)?;
+        let (fs, parent) = self.resolve_path(cwd, parent)?;
         let fs = self.file_systems.get_mut(fs);
         fs.mkdir(parent, name)
     }
@@ -1005,23 +968,21 @@ impl RootFileSystem {
     // Reads/Writes can be asynchronous, for example:
     //   waiting on disc, waiting on another process to write, waiting on socket...
     // So we need to unlock the file system so other processes can write to it.
-    pub fn read(fs: &Mutex<Self>, fd: ProcessFileDescriptor, buf: &mut [u8]) -> Result<usize> {
-        let mut file_system_guard = fs.lock();
-        let file_system = &mut *file_system_guard;
-
-        let file_info = file_system.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
-        match file_info {
+    pub fn read(fs: &Mutex<Self>, file: &OpenFile, buf: &mut [u8]) -> Result<usize> {
+        match file {
             OpenFile::Regular {
-                fs, offset, is_dir, ..
+                fs: fs_id,
+                id,
+                offset,
+                is_dir,
             } => {
-                let fs = *fs;
-
                 if *is_dir {
                     return Err(Error::IsDirectory);
                 }
-                let fs = file_system.file_systems.get_mut(fs);
-                let read_count = fs.read(fd, *offset, buf)?;
-                *offset += read_count as u64;
+                let mut file_system = fs.lock();
+                let fs = file_system.file_systems.get_mut(*fs_id);
+                let read_count = fs.read(*id, offset.load(Ordering::Relaxed), buf)?;
+                offset.fetch_add(read_count as u64, Ordering::Relaxed);
                 Ok(read_count)
             }
             OpenFile::StdOut => {
@@ -1029,9 +990,7 @@ impl RootFileSystem {
                 Err(Error::BadFd)
             }
             OpenFile::PipeRead(pipe) => {
-                let inner = pipe.0.clone();
-
-                drop(file_system_guard); // don't hold the mutex while we are holding the condvar
+                let inner = &pipe.0;
 
                 loop {
                     // forget = use the write
@@ -1072,21 +1031,21 @@ impl RootFileSystem {
             OpenFile::Null => Ok(0),
         }
     }
-    pub fn write(fs: &Mutex<Self>, fd: ProcessFileDescriptor, buf: &[u8]) -> Result<usize> {
-        let mut file_system_guard = fs.lock();
-        let file_system = &mut *file_system_guard;
-
-        let file_info = file_system.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
-        match file_info {
+    pub fn write(fs: &Mutex<Self>, file: &OpenFile, buf: &[u8]) -> Result<usize> {
+        match file {
             OpenFile::Regular {
-                fs, offset, is_dir, ..
+                fs: fs_id,
+                id,
+                offset,
+                is_dir,
             } => {
                 if *is_dir {
                     return Err(Error::IsDirectory);
                 }
-                let fs = file_system.file_systems.get_mut(*fs);
-                let write_count = fs.write(fd, *offset, buf)?;
-                *offset += write_count as u64;
+                let mut file_system = fs.lock();
+                let fs = file_system.file_systems.get_mut(*fs_id);
+                let write_count = fs.write(*id, offset.load(Ordering::Relaxed), buf)?;
+                offset.fetch_add(write_count as u64, Ordering::Relaxed);
                 Ok(write_count)
             }
             OpenFile::StdOut => {
@@ -1107,9 +1066,7 @@ impl RootFileSystem {
                 Err(Error::BadFd)
             }
             OpenFile::PipeWrite(pipe) => {
-                let inner = pipe.0.clone();
-
-                drop(file_system_guard);
+                let inner = &pipe.0;
 
                 {
                     let mut contents = inner.contents.lock();
@@ -1128,156 +1085,118 @@ impl RootFileSystem {
             OpenFile::Null => Ok(buf.len()),
         }
     }
-    pub fn lseek(
-        &mut self,
-        fd: ProcessFileDescriptor,
-        whence: SeekFrom,
-        offset: i64,
-    ) -> Result<i64> {
-        let file_info = self.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
-        if let OpenFile::Regular {
+    pub fn lseek(&mut self, file: &OpenFile, whence: SeekFrom, offset: i64) -> Result<i64> {
+        let OpenFile::Regular {
             fs,
+            id,
             offset: file_offset,
             is_dir,
-            ..
-        } = file_info
-        {
-            let new_offset = offset
-                .checked_add(match whence {
-                    SeekFrom::Start => 0,
-                    SeekFrom::Current => {
-                        // only SEEK_SET should be used for directories
-                        if *is_dir {
-                            return Err(Error::IsDirectory);
-                        }
-                        file_offset.cast_signed()
+        } = file
+        else {
+            return Err(Error::IllegalSeek);
+        };
+        let new_offset = offset
+            .checked_add(match whence {
+                SeekFrom::Start => 0,
+                SeekFrom::Current => {
+                    // only SEEK_SET should be used for directories
+                    if *is_dir {
+                        return Err(Error::IsDirectory);
                     }
-                    SeekFrom::End => {
-                        // only SEEK_SET should be used for directories
-                        if *is_dir {
-                            return Err(Error::IsDirectory);
-                        }
-                        let fs = self.file_systems.get_mut(*fs);
-                        fs.size_of_file(fd)?.cast_signed()
+                    file_offset.load(Ordering::Relaxed).cast_signed()
+                }
+                SeekFrom::End => {
+                    // only SEEK_SET should be used for directories
+                    if *is_dir {
+                        return Err(Error::IsDirectory);
                     }
-                })
-                .ok_or(Error::BadOffset)?;
-            *file_offset = u64::try_from(new_offset).map_err(|_| Error::BadOffset)?;
-            Ok(new_offset)
-        } else {
-            Err(Error::IllegalSeek)
-        }
+                    let fs = self.file_systems.get_mut(*fs);
+                    fs.size_of_file(*id)?.cast_signed()
+                }
+            })
+            .ok_or(Error::BadOffset)?;
+        let new_offset_unsigned = u64::try_from(new_offset).map_err(|_| Error::BadOffset)?;
+        file_offset.store(new_offset_unsigned, Ordering::Relaxed);
+        Ok(new_offset)
     }
-    /// Open the standard input, output, error files for pid.
-    ///
-    /// Panics if the file descriptors 0, 1, 2 are already in use for pid.
-    pub fn open_standard_fds(&mut self, pid: Pid) {
-        // for now, ignore stdin (we don't have keyboard input set up yet)
-        let stdin = self.open_null(pid).expect("failed to open stdin");
-        assert_eq!(stdin, 0);
-        let stdout = self.open_stdout(pid).expect("failed to open stdout");
-        assert_eq!(stdout, 1);
-        // stderr and stdout can just go to the same place for now
-        let stderr = self.open_stdout(pid).expect("failed to open stderr");
-        assert_eq!(stderr, 2);
-    }
-    pub fn chdir(&mut self, process: &mut ProcessControlBlock, path: &Path) -> Result<()> {
-        if process.cwd_path != "/" {
-            // decrement reference count to previous cwd
-            let (prev_fs, prev_inode) = process.cwd;
-            self.file_systems.get_mut(prev_fs).dec_ref(prev_inode);
-        }
-        let (fs_id, inode) = self.resolve_path(process, path)?;
+    /// Changes the working directory `cwd` to `path`. On an error, `cwd`
+    /// doesn't change.
+    pub fn chdir(&mut self, cwd: &mut Cwd, path: &Path) -> Result<()> {
+        let (fs_id, inode) = self.resolve_path(cwd.dir, path)?;
         let fs = self.file_systems.get_mut(fs_id);
         if fs.inode_type(inode)? != INodeType::Directory {
             return Err(Error::NotDirectory);
         }
-        // increment reference count to new cwd (e.g. this prevents it from being unmounted)
+        // The working directory holds a reference (e.g. this prevents it from being unmounted).
         fs.inc_ref(inode);
+        let (prev_fs, prev_inode) = core::mem::replace(&mut cwd.dir, (fs_id, inode));
+        self.file_systems.get_mut(prev_fs).dec_ref(prev_inode);
 
-        process.cwd = (fs_id, inode);
         if path.starts_with('/') {
             // chdir to absolute path
-            process.cwd_path.clear();
+            cwd.path.clear();
         }
         for component in path.split('/') {
             if component == "." || component.is_empty() {
                 continue;
             }
             if component == ".." {
-                let last_slash = process
-                    .cwd_path
-                    .rfind('/')
-                    .expect("cwd should be an absolute path");
-                if last_slash == 0 {
+                // An empty path is "/" (after an absolute chdir).
+                match cwd.path.rfind('/') {
                     // cwd_path/.. is just /
-                    process.cwd_path.truncate(1);
-                } else {
+                    Some(0) | None => cwd.path.truncate(1),
                     // remove final component in cwd_path
-                    process.cwd_path.truncate(last_slash);
+                    Some(last_slash) => cwd.path.truncate(last_slash),
                 }
                 continue;
             }
-            process.cwd_path.push('/');
-            process.cwd_path.push_str(component);
+            cwd.path.push('/');
+            cwd.path.push_str(component);
+        }
+        if cwd.path.is_empty() {
+            cwd.path.push('/');
         }
         Ok(())
     }
-    pub fn fstat(&mut self, fd: ProcessFileDescriptor) -> Result<FileInfo> {
-        let file = self.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
-        if let OpenFile::Regular { fs, .. } = file {
-            self.file_systems.get_mut(*fs).fstat(fd)
+    pub fn fstat(&mut self, file: &OpenFile) -> Result<FileInfo> {
+        if let OpenFile::Regular { fs, id, .. } = file {
+            self.file_systems.get_mut(*fs).fstat(*id)
         } else {
             Err(Error::NotFound)
         }
     }
-    pub fn unlink(&mut self, process: &ProcessControlBlock, path: &Path) -> Result<()> {
+    pub fn unlink(&mut self, cwd: FsLocation, path: &Path) -> Result<()> {
         let (dirname, filename) = dirname_and_filename(path);
-        let (fs_id, inode) = self.resolve_path(process, dirname)?;
+        let (fs_id, inode) = self.resolve_path(cwd, dirname)?;
         self.file_systems.get_mut(fs_id).unlink(inode, filename)
     }
-    pub fn rmdir(&mut self, process: &ProcessControlBlock, path: &Path) -> Result<()> {
+    pub fn rmdir(&mut self, cwd: FsLocation, path: &Path) -> Result<()> {
         let (dirname, filename) = dirname_and_filename(path);
-        let (fs_id, inode) = self.resolve_path(process, dirname)?;
+        let (fs_id, inode) = self.resolve_path(cwd, dirname)?;
         self.file_systems.get_mut(fs_id).rmdir(inode, filename)
     }
-    pub fn link(
-        &mut self,
-        process: &ProcessControlBlock,
-        source: &Path,
-        dest: &Path,
-    ) -> Result<()> {
-        let (source_fs, inode) = self.resolve_path(process, source)?;
+    pub fn link(&mut self, cwd: FsLocation, source: &Path, dest: &Path) -> Result<()> {
+        let (source_fs, inode) = self.resolve_path(cwd, source)?;
         let (dest_dirname, dest_filename) = dirname_and_filename(dest);
-        let (parent_fs, parent_inode) = self.resolve_path(process, dest_dirname)?;
+        let (parent_fs, parent_inode) = self.resolve_path(cwd, dest_dirname)?;
         if parent_fs != source_fs {
             return Err(Error::HardLinkBetweenFileSystems);
         }
         let fs = self.file_systems.get_mut(source_fs);
         fs.link(inode, parent_inode, dest_filename)
     }
-    pub fn symlink(
-        &mut self,
-        process: &ProcessControlBlock,
-        source: &Path,
-        dest: &Path,
-    ) -> Result<()> {
+    pub fn symlink(&mut self, cwd: FsLocation, source: &Path, dest: &Path) -> Result<()> {
         let (dest_dirname, dest_filename) = dirname_and_filename(dest);
-        let (parent_fs, parent_inode) = self.resolve_path(process, dest_dirname)?;
+        let (parent_fs, parent_inode) = self.resolve_path(cwd, dest_dirname)?;
         self.file_systems
             .get_mut(parent_fs)
             .symlink(source, parent_inode, dest_filename)
     }
-    pub fn rename(
-        &mut self,
-        process: &ProcessControlBlock,
-        source: &Path,
-        dest: &Path,
-    ) -> Result<()> {
+    pub fn rename(&mut self, cwd: FsLocation, source: &Path, dest: &Path) -> Result<()> {
         let (source_dirname, source_filename) = dirname_and_filename(source);
         let (dest_dirname, dest_filename) = dirname_and_filename(dest);
-        let (source_parent_fs, source_parent_inode) = self.resolve_path(process, source_dirname)?;
-        let (dest_parent_fs, dest_parent_inode) = self.resolve_path(process, dest_dirname)?;
+        let (source_parent_fs, source_parent_inode) = self.resolve_path(cwd, source_dirname)?;
+        let (dest_parent_fs, dest_parent_inode) = self.resolve_path(cwd, dest_dirname)?;
         if source_parent_fs == dest_parent_fs {
             let fs = self.file_systems.get_mut(source_parent_fs);
             fs.rename(
@@ -1306,75 +1225,59 @@ impl RootFileSystem {
     /// [`FileSystemManagerTrait::getdents`] for the format).
     ///
     /// Returns the number of bytes read.
-    pub fn getdents(&mut self, fd: ProcessFileDescriptor, output: &mut [u8]) -> Result<usize> {
-        let file_info = self.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
-        match file_info {
+    pub fn getdents(&mut self, file: &OpenFile, output: &mut [u8]) -> Result<usize> {
+        match file {
             OpenFile::Regular {
                 fs,
+                id,
                 offset,
                 is_dir: true,
-                ..
             } => {
                 let fs = self.file_systems.get_mut(*fs);
-                let read_count = fs.getdents(fd, offset, output)?;
+                let mut dir_offset = offset.load(Ordering::Relaxed);
+                let read_count = fs.getdents(*id, &mut dir_offset, output)?;
+                offset.store(dir_offset, Ordering::Relaxed);
                 Ok(read_count)
             }
             _ => Err(Error::NotDirectory),
         }
     }
 
-    pub fn ftruncate(&mut self, fd: ProcessFileDescriptor, size: u64) -> Result<()> {
-        let file_info = self.open_files.get_mut(&fd).ok_or(Error::BadFd)?;
-        match file_info {
+    pub fn ftruncate(&mut self, file: &OpenFile, size: u64) -> Result<()> {
+        match file {
             OpenFile::Regular {
-                fs, offset, is_dir, ..
+                fs,
+                id,
+                offset,
+                is_dir,
             } => {
                 if *is_dir {
                     return Err(Error::IsDirectory);
                 }
-                if *offset > size {
-                    *offset = size;
-                }
+                offset.fetch_min(size, Ordering::Relaxed);
                 let fs = self.file_systems.get_mut(*fs);
-                fs.ftruncate(fd, size)
+                fs.ftruncate(*id, size)
             }
             _ => Err(Error::IO("can't truncate special file".into())),
         }
     }
 
-    /// Close all open files belonging to process
-    ///
-    /// This should be called when the process exits/is killed.
-    /// All errors that occur while closing files are ignored.
-    pub fn close_all(&mut self, pid: Pid) {
-        let fds: Vec<FileDescriptor> = self
-            .open_files
-            .keys()
-            .filter_map(|fd| if fd.pid == pid { Some(fd.fd) } else { None })
-            .collect();
-        for fd in fds {
-            let _ = self.close(ProcessFileDescriptor { pid, fd });
-        }
-        if let Some(pcb) = unwrap_system().process.table.get(pid) {
-            // decrement reference count to cwd
-            let pcb = pcb.lock();
-            let (cwd_fs, cwd_inode) = pcb.cwd;
-            self.file_systems.get_mut(cwd_fs).dec_ref(cwd_inode);
-            for (_addr, vma) in pcb.vmas.iter() {
-                if let VMAInfo::MMap { fs, inode, .. } = vma.info() {
-                    // decrease reference count to inode to let it be released.
-                    self.file_systems.get_mut(*fs).dec_ref(*inode);
-                }
+    /// Gives up the references that the memory-mapped files in `vmas` hold
+    /// (when a process exits or replaces its image).
+    pub fn release_vmas(&mut self, vmas: &VMAList) {
+        for (_addr, vma) in vmas.iter() {
+            if let VMAInfo::MMap { fs, inode, .. } = vma.info() {
+                // decrease reference count to inode to let it be released.
+                self.file_systems.get_mut(*fs).dec_ref(*inode);
             }
         }
     }
 
-    pub fn inode_of(&self, fd: ProcessFileDescriptor) -> Result<(FileSystemID, INodeNum)> {
-        let OpenFile::Regular { fs, .. } = self.open_files.get(&fd).ok_or(Error::BadFd)? else {
+    pub fn inode_of(&self, file: &OpenFile) -> Result<FsLocation> {
+        let OpenFile::Regular { fs, id, .. } = file else {
             return Err(Error::IO("can't get inode number of special file".into()));
         };
-        let fs = *fs;
-        Ok((fs, self.file_systems.get(fs).inode_of(fd)?))
+        Ok((*fs, self.file_systems.get(*fs).inode_of(*id)?))
     }
 
     /// Increment reference count to inode
@@ -1400,53 +1303,39 @@ impl RootFileSystem {
             .read_direct(inode, offset, buffer)
     }
 
-    /// Map file by inode into memory
-    ///
-    /// Returns `Ok(false)` if there is already something mapped in `addr..addr + length`
-    pub fn mmap_inode(
-        &mut self,
-        addr: usize,
-        fs_id: FileSystemID,
-        inode: INodeNum,
-        length: usize,
-        offset_in_pages: u32,
-        writeable: bool,
-    ) -> Result<bool> {
-        // increase reference count to ensure that file data is kept around even if file is unlinked and all descriptors are closed.
-        self.file_systems.get_mut(fs_id).inc_ref(inode);
-        let pcb = running_process();
-        let mut pcb = pcb.lock();
-        Ok(pcb.vmas.add_vma(
-            VMA::new(
-                VMAInfo::MMap {
-                    fs: fs_id,
-                    inode,
-                    offset: offset_in_pages,
-                },
-                length,
-                writeable,
-            ),
-            addr,
-        ))
-    }
-
-    /// Map file into memory
+    /// Maps `length` bytes of `file`, from `offset` on, at `addr` in `vmas`.
     ///
     /// Returns `Ok(false)` if the requested address range is unavailable.
     pub fn mmap_file(
         &mut self,
+        vmas: &mut VMAList,
         addr: usize,
-        fd: ProcessFileDescriptor,
+        file: &OpenFile,
         length: usize,
         offset: i64,
         writeable: bool,
     ) -> Result<bool> {
         let offset = u64::try_from(offset).map_err(|_| Error::BadOffset)?;
-        let (fs, inode) = self.inode_of(fd)?;
+        let (fs_id, inode) = self.inode_of(file)?;
         let offset_in_pages: u32 = (offset / PAGE_FRAME_SIZE as u64)
             .try_into()
             .map_err(|_| Error::BadOffset)?;
-        self.mmap_inode(addr, fs, inode, length, offset_in_pages, writeable)
+        let vma = VMA::new(
+            VMAInfo::MMap {
+                fs: fs_id,
+                inode,
+                offset: offset_in_pages,
+            },
+            length,
+            writeable,
+        );
+        if !vmas.add_vma(vma, addr) {
+            return Ok(false);
+        }
+        // The mapping keeps the file data even if the file is unlinked and
+        // all descriptors are closed.
+        self.file_systems.get_mut(fs_id).inc_ref(inode);
+        Ok(true)
     }
 }
 
@@ -1463,42 +1352,27 @@ mod test {
     use crate::vfs::tempfs::TempFS;
     use std::ffi::CStr;
     use zerocopy::IntoBytes;
-    fn test_pcb(root: &RootFileSystem) -> ProcessControlBlock {
-        ProcessControlBlock {
-            pid: 0,
-            ppid: 0,
-            child_tids: vec![],
-            waiting_thread: None,
-            exit_code: None,
-            vmas: Default::default(),
-            cwd: root.get_root().unwrap(),
-            cwd_path: "/".into(),
-        }
+    /// The working directory of the tests: `/`.
+    fn test_cwd(root: &RootFileSystem) -> FsLocation {
+        root.get_root().unwrap()
     }
-    // open file for fake PID of 0 with cwd / for testing
-    fn open(root: &mut RootFileSystem, path: &Path, mode: Mode) -> Result<ProcessFileDescriptor> {
-        let pid = 0;
-        let fd = root.open(&test_pcb(root), path, mode)?;
-        Ok(ProcessFileDescriptor { fd, pid })
+    // open file with cwd / for testing
+    fn open(root: &mut RootFileSystem, path: &Path, mode: Mode) -> Result<OpenFile> {
+        root.open(test_cwd(root), path, mode)
     }
     // create file with the given contents
     fn create(
         root_mutex: &Mutex<RootFileSystem>,
         name: &str,
         mut contents: &[u8],
-    ) -> Result<ProcessFileDescriptor> {
-        let fd = {
-            let mut root = root_mutex.lock();
-            let pcb = test_pcb(&root);
-            let fd = root.open(&pcb, name, Mode::CreateReadWrite)?;
-            ProcessFileDescriptor { fd, pid: pcb.pid }
-        };
+    ) -> Result<OpenFile> {
+        let file = open(&mut root_mutex.lock(), name, Mode::CreateReadWrite)?;
         while !contents.is_empty() {
-            let n = RootFileSystem::write(root_mutex, fd, contents)?;
+            let n = RootFileSystem::write(root_mutex, &file, contents)?;
             assert!(n > 0);
             contents = &contents[n..];
         }
-        Ok(fd)
+        Ok(file)
     }
     #[test]
     fn test_one_filesystem_simple() {
@@ -1507,14 +1381,14 @@ mod test {
         root_mutex.lock().mount_root(fs).unwrap();
         let file = open(&mut root_mutex.lock(), "/foo", Mode::CreateReadWrite).unwrap();
         assert_eq!(
-            RootFileSystem::write(&root_mutex, file, b"test data").unwrap(),
+            RootFileSystem::write(&root_mutex, &file, b"test data").unwrap(),
             9
         );
         root_mutex.lock().close(file).unwrap();
         let file = open(&mut root_mutex.lock(), "/foo", Mode::ReadWrite).unwrap();
         let mut buf = [0; 10];
         assert_eq!(
-            RootFileSystem::read(&root_mutex, file, &mut buf).unwrap(),
+            RootFileSystem::read(&root_mutex, &file, &mut buf).unwrap(),
             9
         );
         assert_eq!(&buf, b"test data\0");
@@ -1525,32 +1399,30 @@ mod test {
         let mut root = RootFileSystem::new();
         let fs = TempFS::new();
         root.mount_root(fs).unwrap();
-        let pcb = test_pcb(&root);
+        let cwd = test_cwd(&root);
         let fs2 = TempFS::new();
-        root.mkdir(&pcb, "/2").unwrap();
-        root.mount(&pcb, "/2", fs2).unwrap();
+        root.mkdir(cwd, "/2").unwrap();
+        root.mount(cwd, "/2", fs2).unwrap();
         let fs3 = TempFS::new();
-        root.mkdir(&pcb, "/2/3").unwrap();
-        root.mount(&pcb, "/2/3", fs3).unwrap();
+        root.mkdir(cwd, "/2/3").unwrap();
+        root.mount(cwd, "/2/3", fs3).unwrap();
         let root_mutex = Mutex::new(root);
         for path in ["/foo", "/2/foo", "/2/3/foo"] {
             let file = open(&mut root_mutex.lock(), path, Mode::CreateReadWrite).unwrap();
             // we shouldn't be allowed to unmount the FS file is contained in while it's open
             assert!(matches!(
-                root_mutex
-                    .lock()
-                    .unmount(&pcb, dirname_and_filename(path).0),
+                root_mutex.lock().unmount(cwd, dirname_and_filename(path).0),
                 Err(Error::FileSystemInUse)
             ));
             assert_eq!(
-                RootFileSystem::write(&root_mutex, file, b"test data").unwrap(),
+                RootFileSystem::write(&root_mutex, &file, b"test data").unwrap(),
                 9
             );
             root_mutex.lock().close(file).unwrap();
             let file = open(&mut root_mutex.lock(), path, Mode::ReadWrite).unwrap();
             let mut buf = [0; 10];
             assert_eq!(
-                RootFileSystem::read(&root_mutex, file, &mut buf).unwrap(),
+                RootFileSystem::read(&root_mutex, &file, &mut buf).unwrap(),
                 9
             );
             assert_eq!(&buf, b"test data\0");
@@ -1558,78 +1430,77 @@ mod test {
         }
         let mut root = root_mutex.lock();
         assert!(matches!(
-            root.unmount(&pcb, "/2"),
+            root.unmount(cwd, "/2"),
             Err(Error::FileSystemInUse)
         ));
-        root.unmount(&pcb, "/2/3").unwrap();
-        root.unmount(&pcb, "/2").unwrap();
+        root.unmount(cwd, "/2/3").unwrap();
+        root.unmount(cwd, "/2").unwrap();
     }
     #[test]
     fn unlink() {
         let mut root = RootFileSystem::new();
         let fs = TempFS::new();
         root.mount_root(fs).unwrap();
-        let pcb = test_pcb(&root);
+        let cwd = test_cwd(&root);
         let fd = open(&mut root, "/file", Mode::CreateReadWrite).unwrap();
-        root.unlink(&pcb, "/file").unwrap();
+        root.unlink(cwd, "/file").unwrap();
 
         let root_mutex = Mutex::new(root);
 
         // should still be able to write to file...
-        RootFileSystem::write(&root_mutex, fd, b"hello").unwrap();
+        RootFileSystem::write(&root_mutex, &fd, b"hello").unwrap();
 
         let mut root = root_mutex.lock();
         // but not open it
         assert!(matches!(
-            root.open(&pcb, "/file", Mode::ReadWrite).unwrap_err(),
+            root.open(cwd, "/file", Mode::ReadWrite).unwrap_err(),
             Error::NotFound
         ));
         root.close(fd).unwrap();
-        assert!(matches!(root.close(fd).unwrap_err(), Error::BadFd));
     }
     #[test]
     fn link_symlink() {
         let root_mutex = Mutex::new(RootFileSystem::new());
         let fs = TempFS::new();
         root_mutex.lock().mount_root(fs).unwrap();
-        let pcb = test_pcb(&root_mutex.lock());
+        let cwd = test_cwd(&root_mutex.lock());
         let fd = create(&root_mutex, "/file", b"hello").unwrap();
         let mut root = root_mutex.lock();
         for method in [RootFileSystem::link, RootFileSystem::symlink] {
-            method(&mut root, &pcb, "/file", "/file2").unwrap();
+            method(&mut root, cwd, "/file", "/file2").unwrap();
             let fd2 = open(&mut root, "/file2", Mode::ReadWrite).unwrap();
-            let info1 = root.fstat(fd).unwrap();
-            let info2 = root.fstat(fd2).unwrap();
+            let info1 = root.fstat(&fd).unwrap();
+            let info2 = root.fstat(&fd2).unwrap();
             assert_eq!(info1.inode, info2.inode);
             assert_eq!(info1.size, info2.size);
             assert_eq!(info1.nlink, info2.nlink);
             assert_eq!(info1.size, 5);
-            root.unlink(&pcb, "/file2").unwrap();
+            root.unlink(cwd, "/file2").unwrap();
             root.close(fd2).unwrap();
         }
         root.close(fd).unwrap();
-        root.mkdir(&pcb, "/mount").unwrap();
-        root.mount(&pcb, "/mount", TempFS::new()).unwrap();
+        root.mkdir(cwd, "/mount").unwrap();
+        root.mount(cwd, "/mount", TempFS::new()).unwrap();
         // make sure we can't hardlink across filesystems
         assert!(matches!(
-            root.link(&pcb, "/file", "/mount/file").unwrap_err(),
+            root.link(cwd, "/file", "/mount/file").unwrap_err(),
             Error::HardLinkBetweenFileSystems
         ));
         // …but we can symlink across filesystems
-        root.symlink(&pcb, "/file", "/mount/file").unwrap();
+        root.symlink(cwd, "/file", "/mount/file").unwrap();
     }
     #[test]
     fn rename() {
         let root_mutex = Mutex::new(RootFileSystem::new());
         let fs = TempFS::new();
         root_mutex.lock().mount_root(fs).unwrap();
-        let pcb = test_pcb(&root_mutex.lock());
+        let cwd = test_cwd(&root_mutex.lock());
         let fd = create(&root_mutex, "/file", b"hello").unwrap();
-        root_mutex.lock().rename(&pcb, "/file", "/file2").unwrap();
+        root_mutex.lock().rename(cwd, "/file", "/file2").unwrap();
         root_mutex.lock().close(fd).unwrap();
         let fd = open(&mut root_mutex.lock(), "/file2", Mode::ReadWrite).unwrap();
         let mut buf = [0; 6];
-        assert_eq!(RootFileSystem::read(&root_mutex, fd, &mut buf).unwrap(), 5);
+        assert_eq!(RootFileSystem::read(&root_mutex, &fd, &mut buf).unwrap(), 5);
         assert_eq!(&buf, b"hello\0");
     }
     #[test]
@@ -1637,17 +1508,17 @@ mod test {
         let root_mutex = Mutex::new(RootFileSystem::new());
         let fs = TempFS::new();
         root_mutex.lock().mount_root(fs).unwrap();
-        let pcb = test_pcb(&root_mutex.lock());
+        let cwd = test_cwd(&root_mutex.lock());
         let fd = create(&root_mutex, "/file", b"test").unwrap();
         root_mutex.lock().close(fd).unwrap();
         let fd = create(&root_mutex, "/file2", b"test").unwrap();
         root_mutex.lock().close(fd).unwrap();
-        root_mutex.lock().mkdir(&pcb, "/dir").unwrap();
+        root_mutex.lock().mkdir(cwd, "/dir").unwrap();
         let mut root = root_mutex.lock();
         assert!(std::mem::align_of::<u64>() >= std::mem::align_of::<Dirent>());
         let mut dirents = vec![0u64; 1024];
         let dir = open(&mut root, "/", Mode::ReadWrite).unwrap();
-        let n = root.getdents(dir, dirents.as_mut_bytes()).unwrap();
+        let n = root.getdents(&dir, dirents.as_mut_bytes()).unwrap();
         let mut offset = 0;
         let mut entries = vec![];
         let dirents_ptr: *const u8 = dirents.as_ptr().cast();
@@ -1662,9 +1533,9 @@ mod test {
             offset += usize::from(dirent.reclen);
         }
         // seek back to entries[2] to test that lseek works correctly for directories
-        root.lseek(dir, SeekFrom::Start, entries[2].1.offset)
+        root.lseek(&dir, SeekFrom::Start, entries[2].1.offset)
             .unwrap();
-        let n = root.getdents(dir, dirents.as_mut_bytes()).unwrap();
+        let n = root.getdents(&dir, dirents.as_mut_bytes()).unwrap();
         let dirent: Dirent = unsafe { dirents.as_ptr().cast::<Dirent>().read() };
         assert_eq!(dirent.inode, entries[2].1.inode);
         assert_eq!(usize::from(dirent.reclen), n);
@@ -1694,14 +1565,14 @@ mod test {
         // Too small for one record: an error, and nothing is read.
         let mut buffer = vec![0xAAu8; reclen - 1];
         assert!(matches!(
-            root.getdents(dir, &mut buffer),
+            root.getdents(&dir, &mut buffer),
             Err(Error::BufferTooSmall)
         ));
         assert!(buffer.iter().all(|&byte| byte == 0xAA));
         // Room for one and a half records: one record, and the rest of the
         // buffer is untouched.
         let mut buffer = vec![0xAAu8; reclen + reclen / 2];
-        assert_eq!(root.getdents(dir, &mut buffer).unwrap(), reclen);
+        assert_eq!(root.getdents(&dir, &mut buffer).unwrap(), reclen);
         assert!(buffer[reclen..].iter().all(|&byte| byte == 0xAA));
         let reclen_offset = std::mem::offset_of!(Dirent, reclen);
         assert_eq!(
@@ -1712,8 +1583,8 @@ mod test {
             reclen
         );
         // The second record comes next, then the end.
-        assert_eq!(root.getdents(dir, &mut buffer).unwrap(), reclen);
-        assert_eq!(root.getdents(dir, &mut buffer).unwrap(), 0);
+        assert_eq!(root.getdents(&dir, &mut buffer).unwrap(), reclen);
+        assert_eq!(root.getdents(&dir, &mut buffer).unwrap(), 0);
     }
     #[test]
     fn ftruncate() {
@@ -1721,12 +1592,12 @@ mod test {
         let fs = TempFS::new();
         root_mutex.lock().mount_root(fs).unwrap();
         let fd = create(&root_mutex, "/file", b"test").unwrap();
-        root_mutex.lock().ftruncate(fd, 10).unwrap();
-        let stat = root_mutex.lock().fstat(fd).unwrap();
+        root_mutex.lock().ftruncate(&fd, 10).unwrap();
+        let stat = root_mutex.lock().fstat(&fd).unwrap();
         assert_eq!(stat.size, 10);
-        root_mutex.lock().lseek(fd, SeekFrom::Start, 0).unwrap();
+        root_mutex.lock().lseek(&fd, SeekFrom::Start, 0).unwrap();
         let mut buf = [0; 10];
-        RootFileSystem::read(&root_mutex, fd, &mut buf).unwrap();
+        RootFileSystem::read(&root_mutex, &fd, &mut buf).unwrap();
         assert_eq!(&buf, b"test\0\0\0\0\0\0");
         root_mutex.lock().close(fd).unwrap();
     }

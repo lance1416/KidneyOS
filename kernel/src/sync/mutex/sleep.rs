@@ -2,7 +2,7 @@
 
 use crate::interrupts::mutex_irq::NotSend;
 use crate::sync::wait_queue::WaitQueue;
-use crate::system::running_thread_tid;
+use crate::threading::current_tid;
 use crate::threading::process::{AtomicTid, Tid};
 use core::marker::PhantomData;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -114,7 +114,7 @@ impl<T: ?Sized> SleepMutex<T> {
     /// Locks the mutex, sleeping until it is free.
     #[must_use = "Mutex is released when guard falls out of scope."]
     pub fn lock(&self) -> SleepMutexGuard<'_, T> {
-        let me = running_thread_tid();
+        let me = current_tid();
         if !self.try_take(me) {
             self.waiters.wait_until(|| self.try_take(me));
         }
@@ -133,7 +133,7 @@ impl<T: ?Sized> SleepMutex<T> {
     fn unlock(&self) {
         debug_assert_eq!(
             self.holding_thread.load(Relaxed),
-            running_thread_tid(),
+            current_tid(),
             "a SleepMutex was unlocked by a thread that doesn't hold it"
         );
         self.holding_thread.store(NO_THREAD, Release);
@@ -147,7 +147,7 @@ impl<T: ?Sized> SleepMutex<T> {
     /// Locks the mutex if it is free, without a guard: the running thread
     /// holds it from now on, and nothing unlocks it.
     pub fn try_lock(&self) -> bool {
-        self.try_take(running_thread_tid())
+        self.try_take(current_tid())
     }
 
     pub fn get_mut(&mut self) -> &mut T {

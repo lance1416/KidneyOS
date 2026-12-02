@@ -1,4 +1,6 @@
 mod context_switch;
+#[cfg(target_os = "none")]
+mod ktests;
 pub mod process;
 pub mod process_functions;
 pub mod scheduling;
@@ -6,16 +8,20 @@ pub mod thread_control_block;
 pub mod thread_functions;
 pub mod thread_sleep;
 
+use crate::fs::fd_table::FdTable;
+use crate::fs::fs_manager::OpenFile;
 use crate::rush::rush_core::rush_loop;
 use crate::system::unwrap_system;
+use crate::threading::process::{AddressSpace, INIT_PID, Process, Tid};
+use crate::threading::process_functions::start_user_process;
 use crate::threading::scheduling::Scheduler;
 use crate::user_program::elf::Elf;
 use crate::{
     interrupts::{IntrLevel, intr_enable, intr_get_level, mutex_irq::MutexIrq},
-    paging::PageManager,
     threading::scheduling::create_scheduler,
 };
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use kidneyos_shared::println;
 use thread_control_block::ThreadControlBlock;
 
@@ -40,10 +46,28 @@ pub fn create_thread_state() -> ThreadState {
     }
 }
 
+/// The tid of the running thread.
+pub fn current_tid() -> Tid {
+    unwrap_system()
+        .threads
+        .running_thread
+        .lock()
+        .as_ref()
+        .expect("no running thread")
+        .tid
+}
+
 /// Thread system must have been previously enabled.
 ///
-/// `init_elfs` are the user programs to start, each as its own process.
-pub fn thread_system_start(kernel_page_manager: PageManager, init_elfs: &[&[u8]]) -> ! {
+/// The running code becomes the first thread of the kernel process
+/// (`kernel`), in its address space, and runs the kernel shell. `init_elfs`
+/// are the user programs to start, each as its own process (a child of the
+/// kernel process).
+pub fn thread_system_start(
+    kernel: Arc<Process>,
+    kernel_space: Arc<AddressSpace>,
+    init_elfs: &[&[u8]],
+) -> ! {
     assert_eq!(intr_get_level(), IntrLevel::IntrOff);
     let system = unwrap_system();
     // We must 'turn the kernel thread into a thread'.
@@ -51,24 +75,26 @@ pub fn thread_system_start(kernel_page_manager: PageManager, init_elfs: &[&[u8]]
     // never exit.
     // This thread also does not need to enter the `run_thread` function.
     // SAFETY: The kernel thread's stack will be set up by the context switch following.
-    // SAFETY: The kernel thread is allocated a "fake" PCB with pid 0.
-    let kernel_tcb = ThreadControlBlock::new_kernel_thread(
-        kernel_page_manager,
-        &mut system.root_filesystem.lock(),
-        &system.process,
-    );
+    let kernel_tcb = ThreadControlBlock::new_kernel_thread(kernel, kernel_space, &system.process);
 
     // SAFETY: Interrupts must be disabled.
     *system.threads.running_thread.lock() = Some(Box::new(kernel_tcb));
 
     for init_elf in init_elfs {
         let elf = Elf::parse_bytes(init_elf).expect("failed to parse provided elf file");
-
-        // Create the initial user program thread.
-        let user_tcb = ThreadControlBlock::new_from_elf(elf, &system.process)
+        let image = ThreadControlBlock::load_program(&elf)
             .expect("Failed to parse Elf for initial program.");
-
-        system.threads.scheduler.lock().push(Box::new(user_tcb));
+        let cwd = system
+            .root_filesystem
+            .lock()
+            .root_cwd()
+            .expect("root filesystem is mounted");
+        let mut fds = FdTable::new();
+        for file in OpenFile::standard_files() {
+            fds.insert(file).expect("a new table has room");
+        }
+        start_user_process(image, INIT_PID, cwd, fds)
+            .expect("Failed to start the initial program.");
     }
     if init_elfs.is_empty() {
         println!("No init program to run");

@@ -2,22 +2,16 @@
 
 //! The system call dispatcher.
 
-use crate::fs::read_file;
 use crate::fs::syscalls::{
     self, chdir, close, dup, dup2, fstat, ftruncate, getcwd, getdents, link, lseek, mkdir, mmap,
     mount, open, pipe, read, rename, rmdir, symlink, sync, unlink, unmount, write,
 };
 use crate::mem::user::{UserPtr, UserSlice, copy_to_user};
-use crate::system::{running_thread_pid, running_thread_ppid, running_thread_tid, unwrap_system};
-use crate::threading::process::Pid;
+use crate::threading::process::{self, Pid, WaitFor};
 use crate::threading::process_functions;
-use crate::threading::scheduling::{scheduler_yield_and_continue, scheduler_yield_and_die};
-use crate::threading::thread_control_block::{ThreadControlBlock, ThreadElfCreateError};
-use crate::threading::thread_sleep::{take_wakeup, thread_sleep};
-use crate::user_program::elf::Elf;
+use crate::threading::scheduling::scheduler_yield_and_continue;
 use crate::user_program::random::getrandom;
 use crate::user_program::time::{get_rtc, get_tsc};
-use alloc::boxed::Box;
 use alloc::vec;
 pub use kidneyos_syscalls::defs::*;
 
@@ -113,6 +107,8 @@ syscalls! {
     Getcwd = SYS_GETCWD,
     ClockGettime = SYS_CLOCK_GETTIME,
     Getrandom = SYS_GETRANDOM,
+    Spawn = SYS_SPAWN,
+    FramesInUse = SYS_FRAMES_IN_USE,
 }
 
 /// Converts a signed 64-bit argument back from its register.
@@ -183,13 +179,23 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
         Syscall::Unmount => unmount(arg0),
         Syscall::Mount => mount(arg0, arg1, arg2),
         Syscall::Sync => sync(),
-        Syscall::Waitpid => waitpid(arg0, arg1),
+        Syscall::Waitpid => waitpid(arg_i32(arg0), arg1),
+        Syscall::Spawn => {
+            let path = syscalls::read_path(arg0, Errno::ENOENT)?;
+            Ok(pid_result(process_functions::spawn(&path)?))
+        }
         Syscall::Dup => dup(arg0),
         Syscall::Pipe => pipe(arg0),
         Syscall::Dup2 => dup2(arg0, arg1),
         Syscall::Execve => execve(arg0),
-        Syscall::Getpid => Ok(pid_result(running_thread_pid())),
-        Syscall::Getppid => Ok(pid_result(running_thread_ppid())),
+        Syscall::FramesInUse => {
+            let frames = crate::kernel_allocator().frames_in_use();
+            // In the log, for the leak tests that compare the counts.
+            kidneyos_shared::println!("Process {} frames in use: {frames}", process::current().pid);
+            Ok(frames)
+        }
+        Syscall::Getpid => Ok(pid_result(process::current().pid)),
+        Syscall::Getppid => Ok(pid_result(process_functions::parent_pid())),
         Syscall::SchedYield => {
             scheduler_yield_and_continue();
             Ok(0)
@@ -224,75 +230,38 @@ fn pid_result(pid: Pid) -> usize {
     usize::from(pid)
 }
 
-/// Waits for the process `pid` to exit, writes its status to `status` (if
-/// it isn't null) and returns its pid.
-fn waitpid(pid: usize, status: usize) -> Result<usize, Errno> {
-    // There is no process with a pid that doesn't fit, and a process
-    // isn't its own child.
-    let wait_pid = Pid::try_from(pid).map_err(|_| Errno::ECHILD)?;
-    if wait_pid == running_thread_pid() {
-        return Err(Errno::ECHILD);
-    }
+/// Waits for the child `pid` of the running process (any child, if it is
+/// -1 or 0) to exit, writes its status to `status` (if it isn't null) and
+/// returns its pid. Gives ECHILD if there is no such child.
+fn waitpid(pid: i32, status: usize) -> Result<usize, Errno> {
+    let wait_for = match pid {
+        // 0 is any child in the caller's process group, and every process
+        // is in one group.
+        -1 | 0 => WaitFor::Any,
+        // There is no process with a pid that doesn't fit, and process
+        // groups aren't supported.
+        pid => WaitFor::Child(Pid::try_from(pid).map_err(|_| Errno::ECHILD)?),
+    };
 
-    // The status is optional. Check it before waiting, as the process can
-    // only be waited for once.
+    // The status is optional. Check it before waiting, as a child can only
+    // be reaped once.
     let status = UserPtr::<i32>::new(status);
     if !status.is_null() {
         status.as_slice().check(crate::mem::user::Access::Write)?;
     }
 
-    let system = unwrap_system();
-    let pcb_ref = system.process.table.get(wait_pid).ok_or(Errno::ECHILD)?;
-    let mut parent_pcb = pcb_ref.lock();
-
-    // Someone else is waiting for it already.
-    if parent_pcb.waiting_thread.is_some() {
-        return Err(Errno::ECHILD);
-    }
-
-    parent_pcb.waiting_thread = Some(running_thread_tid());
-    drop(parent_pcb);
-
-    while pcb_ref.lock().exit_code.is_none() {
-        thread_sleep();
-    }
-
-    // `exit_process` wakes us while holding the lock it sets the exit
-    // code under, so it has by now. If we saw the exit code without
-    // sleeping, a later sleep mustn't end because of that wakeup.
-    take_wakeup();
-
-    let parent_pcb = pcb_ref.lock();
-    let exit_code = parent_pcb
-        .exit_code
-        .expect("loop only exits once exit_code is set");
-    let parent_pid = parent_pcb.pid;
-    drop(parent_pcb);
-    system.process.table.remove(parent_pid);
-
+    let (pid, exit_code) = process_functions::wait_for_child(wait_for)?;
     if !status.is_null() {
         status.write(&((exit_code & 0xff) << 8))?;
     }
-    Ok(pid_result(parent_pid))
+    Ok(pid_result(pid))
 }
 
-/// Replaces the running process with the program at `path`. Returns only
-/// on failure.
+/// Replaces the running process's program with the one at `path`. Returns
+/// only on failure.
 fn execve(path: usize) -> Result<usize, Errno> {
     let path = syscalls::read_path(path, Errno::ENOENT)?;
-    let data = read_file(&path)?;
-    let elf = Elf::parse_bytes(&data).map_err(|_| Errno::ENOEXEC)?;
-
-    let system = unwrap_system();
-    let control = match ThreadControlBlock::new_from_elf(elf, &system.process) {
-        Ok(control) => control,
-        Err(ThreadElfCreateError::OutOfMemory) => return Err(Errno::ENOMEM),
-        Err(_) => return Err(Errno::ENOEXEC),
-    };
-
-    system.threads.scheduler.lock().push(Box::new(control));
-
-    scheduler_yield_and_die();
+    Err(process_functions::execve(path))
 }
 
 /// Writes the time on `clock` to `time`.
@@ -326,11 +295,13 @@ mod tests {
         assert_eq!(Syscall::try_from(0x8c), Ok(Syscall::Lseek));
         assert_eq!(Syscall::try_from(0x5a), Ok(Syscall::Mmap));
         assert_eq!(Syscall::try_from(0x163), Ok(Syscall::Getrandom));
+        assert_eq!(Syscall::try_from(0x200), Ok(Syscall::Spawn));
+        assert_eq!(Syscall::try_from(0x201), Ok(Syscall::FramesInUse));
     }
 
     #[test]
     fn syscall_unknown_numbers() {
-        for number in [0, 0x8, 0x200, usize::MAX] {
+        for number in [0, 0x8, 0x202, usize::MAX] {
             assert_eq!(Syscall::try_from(number), Err(Errno::ENOSYS));
         }
         for number in 0..0x400 {

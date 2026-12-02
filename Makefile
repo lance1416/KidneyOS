@@ -262,8 +262,9 @@ PROGRAM_TEST_EXPECT_bss := 'exited with code 0'
 # execve runs example_rust, which exits with 1.
 PROGRAM_TEST_INIT_execve := execve
 PROGRAM_TEST_EXPECT_execve := 'exited with code 1'
-# waitpid waits for example_rust (see programs/waitpid).
-PROGRAM_TEST_INIT_waitpid := waitpid,example_rust
+# waitpid starts example_rust as its child and waits for it (see
+# programs/waitpid).
+PROGRAM_TEST_INIT_waitpid := waitpid
 PROGRAM_TEST_EXPECT_waitpid := 'exited with code 1' 'exited with code 0'
 PROGRAM_TEST_INIT_syscall_abi := syscall_abi
 PROGRAM_TEST_EXPECT_syscall_abi := 'exited with code 0'

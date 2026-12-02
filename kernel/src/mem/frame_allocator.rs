@@ -109,7 +109,7 @@ impl<A> FrameAllocatorSolution<A>
 where
     A: PlacementAlgorithm,
 {
-    #[cfg(test)]
+    /// The number of frames handed out.
     pub fn num_allocated(&self) -> usize {
         self.frames_allocated
     }
