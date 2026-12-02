@@ -1,3 +1,4 @@
+pub mod path;
 #[cfg(test)]
 pub mod read_only_test;
 pub mod tempfs;
