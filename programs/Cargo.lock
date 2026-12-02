@@ -196,6 +196,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "process_child"
+version = "0.1.0"
+dependencies = [
+ "kidneyos-syscalls",
+]
+
+[[package]]
+name = "process_model"
+version = "0.1.0"
+dependencies = [
+ "kidneyos-syscalls",
+]
+
+[[package]]
 name = "prot_fault"
 version = "0.1.0"
 dependencies = [

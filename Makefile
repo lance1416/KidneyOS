@@ -290,6 +290,15 @@ PROGRAM_TESTS += pipe_eof
 PROGRAM_TEST_INIT_pipe_eof := pipe_eof
 PROGRAM_TEST_EXPECT_pipe_eof := 'exited with code 0'
 
+# The process model (WS-E): waitpid only on children, files closed at exit,
+# execve keeps the pid, and no frames leak over 200 processes (see
+# programs/process_model). It is init's first child, pid 2; its children print
+# "exited with code 0" too.
+PROGRAM_TESTS += process_model
+PROGRAM_TEST_INIT_process_model := process_model
+PROGRAM_TEST_EXPECT_process_model := 'Process 2 exited with code 0'
+PROGRAM_TEST_QEMU_FLAGS_process_model := -m 64M
+
 .PHONY: smoke-programs
 smoke-programs: $(DISK) $(RUST_PROGRAMS_DIR)/sse ## Boot with each user program test as init, and check its result
 	@# The sse test only tests something if the compiler used SSE.

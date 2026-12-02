@@ -105,5 +105,11 @@ PROGRAMS += $(RUST_PROGRAMS_DIR)/pipe_eof
 $(eval $(call rust-program,pipe_eof))
 programs: $(RUST_PROGRAMS_DIR)/pipe_eof
 
-# waitpid (WS-E) embeds example_rust's binary, so it has to be built after it.
+# process_model (WS-E) embeds process_child's binary, and waitpid embeds
+# example_rust's, so they have to be built after them.
+RUST_PROGRAMS += process_child process_model
+PROGRAMS += $(addprefix $(RUST_PROGRAMS_DIR)/,process_child process_model)
+$(foreach p,process_child process_model,$(eval $(call rust-program,$(p))))
+programs: $(addprefix $(RUST_PROGRAMS_DIR)/,process_child process_model)
+$(RUST_PROGRAMS_DIR)/process_model: $(RUST_PROGRAMS_DIR)/process_child
 $(RUST_PROGRAMS_DIR)/waitpid: $(RUST_PROGRAMS_DIR)/example_rust

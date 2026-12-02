@@ -14,6 +14,8 @@ members = [
     "frame_leak_round",
     "pipe_eof",
     "pipes",
+    "process_child",
+    "process_model",
     "prot_fault",
     "sse",
     "user_gp",
