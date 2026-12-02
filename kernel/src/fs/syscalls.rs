@@ -279,6 +279,8 @@ pub fn dup(fd: usize) -> Result<usize, Errno> {
     Ok(fd_result(pcb.fds.insert(file)?))
 }
 
+/// Makes `new` refer to the file of `old`, and returns `new` (as on Linux).
+/// A file that `new` referred to is closed first, unless it is `old`'s.
 pub fn dup2(old: usize, new: usize) -> Result<usize, Errno> {
     let (old, new) = (fd_arg(old)?, fd_arg(new)?);
     let me = process::current();
@@ -290,7 +292,7 @@ pub fn dup2(old: usize, new: usize) -> Result<usize, Errno> {
     if let Some(replaced) = replaced {
         put_file(replaced)?;
     }
-    Ok(0)
+    Ok(fd_result(new))
 }
 
 /// Writes the two new file descriptors to `fds`, an `int[2]` in C.

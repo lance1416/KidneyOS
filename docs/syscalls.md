@@ -35,6 +35,9 @@ The user-mode stubs (`syscalls/src/lib.rs`) return the result as it is: a
 C program checks for `< 0` (or for `-EFAULT` and so on), and there is no
 global `errno`.
 
+A call returns what it returns on Linux. For example, `dup2(old, new)`
+returns `new` (before December 2026 it returned 0).
+
 ## Numbers
 
 The numbers are those of i386 Linux, so that tools and tables for Linux

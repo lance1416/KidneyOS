@@ -111,7 +111,7 @@ extern "C" fn main() -> ! {
     // A process that exits closes its files: the pipe's reader gets EOF.
     let mut fds = [0; 2];
     check(10, kidneyos_syscalls::pipe(fds.as_mut_ptr()) == 0);
-    check(11, kidneyos_syscalls::dup2(fds[1], 9) == 0);
+    check(11, kidneyos_syscalls::dup2(fds[1], 9) == 9);
     check(12, kidneyos_syscalls::close(fds[1]) == 0);
     let child = spawn(b'p');
     check(13, kidneyos_syscalls::close(9) == 0);

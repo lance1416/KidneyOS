@@ -86,10 +86,12 @@ extern "C" fn main() -> ! {
     check(11, create(CHILD_PATH, CHILD_PROGRAM));
     let mut fds = [0; 2];
     check(12, kidneyos_syscalls::pipe(fds.as_mut_ptr()) == 0);
-    // KidneyOS's dup2 returns 0, not the new descriptor.
-    check(13, kidneyos_syscalls::dup2(fds[1], TIMES_FD) >= 0);
+    check(13, kidneyos_syscalls::dup2(fds[1], TIMES_FD) == TIMES_FD);
     let stop = kidneyos_syscalls::open(STOP_PATH, O_CREATE);
-    check(13, stop >= 0 && kidneyos_syscalls::dup2(stop, STOP_FD) >= 0);
+    check(
+        13,
+        stop >= 0 && kidneyos_syscalls::dup2(stop, STOP_FD) == STOP_FD,
+    );
 
     // The first call maps each page of the buffer. The page fault handler
     // enables interrupts, so the first write to a page could let the child

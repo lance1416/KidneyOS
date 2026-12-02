@@ -350,6 +350,11 @@ int64_t frames_in_use(void);
 
 int32_t dup(int32_t fd);
 
+/**
+ * Makes `new_fd` refer to the file of `old_fd`, and closes the file that
+ * `new_fd` referred to (unless it is the same). Returns `new_fd`, or
+ * `-errno`.
+ */
 int32_t dup2(int32_t old_fd, int32_t new_fd);
 
 int32_t pipe(int32_t *fds);

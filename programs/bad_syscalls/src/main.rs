@@ -120,7 +120,7 @@ fn check_dup2() {
     let [reader, writer] = fds;
 
     // Onto itself: nothing happens, in particular it stays open.
-    check(14, dup2(reader, reader) >= 0);
+    check(14, dup2(reader, reader) == reader);
     check(15, write(writer, b"x".as_ptr(), 1) == 1);
     let mut byte = 0;
     check(16, read(reader, &raw mut byte, 1) == 1);
@@ -128,7 +128,7 @@ fn check_dup2() {
     // Onto another open descriptor: that one is closed, not the source.
     let other = dup(writer);
     check(17, other >= 0);
-    check(18, dup2(reader, other) >= 0);
+    check(18, dup2(reader, other) == other);
     check(19, write(writer, b"y".as_ptr(), 1) == 1);
     check(20, read(reader, &raw mut byte, 1) == 1 && byte == b'y');
     check(21, write(writer, b"z".as_ptr(), 1) == 1);
@@ -175,7 +175,7 @@ fn check_dup2_bounds() {
     // Past the largest descriptor, and negative.
     check(28, is_error(dup2(0, 1024), Errno::EBADF));
     check(29, is_error(dup2(0, -1), Errno::EBADF));
-    check(30, dup2(0, 1023) == 0 && close(1023) == 0);
+    check(30, dup2(0, 1023) == 1023 && close(1023) == 0);
 }
 
 fn check_zero_length() {

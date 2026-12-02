@@ -418,6 +418,9 @@ mod stubs {
         result_i32(unsafe { syscall1(SYS_DUP, arg_i32(fd)) })
     }
 
+    /// Makes `new_fd` refer to the file of `old_fd`, and closes the file that
+    /// `new_fd` referred to (unless it is the same). Returns `new_fd`, or
+    /// `-errno`.
     #[unsafe(no_mangle)]
     pub extern "C" fn dup2(old_fd: i32, new_fd: i32) -> i32 {
         // SAFETY: The kernel checks each pointer argument against the
