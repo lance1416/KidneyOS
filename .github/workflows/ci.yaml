@@ -1,9 +1,9 @@
 # Every job only orchestrates: the work itself is done by make targets, so
-# `make check` (plus `make smoke-test smoke-programs`,
-# `make KIDNEYOS_TEST=<test> smoke-test` for each test,
-# `make PROFILE=release smoke-test` and `make docs`) locally
-# runs the same checks as this workflow. Setup shared by the jobs is in
-# .github/actions/setup.
+# the full gate of docs/testing.md (`make check`, `git diff --exit-code`,
+# `make smoke-test smoke-programs`, `make KIDNEYOS_TEST=<test> smoke-test`
+# for every test, `make ktest`, `make PROFILE=release smoke-test` and
+# `make PROFILE=release ktest`) plus `make docs` locally runs the same checks
+# as this workflow. Setup shared by the jobs is in .github/actions/setup.
 name: CI
 
 on:
@@ -80,7 +80,7 @@ jobs:
     name: Boot in QEMU
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
@@ -106,10 +106,22 @@ jobs:
           make KIDNEYOS_TEST=protfault smoke-test
       - name: Check that bad system calls fail cleanly
         run: make KIDNEYOS_TEST=badsyscall smoke-test
+      - name: Check that sleeping threads wake in order
+        run: make KIDNEYOS_TEST=sleep smoke-test
+      - name: Check printing from interrupt and exception handlers
+        run: make KIDNEYOS_TEST=printstorm smoke-test
+      - name: Check the ATA driver on a second disk
+        run: make KIDNEYOS_TEST=ata smoke-test
+      - name: Run the kernel tests
+        run: make ktest
       # Optimizations can turn undefined behaviour in the kernel into wrong
       # results that a debug build doesn't show.
       - name: Boot a release build
         run: make PROFILE=release smoke-test
+      # The runner fails on an empty test list, so this also checks that the
+      # release build (with LTO) keeps every registered kernel test.
+      - name: Run the kernel tests in a release build
+        run: make PROFILE=release ktest
 
   docs:
     name: Build the docs
