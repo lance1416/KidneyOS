@@ -568,3 +568,11 @@ fn unlinked_file_is_freed_when_closed() {
         Errno::ENOENT
     );
 }
+
+#[test]
+#[should_panic = "dropped without fs::put_file"]
+fn dropped_regular_file_is_a_bug() {
+    let (mut root, _) = setup();
+    let file = create(&mut root, "/file", b"");
+    drop(file);
+}

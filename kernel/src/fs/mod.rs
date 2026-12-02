@@ -47,6 +47,9 @@ fn read_all(file: &OpenFile) -> Result<Vec<u8>> {
 ///
 /// It takes the root file system lock, so the caller must not hold it, or
 /// any lock below it (a PCB lock, for example).
+///
+/// A plain drop of the last `Arc` of a regular file is a bug (a debug build
+/// panics, see `Drop for OpenFile`), but it never sleeps.
 pub fn put_file(file: Arc<OpenFile>) -> Result<()> {
     match Arc::into_inner(file) {
         Some(file @ OpenFile::Regular { .. }) => root_filesystem().lock().close(file),

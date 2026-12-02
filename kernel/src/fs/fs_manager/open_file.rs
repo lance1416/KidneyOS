@@ -83,6 +83,20 @@ impl OpenFile {
     }
 }
 
+impl Drop for OpenFile {
+    fn drop(&mut self) {
+        // A regular file must go to `RootFileSystem::close` (through
+        // `fs::put_file`), which doesn't drop it. A drop instead would leak
+        // the file system's handle. (A drop never closes the file itself:
+        // that needs the root file system lock, a sleep lock, and the drop
+        // may come under a spinlock.)
+        debug_assert!(
+            !matches!(self, Self::Regular { .. }),
+            "a regular file was dropped without fs::put_file"
+        );
+    }
+}
+
 /// The parts of an open regular file (not a directory).
 fn regular_file(file: &OpenFile) -> Result<(FileSystemID, OpenFileId, &AtomicU64)> {
     match file {
@@ -97,11 +111,14 @@ impl RootFileSystem {
     ///
     /// If this returns an error, the file is still closed (as on Linux).
     pub fn close(&mut self, file: OpenFile) -> Result<()> {
-        if let OpenFile::Regular { fs, id, .. } = file {
-            return self.file_systems.get_mut(fs).close(id);
-        }
-        // Pipe ends are released when they are dropped.
-        Ok(())
+        let OpenFile::Regular { fs, id, .. } = file else {
+            // Pipe ends are released when they are dropped.
+            return Ok(());
+        };
+        // Closed here: not dropped (see `Drop for OpenFile`). Its fields
+        // need no drop.
+        core::mem::forget(file);
+        self.file_systems.get_mut(fs).close(id)
     }
 
     /// Reads from a regular file at its offset, and moves the offset. Other
