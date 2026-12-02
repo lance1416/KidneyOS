@@ -3,7 +3,7 @@ pub mod read_only_test;
 pub mod tempfs;
 
 use crate::user_program::syscall::{self, Errno};
-use alloc::{borrow::Cow, format, string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 
 pub type INodeNum = u32;
 pub type Path = str;
@@ -18,7 +18,7 @@ pub trait FileHandle: core::fmt::Debug + Send + Sync {
     fn inode(&self) -> INodeNum;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// directory entry not found
     NotFound,
@@ -61,13 +61,27 @@ pub enum Error {
     /// The buffer is too small for the result (for example, for one
     /// directory entry).
     BufferTooSmall,
-    /// Error accessing underlying storage device
+    /// A file name or a symbolic link is too long.
+    NameTooLong,
+    /// An argument is not valid (for example, an empty name or a name that
+    /// contains `/`).
+    InvalidArgument,
+    /// The underlying storage device failed.
+    Io,
+    /// The data on the device is not a valid file system. The text says
+    /// what is wrong with it.
+    Corrupt(&'static str),
+    /// Error accessing underlying storage device.
+    ///
+    /// Deprecated: use [`Error::Io`] or [`Error::Corrupt`], which don't
+    /// allocate. Only `fs_manager.rs` still uses it; it goes when that file
+    /// is split.
     IO(String),
 }
 
 impl From<crate::block::block_error::BlockError> for Error {
-    fn from(value: crate::block::block_error::BlockError) -> Self {
-        Self::IO(format!("{value}"))
+    fn from(_: crate::block::block_error::BlockError) -> Self {
+        Self::Io
     }
 }
 
@@ -96,6 +110,10 @@ impl core::fmt::Display for Error {
             }
             Self::PipeClosed => write!(f, "write to closed pipe"),
             Self::BufferTooSmall => write!(f, "buffer too small"),
+            Self::NameTooLong => write!(f, "name too long"),
+            Self::InvalidArgument => write!(f, "invalid argument"),
+            Self::Io => write!(f, "I/O error"),
+            Self::Corrupt(what) => write!(f, "corrupt file system: {what}"),
             Self::IO(s) => write!(f, "I/O error: {s}"),
         }
     }
@@ -126,12 +144,36 @@ impl From<Error> for Errno {
             Error::HardLinkBetweenFileSystems => Errno::EXDEV,
             Error::PipeClosed => Errno::EPIPE,
             Error::BufferTooSmall => Errno::EINVAL,
+            Error::NameTooLong => Errno::ENAMETOOLONG,
+            Error::InvalidArgument => Errno::EINVAL,
+            Error::Io | Error::Corrupt(_) => Errno::EIO,
             Error::IO(_) => Errno::EIO,
         }
     }
 }
 
 pub type Result<T> = core::result::Result<T, Error>;
+
+/// The longest name of one directory entry, in bytes (Linux's `NAME_MAX`).
+pub const NAME_MAX: usize = 255;
+
+/// The longest target of a symbolic link, in bytes (Linux's `PATH_MAX - 1`).
+pub const SYMLINK_MAX: usize = 4095;
+
+/// Checks that `name` can be the name of a directory entry: it is not empty,
+/// not `.` or `..`, has no `/` and is at most [`NAME_MAX`] bytes long.
+///
+/// The kernel checks names before it calls a [`FileSystem`], but a file
+/// system may call this again so that a bad name never makes it panic.
+pub fn check_name(name: &Path) -> Result<()> {
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Err(Error::InvalidArgument);
+    }
+    if name.len() > NAME_MAX {
+        return Err(Error::NameTooLong);
+    }
+    Ok(())
+}
 
 /// File or directory information, as returned by stat.
 #[derive(Debug, Clone)]

@@ -5,6 +5,7 @@ use std::println;
 
 use crate::vfs::{
     DirEntries, Error, FileInfo, INodeNum, INodeType, OwnedPath, Path, Result, SimpleFileSystem,
+    check_name,
 };
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::cmp::min;
@@ -93,7 +94,6 @@ impl Default for TempFS {
     }
 }
 
-const NO_INODE: &str = "Couldn't find inode — either kernel is using filesystem incorrectly or we freed an inode when we shouldn't have.";
 impl TempFS {
     pub fn new() -> TempFS {
         let root = TempINode::empty_directory();
@@ -104,11 +104,38 @@ impl TempFS {
             inode_counter: 1,
         }
     }
-    fn get_inode(&self, inode: INodeNum) -> &TempINode {
-        self.inodes.get(&inode).expect(NO_INODE)
+    fn get_inode(&self, inode: INodeNum) -> Result<&TempINode> {
+        self.inodes.get(&inode).ok_or(Error::NotFound)
     }
-    fn get_inode_mut(&mut self, inode: INodeNum) -> &mut TempINode {
-        self.inodes.get_mut(&inode).expect(NO_INODE)
+    fn get_inode_mut(&mut self, inode: INodeNum) -> Result<&mut TempINode> {
+        self.inodes.get_mut(&inode).ok_or(Error::NotFound)
+    }
+    /// The directory `inode`, if it exists, is a directory and has not been
+    /// removed.
+    fn live_dir(&self, inode: INodeNum) -> Result<&TempDirectory> {
+        let inode = self.get_inode(inode)?;
+        let TempINodeData::Directory(dir) = &inode.data else {
+            return Err(Error::NotDirectory);
+        };
+        if inode.nlink == 0 {
+            // this directory has been rmdir'd
+            return Err(Error::NotFound);
+        }
+        Ok(dir)
+    }
+    fn live_dir_mut(&mut self, inode: INodeNum) -> Result<&mut TempDirectory> {
+        self.live_dir(inode)?;
+        match &mut self.get_inode_mut(inode)?.data {
+            TempINodeData::Directory(dir) => Ok(dir),
+            _ => Err(Error::NotDirectory),
+        }
+    }
+    fn file_mut(&mut self, inode: INodeNum) -> Result<&mut TempFile> {
+        match &mut self.get_inode_mut(inode)?.data {
+            TempINodeData::File(f) => Ok(f),
+            TempINodeData::Directory(_) => Err(Error::IsDirectory),
+            TempINodeData::Link(_) => Err(Error::InvalidArgument),
+        }
     }
     fn add_inode(&mut self, inode: TempINode) -> INodeNum {
         loop {
@@ -120,56 +147,48 @@ impl TempFS {
         self.inodes.insert(self.inode_counter, inode);
         self.inode_counter
     }
+    /// Adds a new inode with the entry `name` in `parent`, after it checks
+    /// the name and that `parent` is a live directory without `name`.
+    fn add_entry(&mut self, parent: INodeNum, name: &Path, inode: TempINode) -> Result<INodeNum> {
+        check_name(name)?;
+        if self.live_dir(parent)?.contains(name) {
+            return Err(Error::Exists);
+        }
+        let inode_num = self.add_inode(inode);
+        self.live_dir_mut(parent)?.add_entry(name.into(), inode_num);
+        Ok(inode_num)
+    }
     // performs either unlink or rmdir.
     fn unlink_or_rmdir(&mut self, parent: INodeNum, name: &Path, is_rmdir: bool) -> Result<()> {
-        if name.is_empty() {
-            panic!(
-                "Empty name passed to {}",
-                if is_rmdir { "rmdir" } else { "unlink" }
-            );
-        }
-        if name.contains('/') {
-            panic!("File name contains /");
-        }
-        let parent_inode = self.get_inode(parent);
-        let TempINodeData::Directory(parent_dir) = &parent_inode.data else {
-            panic!(
-                "Kernel should call stat to make sure this is a directory before removing something from it."
-            );
-        };
-        let inode_num = parent_dir.inode_by_name(name).ok_or(Error::NotFound)?;
+        check_name(name)?;
+        let inode_num = self
+            .live_dir(parent)?
+            .inode_by_name(name)
+            .ok_or(Error::NotFound)?;
         let inode = self
-            .inodes
-            .get_mut(&inode_num)
-            .expect("inconsistent filesystem state — referenced inode doesn't exist");
+            .get_inode_mut(inode_num)
+            .map_err(|_| Error::Corrupt("directory entry of a free inode"))?;
         match &inode.data {
             TempINodeData::Directory(d) => {
                 if !is_rmdir {
-                    return Err(Error::NotDirectory);
+                    return Err(Error::IsDirectory);
                 }
                 if !d.is_empty() {
                     return Err(Error::NotEmpty);
                 }
             }
-            TempINodeData::File(_) => {
-                if is_rmdir {
-                    return Err(Error::NotDirectory);
-                }
-            }
-            TempINodeData::Link(_) => {
+            TempINodeData::File(_) | TempINodeData::Link(_) => {
                 if is_rmdir {
                     return Err(Error::NotDirectory);
                 }
             }
         }
-        assert!(inode.nlink > 0, "removing a file with 0 links");
-        inode.nlink -= 1;
-        let parent_inode = self.get_inode_mut(parent);
-        let TempINodeData::Directory(parent_dir) = &mut parent_inode.data else {
-            panic!("This should never happen due to check above.");
-        };
+        inode.nlink = inode
+            .nlink
+            .checked_sub(1)
+            .ok_or(Error::Corrupt("directory entry of an inode with no links"))?;
         // remove directory entry
-        parent_dir.remove(name);
+        self.live_dir_mut(parent)?.remove(name);
         // Note that we don't actually remove the inode from self.inodes here;
         // we do that in `release`, so that existing file handles can still access
         // the file until then.
@@ -196,33 +215,16 @@ impl SimpleFileSystem for TempFS {
         if DEBUG_TEMPFS {
             println!("tempfs: create in {parent:?}: {name}");
         }
-        if name.is_empty() {
-            panic!("Empty name passed to create");
-        }
-        if name.contains('/') {
-            panic!("File name contains /");
-        }
-        let parent_inode = self.get_inode_mut(parent);
-        if parent_inode.nlink == 0 {
-            // this directory has been rmdir'd
-            return Err(Error::NotDirectory);
-        }
-        let TempINodeData::Directory(parent_dir) = &mut parent_inode.data else {
-            panic!(
-                "Kernel should call stat to make sure this is a directory before creating a file in it."
-            );
-        };
-        let inode_num = parent_dir.inode_by_name(name).unwrap_or_else(|| {
-            // create new file
-            let inode_num = self.add_inode(TempINode::empty_file());
-            let parent_inode = self.get_inode_mut(parent);
-            let TempINodeData::Directory(parent_dir) = &mut parent_inode.data else {
-                panic!("should never happen due to check above");
+        check_name(name)?;
+        if let Some(inode_num) = self.live_dir(parent)?.inode_by_name(name) {
+            // open the existing entry, which must be a regular file
+            return match self.get_inode(inode_num)?.data {
+                TempINodeData::File(_) => Ok(inode_num),
+                TempINodeData::Directory(_) => Err(Error::IsDirectory),
+                TempINodeData::Link(_) => Err(Error::Exists),
             };
-            parent_dir.add_entry(name.into(), inode_num);
-            inode_num
-        });
-        Ok(inode_num)
+        }
+        self.add_entry(parent, name, TempINode::empty_file())
     }
     fn unlink(&mut self, parent: INodeNum, name: &Path) -> Result<()> {
         if DEBUG_TEMPFS {
@@ -240,18 +242,15 @@ impl SimpleFileSystem for TempFS {
         if DEBUG_TEMPFS {
             println!("tempfs: readdir {dir:?}");
         }
-        let inode = self.get_inode(dir);
-        let TempINodeData::Directory(dir) = &inode.data else {
-            panic!(
-                "Kernel should call stat to make sure this is a directory before calling readdir on it."
-            );
+        let TempINodeData::Directory(dir) = &self.get_inode(dir)?.data else {
+            return Err(Error::NotDirectory);
         };
         let mut entries = DirEntries::new();
         for (name, inode_num) in &dir.entries {
             let inode = self
                 .inodes
                 .get(inode_num)
-                .expect("tempfs consistency error — referencing free inode");
+                .ok_or(Error::Corrupt("directory entry of a free inode"))?;
             entries.add(*inode_num, inode.type_of(), name);
         }
         Ok(entries)
@@ -260,11 +259,8 @@ impl SimpleFileSystem for TempFS {
         if DEBUG_TEMPFS {
             println!("tempfs: release {inode_num}");
         }
-        let inode = self
-            .inodes
-            .get(&inode_num)
-            .expect("kernel should only call release on inodes it knows to exist");
-        if inode.nlink == 0 {
+        // The root is never freed, even if a bad caller makes its count 0.
+        if inode_num != ROOT_INO && self.inodes.get(&inode_num).is_some_and(|i| i.nlink == 0) {
             // we can safely remove the inode.
             self.inodes.remove(&inode_num);
         }
@@ -276,15 +272,11 @@ impl SimpleFileSystem for TempFS {
                 buf.len()
             );
         }
-        let inode = self.get_inode(file);
-        let TempINodeData::File(f) = &inode.data else {
-            panic!("Kernel should make sure this is a regular file before reading from it.");
-        };
-        if offset >= f.data.len() as u64 {
+        let f = self.file_mut(file)?;
+        let Some(offset) = usize::try_from(offset).ok().filter(|&o| o < f.data.len()) else {
             // can't read any data
             return Ok(0);
-        }
-        let offset = usize::try_from(offset).expect("offset < data.len() by check above");
+        };
         let read_len = min(buf.len(), f.data.len() - offset);
         buf[..read_len].copy_from_slice(&f.data[offset..offset + read_len]);
         Ok(read_len)
@@ -296,25 +288,23 @@ impl SimpleFileSystem for TempFS {
                 buf.len()
             );
         }
-        let inode = self.get_inode_mut(file);
-        let TempINodeData::File(f) = &mut inode.data else {
-            panic!("Kernel should make sure this is a regular file before writing to it.");
-        };
-        if offset > (isize::MAX as u64).saturating_sub(buf.len() as u64) {
-            // file data would exceed isize::MAX bytes
-            return Err(Error::NoSpace);
-        }
-        let offset = usize::try_from(offset).expect("offset <= isize::MAX by check above");
+        let f = self.file_mut(file)?;
+        // the file data must not exceed isize::MAX bytes
+        let offset = usize::try_from(offset)
+            .ok()
+            .filter(|&o| {
+                o.checked_add(buf.len())
+                    .is_some_and(|end| end <= isize::MAX as usize)
+            })
+            .ok_or(Error::NoSpace)?;
         // amount we need to grow the file by
         let grow_amount = (offset + buf.len()).saturating_sub(f.data.len());
         // return no space error if allocation failed
         f.data
             .try_reserve(grow_amount)
             .map_err(|_| Error::NoSpace)?;
-        for _ in 0..grow_amount {
-            // NOTE: files with holes will not perform well.
-            f.data.push(0);
-        }
+        // NOTE: files with holes will not perform well.
+        f.data.resize(f.data.len() + grow_amount, 0);
         f.data[offset..offset + buf.len()].copy_from_slice(buf);
         Ok(buf.len())
     }
@@ -322,93 +312,59 @@ impl SimpleFileSystem for TempFS {
         if DEBUG_TEMPFS {
             println!("tempfs: stat {file:?}");
         }
-        let inode = self.get_inode(file);
-        match &inode.data {
-            TempINodeData::Directory(d) => Ok(FileInfo {
-                r#type: INodeType::Directory,
-                inode: file,
-                nlink: inode.nlink.into(),
-                // pretend that each entry takes up 16 bytes (chosen arbitrarily)
-                size: d.entry_count() as u64 * 16,
-            }),
-            TempINodeData::File(f) => Ok(FileInfo {
-                r#type: INodeType::File,
-                inode: file,
-                nlink: inode.nlink.into(),
-                size: f.data.len() as u64,
-            }),
-            TempINodeData::Link(l) => Ok(FileInfo {
-                r#type: INodeType::Link,
-                inode: file,
-                nlink: inode.nlink.into(),
-                size: l.path.len() as u64,
-            }),
-        }
+        let inode = self.get_inode(file)?;
+        let (r#type, size) = match &inode.data {
+            // pretend that each entry takes up 16 bytes (chosen arbitrarily)
+            TempINodeData::Directory(d) => (INodeType::Directory, d.entry_count() as u64 * 16),
+            TempINodeData::File(f) => (INodeType::File, f.data.len() as u64),
+            TempINodeData::Link(l) => (INodeType::Link, l.path.len() as u64),
+        };
+        Ok(FileInfo {
+            r#type,
+            inode: file,
+            nlink: inode.nlink.into(),
+            size,
+        })
     }
     fn link(&mut self, source: INodeNum, parent: INodeNum, name: &Path) -> Result<()> {
         if DEBUG_TEMPFS {
             println!("tempfs: create link to {source:?} in {parent:?}: {name}",);
         }
-        // check for existence
-        let parent_inode = self.get_inode(parent);
-        let TempINodeData::Directory(parent_dir) = &parent_inode.data else {
-            panic!(
-                "Kernel should make sure parent is a directory via stat before creating a link in it."
-            );
-        };
-        if parent_inode.nlink == 0 {
-            // this directory has been rmdir'd
+        check_name(name)?;
+        let source_inode = self.get_inode(source)?;
+        if source_inode.nlink == 0 {
+            // the source was removed while it was open
             return Err(Error::NotFound);
         }
-        if parent_dir.contains(name) {
+        if matches!(source_inode.data, TempINodeData::Directory(_)) {
+            // hard links to directories would make loops in the tree
+            return Err(Error::IsDirectory);
+        }
+        if self.live_dir(parent)?.contains(name) {
             return Err(Error::Exists);
         }
         // increment link count
-        let source_inode = self.get_inode_mut(source);
+        let source_inode = self.get_inode_mut(source)?;
         source_inode.nlink = source_inode
             .nlink
             .checked_add(1)
             .ok_or(Error::TooManyLinks)?;
         // insert directory entry
-        let parent_inode = self.get_inode_mut(parent);
-        let TempINodeData::Directory(parent_dir) = &mut parent_inode.data else {
-            panic!("Should never happen since we did this check above.");
-        };
-        parent_dir.add_entry(name.into(), source);
+        self.live_dir_mut(parent)?.add_entry(name.into(), source);
         Ok(())
     }
     fn symlink(&mut self, link: &Path, parent: INodeNum, name: &Path) -> Result<INodeNum> {
         if DEBUG_TEMPFS {
             println!("tempfs: create symlink to {link} in {parent:?}: {name}",);
         }
-        // check for existence
-        let parent_inode = self.get_inode(parent);
-        let TempINodeData::Directory(parent_dir) = &parent_inode.data else {
-            panic!(
-                "Kernel should make sure parent is a directory via stat before creating a symlink in it."
-            );
-        };
-        if name.is_empty() || link.is_empty() {
-            panic!("Empty path passed to symlink.");
-        }
-        if name.contains('/') {
-            panic!("File name contains /");
-        }
-        if parent_inode.nlink == 0 {
-            // this directory has been rmdir'd
+        if link.is_empty() {
+            // as on Linux
             return Err(Error::NotFound);
         }
-        if parent_dir.contains(name) {
-            return Err(Error::Exists);
+        if link.len() > crate::vfs::SYMLINK_MAX {
+            return Err(Error::NameTooLong);
         }
-        let link_inode = TempINode::link_to(link.into());
-        let link_inode_num = self.add_inode(link_inode);
-        let parent_inode = self.get_inode_mut(parent);
-        let TempINodeData::Directory(parent_dir) = &mut parent_inode.data else {
-            panic!("Should never happen since we did this check above.");
-        };
-        parent_dir.add_entry(name.into(), link_inode_num);
-        Ok(link_inode_num)
+        self.add_entry(parent, name, TempINode::link_to(link.into()))
     }
     fn readlink_no_alloc<'a>(
         &mut self,
@@ -418,76 +374,38 @@ impl SimpleFileSystem for TempFS {
         if DEBUG_TEMPFS {
             println!("tempfs: readlink {link:?} (buf len = {})", buf.len());
         }
-        let inode = self.get_inode(link);
-        let TempINodeData::Link(link) = &inode.data else {
-            panic!(
-                "Kernel should use stat to make sure this is a link before calling readlink on it."
-            );
+        let TempINodeData::Link(link) = &self.get_inode(link)?.data else {
+            return Err(Error::NotLink);
         };
-        if buf.len() < link.path.len() {
+        let Some(buf) = buf.get_mut(..link.path.len()) else {
             return Ok(None);
-        }
-        buf[..link.path.len()].copy_from_slice(link.path.as_bytes());
-        Ok(Some(core::str::from_utf8(&buf[..link.path.len()]).expect(
-            "should be valid UTF-8 since it was copied from a str",
-        )))
+        };
+        buf.copy_from_slice(link.path.as_bytes());
+        Ok(Some(
+            core::str::from_utf8(buf).map_err(|_| Error::Corrupt("bad UTF-8"))?,
+        ))
     }
     fn truncate(&mut self, file: INodeNum, size: u64) -> Result<()> {
         if DEBUG_TEMPFS {
             println!("tempfs: truncate {file:?} to {size} bytes");
         }
-        let inode = self.get_inode_mut(file);
-        let TempINodeData::File(file) = &mut inode.data else {
-            panic!(
-                "Kernel should use stat to make sure this is a file before calling truncate on it."
-            );
-        };
-        if size <= file.data.len() as u64 {
-            // shrink file
-            file.data
-                .truncate(usize::try_from(size).expect("size <= data.len() by check above"));
-        } else {
-            // grow file
-            let size: usize = size.try_into().map_err(|_| Error::NoSpace)?;
-            let grow_by = size - file.data.len();
-            file.data.try_reserve(grow_by).map_err(|_| Error::NoSpace)?;
-            for _ in 0..grow_by {
-                file.data.push(0);
-            }
-        }
+        let file = self.file_mut(file)?;
+        let size = usize::try_from(size)
+            .ok()
+            .filter(|&size| size <= isize::MAX as usize)
+            .ok_or(Error::NoSpace)?;
+        // grow (with zeroes) or shrink the file
+        file.data
+            .try_reserve(size.saturating_sub(file.data.len()))
+            .map_err(|_| Error::NoSpace)?;
+        file.data.resize(size, 0);
         Ok(())
     }
     fn mkdir(&mut self, parent: INodeNum, name: &Path) -> Result<INodeNum> {
         if DEBUG_TEMPFS {
             println!("tempfs: mkdir in {parent:?}: {name}");
         }
-        if name.is_empty() {
-            panic!("mkdir called with empty name");
-        }
-        if name.contains('/') {
-            panic!("File name contains /");
-        }
-        let parent_inode = self.get_inode(parent);
-        let TempINodeData::Directory(parent_dir) = &parent_inode.data else {
-            panic!(
-                "Kernel should make sure parent is a directory before making a directory in it."
-            );
-        };
-        if parent_inode.nlink == 0 {
-            // this directory has been rmdir'd
-            return Err(Error::NotDirectory);
-        }
-        if parent_dir.contains(name) {
-            return Err(Error::Exists);
-        }
-        let inode = TempINode::empty_directory();
-        let inode_num = self.add_inode(inode);
-        let parent_inode = self.get_inode_mut(parent);
-        let TempINodeData::Directory(parent_dir) = &mut parent_inode.data else {
-            panic!("This should never happen due to the check above");
-        };
-        parent_dir.add_entry(name.into(), inode_num);
-        Ok(inode_num)
+        self.add_entry(parent, name, TempINode::empty_directory())
     }
     fn sync(&mut self) -> Result<()> {
         // not applicable to in-memory filesystem
@@ -833,5 +751,120 @@ mod tests {
             read_file(&mut fs, &mut test_file).unwrap(),
             b"hello\0\0\0\0\0"
         );
+    }
+    // Calls that used to panic return an error (they are reachable from user
+    // space through the kernel).
+    #[test]
+    fn regular_file_as_parent() {
+        let mut fs = TempFS::new();
+        let mut file = create_path(&mut fs, "/f").unwrap();
+        assert_matches!(fs.create(&mut file, "x"), Err(Error::NotDirectory));
+        assert_matches!(fs.mkdir(&mut file, "x"), Err(Error::NotDirectory));
+        assert_matches!(fs.symlink("/f", &mut file, "x"), Err(Error::NotDirectory));
+        let mut source = create_path(&mut fs, "/g").unwrap();
+        assert_matches!(
+            fs.link(&mut source, &mut file, "x"),
+            Err(Error::NotDirectory)
+        );
+        assert_matches!(fs.unlink(&mut file, "x"), Err(Error::NotDirectory));
+        assert_matches!(fs.rmdir(&mut file, "x"), Err(Error::NotDirectory));
+        assert_matches!(fs.readdir(&mut file), Err(Error::NotDirectory));
+    }
+
+    #[test]
+    fn bad_names() {
+        let mut fs = TempFS::new();
+        let mut root = fs.open(fs.root()).unwrap();
+        for name in ["", ".", "..", "a/b", "/"] {
+            assert_matches!(fs.create(&mut root, name), Err(Error::InvalidArgument));
+            assert_matches!(fs.mkdir(&mut root, name), Err(Error::InvalidArgument));
+            assert_matches!(
+                fs.symlink("x", &mut root, name),
+                Err(Error::InvalidArgument)
+            );
+            assert_matches!(fs.unlink(&mut root, name), Err(Error::InvalidArgument));
+            assert_matches!(fs.rmdir(&mut root, name), Err(Error::InvalidArgument));
+        }
+        let long = "a".repeat(crate::vfs::NAME_MAX + 1);
+        assert_matches!(fs.create(&mut root, &long), Err(Error::NameTooLong));
+        fs.create(&mut root, &long[1..]).unwrap();
+        // an empty symlink target is ENOENT, as on Linux
+        assert_matches!(fs.symlink("", &mut root, "s"), Err(Error::NotFound));
+        let long_target = "a".repeat(crate::vfs::SYMLINK_MAX + 1);
+        assert_matches!(
+            fs.symlink(&long_target, &mut root, "s"),
+            Err(Error::NameTooLong)
+        );
+    }
+
+    #[test]
+    fn wrong_inode_type() {
+        let mut fs = TempFS::new();
+        mkdir_path(&mut fs, "/dir").unwrap();
+        create_path(&mut fs, "/file").unwrap();
+        symlink_path(&mut fs, "/file", "/link").unwrap();
+        let mut dir = open_path(&mut fs, "/dir").unwrap();
+        let mut file = open_path(&mut fs, "/file").unwrap();
+        let mut link = open_path(&mut fs, "/link").unwrap();
+        let mut buf = [0; 4];
+        assert_matches!(fs.read(&mut dir, 0, &mut buf), Err(Error::IsDirectory));
+        assert_matches!(fs.write(&mut dir, 0, &buf), Err(Error::IsDirectory));
+        assert_matches!(fs.truncate(&mut dir, 0), Err(Error::IsDirectory));
+        assert_matches!(fs.read(&mut link, 0, &mut buf), Err(Error::InvalidArgument));
+        assert_matches!(fs.readlink(&mut file, &mut buf), Err(Error::NotLink));
+        assert_matches!(fs.readlink(&mut dir, &mut buf), Err(Error::NotLink));
+        // hard links to directories are not allowed
+        assert_matches!(link_path(&mut fs, "/dir", "/dir2"), Err(Error::IsDirectory));
+        // unlink of a directory is EISDIR, rmdir of a file ENOTDIR
+        assert_matches!(unlink_path(&mut fs, "/dir"), Err(Error::IsDirectory));
+        assert_matches!(rmdir_path(&mut fs, "/file"), Err(Error::NotDirectory));
+        assert_matches!(rmdir_path(&mut fs, "/link"), Err(Error::NotDirectory));
+        // creating an existing directory doesn't open it as a file
+        assert_matches!(create_path(&mut fs, "/dir"), Err(Error::IsDirectory));
+        assert_matches!(create_path(&mut fs, "/link"), Err(Error::Exists));
+        assert_eq!(fs.stat(&dir).unwrap().r#type, INodeType::Directory);
+    }
+
+    #[test]
+    fn removed_or_missing_inodes() {
+        let mut fs = TempFS::new();
+        mkdir_path(&mut fs, "/dir").unwrap();
+        let mut dir = open_path(&mut fs, "/dir").unwrap();
+        let mut file = create_path(&mut fs, "/file").unwrap();
+        rmdir_path(&mut fs, "/dir").unwrap();
+        // the handle is still open, but nothing can be made in it
+        assert_matches!(fs.create(&mut dir, "x"), Err(Error::NotFound));
+        assert_matches!(fs.mkdir(&mut dir, "x"), Err(Error::NotFound));
+        assert_matches!(fs.symlink("x", &mut dir, "y"), Err(Error::NotFound));
+        assert_matches!(fs.link(&mut file, &mut dir, "y"), Err(Error::NotFound));
+        // a removed file that is still open can't get a new link
+        unlink_path(&mut fs, "/file").unwrap();
+        let mut root = fs.open(fs.root()).unwrap();
+        assert_matches!(fs.link(&mut file, &mut root, "again"), Err(Error::NotFound));
+        fs.release(file.inode());
+        // file handles of freed inodes give errors, not panics
+        let mut buf = [0; 4];
+        assert_matches!(fs.read(&mut file, 0, &mut buf), Err(Error::NotFound));
+        assert_matches!(fs.write(&mut file, 0, &buf), Err(Error::NotFound));
+        assert_matches!(fs.stat(&file), Err(Error::NotFound));
+        assert_matches!(fs.readdir(&mut dir), Err(Error::NotFound));
+        // release of an unknown inode or of the root does nothing
+        fs.release(12345);
+        fs.release(fs.root());
+        assert!(fs.open(fs.root()).is_ok());
+    }
+
+    #[test]
+    fn huge_offsets() {
+        let mut fs = TempFS::new();
+        let mut file = create_path(&mut fs, "/file").unwrap();
+        let mut buf = [0; 4];
+        assert_eq!(fs.read(&mut file, u64::MAX, &mut buf).unwrap(), 0);
+        assert_matches!(fs.write(&mut file, u64::MAX, &buf), Err(Error::NoSpace));
+        assert_matches!(
+            fs.write(&mut file, isize::MAX as u64, &buf),
+            Err(Error::NoSpace)
+        );
+        assert_matches!(fs.truncate(&mut file, u64::MAX), Err(Error::NoSpace));
     }
 }
