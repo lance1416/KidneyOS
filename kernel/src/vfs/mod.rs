@@ -3,6 +3,7 @@ pub mod path;
 pub mod read_only_test;
 pub mod tempfs;
 
+use crate::block::block_error::BlockError;
 use crate::user_program::syscall::{self, Errno};
 use alloc::{borrow::Cow, string::String, vec::Vec};
 
@@ -67,8 +68,11 @@ pub enum Error {
     /// An argument is not valid (for example, an empty name or a name that
     /// contains `/`).
     InvalidArgument,
-    /// The underlying storage device failed.
+    /// An I/O error that is not from a block device (for example, the
+    /// console).
     Io,
+    /// The block device under the file system failed.
+    Block(BlockError),
     /// The data on the device is not a valid file system. The text says
     /// what is wrong with it.
     Corrupt(&'static str),
@@ -77,9 +81,17 @@ pub enum Error {
     NotPermitted,
 }
 
-impl From<crate::block::block_error::BlockError> for Error {
-    fn from(_: crate::block::block_error::BlockError) -> Self {
-        Self::Io
+impl From<BlockError> for Error {
+    fn from(error: BlockError) -> Self {
+        match error {
+            // The file system gave a block number that the device doesn't
+            // have.
+            BlockError::SectorOutOfBounds => {
+                Self::Corrupt("a block number is past the end of the device")
+            }
+            BlockError::ReadOnly => Self::ReadOnlyFS,
+            _ => Self::Block(error),
+        }
     }
 }
 
@@ -111,6 +123,7 @@ impl core::fmt::Display for Error {
             Self::NameTooLong => write!(f, "name too long"),
             Self::InvalidArgument => write!(f, "invalid argument"),
             Self::Io => write!(f, "I/O error"),
+            Self::Block(error) => write!(f, "{error}"),
             Self::Corrupt(what) => write!(f, "corrupt file system: {what}"),
             Self::NotPermitted => write!(f, "operation not permitted"),
         }
@@ -145,6 +158,7 @@ impl From<Error> for Errno {
             Error::NameTooLong => Errno::ENAMETOOLONG,
             Error::InvalidArgument => Errno::EINVAL,
             Error::Io | Error::Corrupt(_) => Errno::EIO,
+            Error::Block(error) => error.into(),
             Error::NotPermitted => Errno::EPERM,
         }
     }
@@ -594,5 +608,33 @@ impl<F: SimpleFileSystem> FileSystem for F {
     }
     fn sync(&mut self) -> Result<()> {
         SimpleFileSystem::sync(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_errors_keep_their_kind() {
+        assert_eq!(Errno::from(Error::from(BlockError::Timeout)), Errno::EIO);
+        assert_eq!(
+            Errno::from(Error::from(BlockError::DeviceNotFound)),
+            Errno::ENODEV
+        );
+        assert_eq!(Error::from(BlockError::ReadOnly), Error::ReadOnlyFS);
+        assert!(matches!(
+            Error::from(BlockError::SectorOutOfBounds),
+            Error::Corrupt(_)
+        ));
+        assert_eq!(
+            Error::from(BlockError::ReadError).to_string(),
+            "error reading from the block device"
+        );
+    }
+
+    #[test]
+    fn not_permitted_is_eperm() {
+        assert_eq!(Errno::from(Error::NotPermitted), Errno::EPERM);
     }
 }
