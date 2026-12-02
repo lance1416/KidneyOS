@@ -133,7 +133,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     let kernel_threads: &[ThreadFunction] = match TEST {
         Some("sleep") => &[timer::sleep_test::long, timer::sleep_test::short],
         Some("printstorm") => &[preemption_test, preemption_test, printstorm_test],
-        Some("ktest") => &[ktest::run],
+        Some("ktest") => &[ktest::run, super::ktests::context_switch_partner],
         _ => &[preemption_test, preemption_test],
     };
     start_kernel(page_manager, INIT_PROGRAMS, kernel_threads)
