@@ -161,7 +161,10 @@ mod tests {
     fn the_table_is_full_at_the_limit() {
         let mut table = FdTable::new();
         for fd in 0..MAX_OPEN_FILES {
-            assert_eq!(table.insert(file(0)), Ok(fd as FileDescriptor));
+            assert_eq!(
+                table.insert(file(0)),
+                Ok(FileDescriptor::try_from(fd).unwrap())
+            );
         }
         assert_eq!(table.insert(file(0)), Err(Errno::EMFILE));
         table.remove(7).unwrap();

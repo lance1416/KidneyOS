@@ -93,7 +93,7 @@ mod tests {
         let mut id = [0; BLOCK_SECTOR_SIZE];
         // "QEMU HARDDISK" byte-swapped, padded with spaces.
         let mut model = *b"QEMU HARDDISK                           ";
-        for word in model.chunks_exact_mut(2) {
+        for word in model.as_chunks_mut::<2>().0 {
             word.swap(0, 1);
         }
         id[54..94].copy_from_slice(&model);

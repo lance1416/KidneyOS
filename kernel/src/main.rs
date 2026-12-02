@@ -1,5 +1,12 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
+// The host test build has no kernel entry point, so the code that only the
+// entry point reaches (boot, interrupt handlers, system calls) is unused
+// there. The kernel target's build checks for dead code.
+#![cfg_attr(
+    test,
+    allow(dead_code, reason = "the host test build has no kernel entry point")
+)]
 
 // First, so that the other modules can use its `kernel_test!` macro.
 #[macro_use]

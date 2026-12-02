@@ -244,7 +244,7 @@ mod tests {
 
     fn info(buffer: &Buffer) -> &Info {
         // SAFETY: The buffer starts with an Info and is 8-byte aligned.
-        unsafe { &*buffer.0.as_ptr().cast::<Info>() }
+        unsafe { &*core::ptr::from_ref(buffer).cast::<Info>() }
     }
 
     fn memory_map_payload(entries: &[(u64, u64, u32)]) -> Vec<u8> {

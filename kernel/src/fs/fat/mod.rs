@@ -542,7 +542,7 @@ mod test {
         for sector in sectors {
             let mut data = [0; BLOCK_SECTOR_SIZE];
             fat.block.read(sector, &mut data).unwrap();
-            for entry in data.chunks_exact_mut(32) {
+            for entry in data.as_chunks_mut::<32>().0 {
                 let attr = entry[11];
                 // a used short entry of a file (not a long name part, a
                 // volume label or a directory)
@@ -658,7 +658,7 @@ mod test {
 
     /// The byte at `offset` in the file that `unaligned_reads` writes.
     fn pattern(offset: usize) -> u8 {
-        (offset * 7 + offset / 512 * 3) as u8
+        (offset * 7 + offset / 512 * 3).to_le_bytes()[0]
     }
 
     /// Reads that start and end inside sectors and clusters. The test images

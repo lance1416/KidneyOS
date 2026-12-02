@@ -433,7 +433,7 @@ mod tests {
         name: &str,
     ) -> Result<INodeNum> {
         let entries = fs.readdir(parent)?;
-        for entry in entries.into_iter() {
+        for entry in &entries {
             if entry.name == name {
                 return Ok(entry.inode);
             }
