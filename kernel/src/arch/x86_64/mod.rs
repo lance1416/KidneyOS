@@ -11,6 +11,8 @@
 #[cfg(target_os = "none")]
 mod boot;
 mod context;
+#[cfg(target_os = "none")]
+mod cpu;
 mod gdt;
 #[cfg(target_os = "none")]
 mod idt;

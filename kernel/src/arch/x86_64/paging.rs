@@ -277,30 +277,36 @@ pub fn take_largest_region() -> PhysRegion {
 /// Mapping memory at `virt` must not change what any existing pointer refers
 /// to.
 pub unsafe fn map_fresh_page(virt: u64) -> bool {
+    let flags = PageFlags {
+        write: true,
+        user: false,
+        exec: false,
+    };
+    // SAFETY: Per the caller.
+    unsafe { map_fresh_frame(virt, flags) }.is_some()
+}
+
+/// Maps a fresh, zeroed frame at the page containing `virt` in the kernel's
+/// page tables, with `flags`, and returns the frame's physical address.
+/// Returns `None` if the page is already mapped or there is no free memory.
+///
+/// # Safety
+///
+/// Mapping memory at `virt` must not change what any existing pointer refers
+/// to.
+pub unsafe fn map_fresh_frame(virt: u64, flags: PageFlags) -> Option<u64> {
     let page = virt - virt % PAGE_SIZE;
     let mut kernel_pages = KERNEL_PAGES.lock();
-    let Some(KernelPages(pages)) = kernel_pages.as_mut() else {
-        return false;
-    };
+    let KernelPages(pages) = kernel_pages.as_mut()?;
     if pages.is_mapped(page) {
-        return false;
+        return None;
     }
-    let Some(frame) = FRAMES.lock().allocate() else {
-        return false;
-    };
+    let frame = FRAMES.lock().allocate()?;
     // SAFETY: The frame was free, and the page wasn't mapped.
     unsafe {
         (phys_to_virt(frame) as *mut u8).write_bytes(0, PAGE_FRAME_SIZE);
-        pages.map_flags(
-            frame,
-            page,
-            PageFlags {
-                write: true,
-                user: false,
-                exec: false,
-            },
-        );
+        pages.map_flags(frame, page, flags);
         core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack, preserves_flags));
     }
-    true
+    Some(frame)
 }

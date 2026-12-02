@@ -2,7 +2,7 @@
 //! (`KIDNEYOS_TEST`).
 
 use super::{
-    gdt,
+    cpu, gdt,
     idt::{self, TrapFrame},
     paging::{self, phys_to_virt},
 };
@@ -24,6 +24,7 @@ use kidneyos_shared::{
     console,
     mem::regions::PhysRegion,
     multiboot2::{EXPECTED_MAGIC, Info, InfoTag},
+    paging::PageFlags,
     println,
     serial::{inb, outb},
 };
@@ -36,6 +37,9 @@ const TEST: Option<&str> = ktest::TEST;
 /// faults, and the page fault handler maps a page there. It must be canonical
 /// (bit 47 clear in the lower half), or the write raises #GP instead.
 const PAGE_FAULT_TEST_ADDRESS: u64 = 0x0000_0BAD_BEEF_0128;
+
+/// The user address where `KIDNEYOS_TEST=smep` puts a `ret` instruction.
+const SMEP_TEST_ADDRESS: usize = 0x0000_05EE_0000;
 
 /// Called by `_start` in boot.s, in long mode, with the multiboot2 magic and
 /// the physical address of the multiboot2 boot information.
@@ -93,9 +97,14 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     // else in use are in the kernel image.
     unsafe { paging::init_kernel_page_tables(&memory) };
 
+    // SAFETY: The kernel page tables are loaded, and they map no kernel code
+    // in a user page.
+    unsafe { cpu::enable_protections() };
+
     match TEST {
         None => {}
         Some("pagefault") => page_fault_test(),
+        Some("smep") => smep_test(),
         // Their kernel threads start below.
         Some("sleep" | "printstorm" | "ktest" | "sleeplock") => {}
         // The IDE driver's thread runs it, see drivers/ata/ata_core.rs.
@@ -205,6 +214,38 @@ fn page_fault_test() {
     };
     assert_eq!(value, 0x1234_5678);
     println!("KIDNEYOS_TEST=pagefault: passed, read back {value:#X} after the page fault");
+}
+
+/// `KIDNEYOS_TEST=smep`: maps a user page that holds a `ret` instruction,
+/// and calls it. With SMEP on, the call is a page fault (an instruction fetch
+/// from a user page, error code bit 4) that nothing handles, so the kernel
+/// panics: that is the pass. If the call returns, the kernel ran user code,
+/// and the test fails.
+fn smep_test() {
+    // A CPU without SMEP can't pass, even by accident.
+    assert!(
+        cpu::cr4() & cpu::CR4_SMEP != 0,
+        "KIDNEYOS_TEST=smep: failed: SMEP is off"
+    );
+    let flags = PageFlags {
+        write: false,
+        user: true,
+        exec: true,
+    };
+    // SAFETY: Nothing uses this address.
+    let frame = unsafe { paging::map_fresh_frame(SMEP_TEST_ADDRESS as u64, flags) }
+        .expect("KIDNEYOS_TEST=smep: no memory for the test page");
+    // SAFETY: The frame is fresh, only this page maps it, and the direct map
+    // maps it writable.
+    unsafe { (phys_to_virt(frame) as *mut u8).write(0xC3) }; // ret
+    println!("KIDNEYOS_TEST=smep: calling user code at {SMEP_TEST_ADDRESS:#X}");
+
+    // SAFETY: The page holds `ret`, so if the CPU runs it, the call returns
+    // at once and changes nothing.
+    let user_code = unsafe { core::mem::transmute::<usize, extern "C" fn()>(SMEP_TEST_ADDRESS) };
+    user_code();
+    println!("KIDNEYOS_TEST=smep: failed: the kernel ran code from a user page");
+    crate::ktest::exit_qemu(crate::ktest::QemuExitCode::Failure);
 }
 
 static PREEMPTION_TEST_THREADS: AtomicUsize = AtomicUsize::new(0);

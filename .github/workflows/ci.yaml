@@ -114,6 +114,10 @@ jobs:
         run: make KIDNEYOS_TEST=ata smoke-test
       - name: Check that sleeping with a spinlock held panics
         run: make KIDNEYOS_TEST=sleeplock smoke-test
+      - name: Check that the kernel can't run code from a user page (SMEP)
+        run: |
+          make KIDNEYOS_TEST=smep smoke-test
+          make PROFILE=release KIDNEYOS_TEST=smep smoke-test
       - name: Run the kernel tests
         run: make ktest
       # Optimizations can turn undefined behaviour in the kernel into wrong
