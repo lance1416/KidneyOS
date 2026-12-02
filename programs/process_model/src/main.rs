@@ -70,7 +70,7 @@ fn create(path: *const c_char, data: &[u8]) -> bool {
 /// Sets the mode of the next child (see `process_child`).
 fn set_mode(mode: u8) {
     let fd = kidneyos_syscalls::open(MODE_PATH, 0);
-    let written = kidneyos_syscalls::write(fd, &mode, 1);
+    let written = kidneyos_syscalls::write(fd, &raw const mode, 1);
     check(
         90,
         fd >= 0 && written == 1 && kidneyos_syscalls::close(fd) == 0,
@@ -88,7 +88,7 @@ fn spawn(mode: u8) -> i32 {
 /// Waits for `pid`, and returns what waitpid returned and the exit code.
 fn wait(pid: i32) -> (i32, i32) {
     let mut status = 0;
-    let waited = kidneyos_syscalls::waitpid(pid, &mut status, 0);
+    let waited = kidneyos_syscalls::waitpid(pid, &raw mut status, 0);
     (waited, (status >> 8) & 0xff)
 }
 

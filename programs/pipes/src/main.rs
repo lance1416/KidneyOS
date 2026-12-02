@@ -48,16 +48,14 @@ extern "C" fn main() -> ! {
     kidneyos_syscalls::close(read);
 
     // Should not be EPIPE
-    if kidneyos_syscalls::write(write, data.as_ptr(), data.len()) == Errno::EPIPE.to_result() as i32
-    {
+    if kidneyos_syscalls::write(write, data.as_ptr(), data.len()) == -i32::from(Errno::EPIPE) {
         kidneyos_syscalls::exit(0x300);
     }
 
     kidneyos_syscalls::close(other_read);
 
     // Should be EPIPE
-    if kidneyos_syscalls::write(write, data.as_ptr(), data.len()) != Errno::EPIPE.to_result() as i32
-    {
+    if kidneyos_syscalls::write(write, data.as_ptr(), data.len()) != -i32::from(Errno::EPIPE) {
         kidneyos_syscalls::exit(0x400);
     }
 

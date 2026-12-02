@@ -30,6 +30,30 @@ edition = "2024"
 [workspace.dependencies]
 kidneyos-syscalls.path = "../syscalls"
 
+# The kernel workspace's lints (see the root Cargo.toml), and the unsafe rules
+# of docs/modernization-plan.md: each member opts in with `[lints] workspace =
+# true`. `make clippy` denies warnings.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+allow_attributes_without_reason = "warn"
+borrow_as_ptr = "warn"
+cast_lossless = "warn"
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_ptr_alignment = "warn"
+explicit_into_iter_loop = "warn"
+explicit_iter_loop = "warn"
+missing_safety_doc = "warn"
+ptr_as_ptr = "warn"
+ptr_cast_constness = "warn"
+transmute_ptr_to_ptr = "warn"
+transmute_undefined_repr = "warn"
+undocumented_unsafe_blocks = "warn"
+unwrap_used = "warn"
+wildcard_imports = "warn"
+
 # Avoid eh_personality issues with these freestanding binaries.
 # https://os.phil-opp.com/freestanding-rust-binary/
 [profile.dev]

@@ -31,10 +31,15 @@ fn touch_stack_pages() -> bool {
     let page = |i: usize| (top - i * PAGE_SIZE) as *mut u8;
     for i in 0..PAGES {
         // SAFETY: The page is in the stack VMA, below anything in use.
-        unsafe { write_volatile(page(i), i as u8) };
+        unsafe { write_volatile(page(i), pattern(i)) };
     }
     // SAFETY: As above.
-    (0..PAGES).all(|i| unsafe { read_volatile(page(i)) } == i as u8)
+    (0..PAGES).all(|i| unsafe { read_volatile(page(i)) } == pattern(i))
+}
+
+/// What page `i` holds: the low byte of `i`.
+fn pattern(i: usize) -> u8 {
+    i.to_le_bytes()[0]
 }
 
 /// Counts this round, and returns how many rounds have run (this one too),

@@ -46,7 +46,7 @@ extern "C" fn main() -> ! {
         kidneyos_syscalls::exit(0x500);
     }
     let mut status: i32 = 0;
-    let waited = kidneyos_syscalls::waitpid(child, &mut status, 0);
+    let waited = kidneyos_syscalls::waitpid(child, &raw mut status, 0);
 
     if waited != child {
         kidneyos_syscalls::exit(0x100);

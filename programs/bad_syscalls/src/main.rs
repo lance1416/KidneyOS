@@ -82,7 +82,11 @@ fn check_mmap() {
     // The offset is a 64-bit argument, passed by value: it must not be
     // negative, and must be a whole number of pages.
     let addr = 0x1000_0000 as *mut c_void;
-    for (number, offset) in [(31, -(PAGE_SIZE as i64)), (32, 1), (33, i64::MIN)] {
+    for (number, offset) in [
+        (31, -(PAGE_SIZE.cast_signed() as i64)),
+        (32, 1),
+        (33, i64::MIN),
+    ] {
         let result = mmap(addr, PAGE_SIZE, PROT_READ, 0, fd, offset);
         check(number, is_mmap_error(result, Errno::EINVAL));
     }
@@ -98,13 +102,14 @@ fn check_getdents() {
     check(10, fd >= 0);
     let mut buffer = DirentBuffer([0; 256]);
     let size = buffer.0.len() - 1;
+    #[expect(clippy::cast_ptr_alignment, reason = "misaligned on purpose")]
     let misaligned = buffer.0.as_mut_ptr().wrapping_add(1).cast::<Dirent>();
     check(11, is_error(getdents(fd, misaligned, size), Errno::EINVAL));
     // Aligned, but in the kernel's half.
     let kernel = 0xFFFF_8000_0000_0000_usize as *mut Dirent;
     check(35, is_error(getdents(fd, kernel, size), Errno::EFAULT));
     // Too small for one entry.
-    let aligned = buffer.0.as_mut_ptr().cast::<Dirent>();
+    let aligned = (&raw mut buffer).cast::<Dirent>();
     check(61, is_error(getdents(fd, aligned, 8), Errno::EINVAL));
     check(12, close(fd) == 0);
 }
