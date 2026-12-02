@@ -256,6 +256,11 @@ smoke-test: $(ISO) $(DISK) ## Boot in QEMU, and wait for init to succeed and the
 # The user program tests: each boots the kernel with init programs
 # (PROGRAM_TEST_INIT_name) and waits for what shows that they work
 # (PROGRAM_TEST_EXPECT_name). "N*string" means at least N lines with string.
+# Every program that programs.mk builds runs in some test: here, as the
+# init of a KIDNEYOS_TEST above (pipes is the default init, exit is ktest's),
+# or started by another program (example_rust by execve and waitpid,
+# frame_leak_round by frame_leak, process_child by process_model). A new
+# program needs a test too.
 PROGRAM_TESTS := bss execve waitpid syscall_abi
 PROGRAM_TEST_INIT_bss := bss
 PROGRAM_TEST_EXPECT_bss := 'exited with code 0'
@@ -268,6 +273,10 @@ PROGRAM_TEST_INIT_waitpid := waitpid
 PROGRAM_TEST_EXPECT_waitpid := 'exited with code 1' 'exited with code 0'
 PROGRAM_TEST_INIT_syscall_abi := syscall_abi
 PROGRAM_TEST_EXPECT_syscall_abi := 'exited with code 0'
+# The C example, built with the C system call library, exits with 1.
+PROGRAM_TESTS += example_c
+PROGRAM_TEST_INIT_example_c := example_c
+PROGRAM_TEST_EXPECT_example_c := 'exited with code 1'
 # Two processes using SSE at the same time (which the kernel must switch).
 PROGRAM_TESTS += sse
 PROGRAM_TEST_INIT_sse := sse,sse
