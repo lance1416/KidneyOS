@@ -128,6 +128,10 @@ enum Errno
 #endif // __STDC_VERSION__ >= 202311L
  {
   /**
+   * Operation not permitted.
+   */
+  EPERM = 1,
+  /**
    * No such file or directory.
    */
   ENOENT = 2,

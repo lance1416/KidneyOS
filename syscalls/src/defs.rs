@@ -84,6 +84,8 @@ pub const SEEK_END: i32 = 2;
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Errno {
+    /// Operation not permitted.
+    EPERM = 1,
     /// No such file or directory.
     ENOENT = 2,
     /// I/O error.
@@ -143,6 +145,7 @@ impl Errno {
     #[must_use]
     pub const fn all() -> &'static [Self] {
         &[
+            Self::EPERM,
             Self::ENOENT,
             Self::EIO,
             Self::ENOEXEC,
@@ -176,6 +179,7 @@ impl Errno {
     #[must_use]
     pub const fn from_i32(value: i32) -> Option<Self> {
         Some(match value {
+            1 => Self::EPERM,
             2 => Self::ENOENT,
             5 => Self::EIO,
             8 => Self::ENOEXEC,
