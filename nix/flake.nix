@@ -3,11 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    # NOTE: rust-overlay only keeps nightly manifests from January 1st of the
-    # previous year onwards, so after changing the channel in
-    # rust-toolchain.toml you may need to run
-    # `nix flake update rust-overlay --flake ./nix`, and the toolchain must be
-    # bumped at least every other year for `nix flake update` to keep working.
+    # NOTE: The locked rust-overlay only knows the Rust releases up to its
+    # date, so after changing the channel in rust-toolchain.toml run
+    # `nix flake update rust-overlay --flake ./nix`. (It keeps every stable
+    # release, but nightly ones only from January 1st of the previous year.)
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";

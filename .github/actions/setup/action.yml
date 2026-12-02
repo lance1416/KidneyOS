@@ -27,7 +27,7 @@ runs:
 
     # Building the devShell here keeps the time it takes out of the first real
     # step. Its cargo and rustc are also put on PATH, so that rust-cache keys
-    # the cache on the pinned nightly rather than on the runner's stable Rust.
+    # the cache on the pinned toolchain rather than on the runner's stable Rust.
     - name: Build the devShell
       shell: bash
       run: |

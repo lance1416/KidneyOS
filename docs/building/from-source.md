@@ -34,7 +34,7 @@ rustup toolchain install
 Running `cargo --version` should now print:
 
 ```
-cargo 1.101.0-nightly (31d3246e0 2026-10-27)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
 ```
 
 ## Install x86-64 Linux Build Tools
