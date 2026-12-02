@@ -1,13 +1,9 @@
-#![allow(dead_code)] // Suppress unused warnings
-
 use crate::block::block_error::BlockError;
 use crate::interrupts::{IntrLevel, intr_get_level};
-use crate::sync::mutex::Mutex;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::{string::String, vec::Vec};
 use core::fmt;
-use core::result::Result;
 use core::sync::atomic::{self, AtomicU32};
 use kidneyos_shared::println;
 
@@ -22,7 +18,7 @@ pub const BLOCK_SECTOR_SIZE: usize = 512;
 pub type BlockSector = u32;
 
 /// Types of blocks
-#[derive(PartialEq, Copy, Clone)]
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
 pub enum BlockType {
     /// OS Kernel
     Kernel,
@@ -51,38 +47,56 @@ impl fmt::Display for BlockType {
     }
 }
 
-/// Lower-level interface to block device drivers
-pub trait BlockOp {
-    /// Read a block sector
-    ///
-    /// # Safety
-    ///
-    /// This function must be called with interrupts enabled. Otherwise, the block device may not
-    /// wake up after the read operation is complete.
-    unsafe fn read(&mut self, sector: BlockSector, buf: &mut [u8]) -> Result<(), BlockError>;
-
-    /// Write a block sector
-    ///
-    /// # Safety
-    ///
-    /// This function must be called with interrupts enabled. Otherwise, the block device may not
-    /// wake up after the write operation is complete.
-    unsafe fn write(&mut self, sector: BlockSector, buf: &[u8]) -> Result<(), BlockError>;
+/// A byte slice that [`Block`] passes to a driver as one sector.
+trait SectorBuffer {
+    type Sector;
+    fn into_sector(self) -> Option<Self::Sector>;
 }
 
-/// A block device
+impl<'a> SectorBuffer for &'a [u8] {
+    type Sector = &'a [u8; BLOCK_SECTOR_SIZE];
+    fn into_sector(self) -> Option<Self::Sector> {
+        self.try_into().ok()
+    }
+}
+
+impl<'a> SectorBuffer for &'a mut [u8] {
+    type Sector = &'a mut [u8; BLOCK_SECTOR_SIZE];
+    fn into_sector(self) -> Option<Self::Sector> {
+        self.try_into().ok()
+    }
+}
+
+/// A block device driver: reads and writes whole sectors.
 ///
-/// **Note:** Once blocks are made they are immutable
+/// A driver serializes its own access to the hardware (the ATA driver locks
+/// the channel), so its methods take `&self` and callers need no lock. They
+/// may block, so they must be called in thread context with interrupts
+/// enabled. The block layer checks the sector number before it calls them.
+pub trait BlockDevice: Send + Sync {
+    /// Reads sector `sector` into `buf`.
+    fn read(
+        &self,
+        sector: BlockSector,
+        buf: &mut [u8; BLOCK_SECTOR_SIZE],
+    ) -> Result<(), BlockError>;
+
+    /// Writes `buf` to sector `sector`, and returns after the device has
+    /// acknowledged it.
+    fn write(&self, sector: BlockSector, buf: &[u8; BLOCK_SECTOR_SIZE]) -> Result<(), BlockError>;
+}
+
+/// A registered block device: a whole disk or a partition.
 pub struct Block {
     /// Unique and immutable index of the block
     index: usize,
-    /// Tha name of the block device
+    /// The name of the block device, for example `hda` or `hda1`.
     block_name: String,
 
     /// The type of block
     block_type: BlockType,
     /// The block driver
-    driver: Mutex<Box<dyn BlockOp + Send + Sync + 'static>>,
+    driver: Box<dyn BlockDevice>,
 
     /// The size of the block device in sectors
     block_size: BlockSector,
@@ -94,66 +108,50 @@ pub struct Block {
 }
 
 impl Block {
-    /// Verifies that `buf` is a valid buffer for reading or writing a block sector.
-    ///
-    /// Returns `true` if the buffer is valid, `false` otherwise.
-    fn is_buffer_valid(buf: &[u8]) -> bool {
-        buf.len() == BLOCK_SECTOR_SIZE
+    /// Checks that `sector` is on the device and that `buf` is one sector
+    /// long, and returns `buf` as a sector.
+    fn check<B>(&self, sector: BlockSector, buf: B) -> Result<B::Sector, BlockError>
+    where
+        B: SectorBuffer,
+    {
+        if sector >= self.block_size {
+            return Err(BlockError::SectorOutOfBounds);
+        }
+        buf.into_sector().ok_or(BlockError::BufferInvalid)
     }
 
-    /// Verifies that `sector` is a valid offset within the block device.
+    /// Reads sector `sector` from the block device into `buf`, which must be
+    /// `BLOCK_SECTOR_SIZE` bytes long.
     ///
-    /// Returns `true` if the sector is valid, `false` otherwise.
-    fn is_sector_valid(&self, sector: BlockSector) -> bool {
-        sector < self.block_size
-    }
-
-    /// Reads sector `sector` from the block device into `buf`, which must have room for
-    /// `BLOCK_SECTOR_SIZE` bytes.
-    ///
-    /// Panics if interrupts are disabled.
+    /// Thread context only, with interrupts enabled: the device may block.
     pub fn read(&self, sector: BlockSector, buf: &mut [u8]) -> Result<(), BlockError> {
-        assert_eq!(
+        debug_assert_eq!(
             intr_get_level(),
             IntrLevel::IntrOn,
-            "Block::read must not be called with interrupts disabled."
+            "Block::read with interrupts disabled"
         );
-        if !self.is_sector_valid(sector) {
-            return Err(BlockError::SectorOutOfBounds);
-        }
-        if !Self::is_buffer_valid(buf) {
-            return Err(BlockError::BufferInvalid);
-        }
-
+        let buf = self.check(sector, buf)?;
         self.read_count.fetch_add(1, atomic::Ordering::Relaxed);
-        unsafe { self.driver.lock().read(sector, buf) }
+        self.driver.read(sector, buf)
     }
 
-    /// Writes sector `sector` from `buf`, which must contain `BLOCK_SECTOR_SIZE` bytes. Returns
-    /// after the block device has acknowledged receiving the data.
+    /// Writes sector `sector` from `buf`, which must be `BLOCK_SECTOR_SIZE`
+    /// bytes long. Returns after the block device has acknowledged receiving
+    /// the data.
     ///
-    /// Panics if interrupts are disabled.
+    /// Thread context only, with interrupts enabled: the device may block.
     pub fn write(&self, sector: BlockSector, buf: &[u8]) -> Result<(), BlockError> {
-        assert_eq!(
+        debug_assert_eq!(
             intr_get_level(),
             IntrLevel::IntrOn,
-            "Block::write must not be called with interrupts disabled."
+            "Block::write with interrupts disabled"
         );
-        if !self.is_sector_valid(sector) {
-            return Err(BlockError::SectorOutOfBounds);
+        let buf = self.check(sector, buf)?;
+        if self.block_type == BlockType::Foreign {
+            return Err(BlockError::ReadOnly);
         }
-        if !Self::is_buffer_valid(buf) {
-            return Err(BlockError::BufferInvalid);
-        }
-
-        // Ensure that we are not writing to a foreign block
-        assert!(
-            self.block_type != BlockType::Foreign,
-            "Cannot write to foreign block"
-        );
-
         self.write_count.fetch_add(1, atomic::Ordering::Relaxed);
-        unsafe { self.driver.lock().write(sector, buf) }
+        self.driver.write(sector, buf)
     }
 
     // Block getters -----------------------------------------------------------
@@ -195,65 +193,30 @@ pub struct BlockManager {
 }
 
 impl BlockManager {
-    /// Create a new block manager
-    fn new() -> Self {
-        BlockManager::with_capacity(10)
-    }
-
-    /// Create a new block manager with a given capacity
-    fn with_capacity(cap: usize) -> Self {
-        BlockManager {
-            all_blocks: Vec::with_capacity(cap),
-        }
-    }
-
-    /// Register a block device with the given `name`. The block device's `size` in sectors and its
-    /// `device_type` must be prvided, as well as the `driver` to access the block.
-    ///
-    /// Returns the index of the block device.
+    /// Registers a block device named `block_name` (for example `hda`), of
+    /// type `block_type`, with `block_size` sectors, that `driver` reads and
+    /// writes. Returns it.
     pub fn register_block(
         &mut self,
         block_type: BlockType,
         block_name: &str,
         block_size: BlockSector,
-        driver: Box<dyn BlockOp + 'static + Send + Sync>,
-    ) -> usize {
-        let blocks = &mut self.all_blocks;
-        let index = blocks.len();
-        blocks.push(Arc::new(Block {
+        driver: Box<dyn BlockDevice>,
+    ) -> Arc<Block> {
+        let block = Arc::new(Block {
             block_name: String::from(block_name),
             block_type,
-            driver: Mutex::new(driver),
-            index,
+            driver,
+            index: self.all_blocks.len(),
             block_size,
             read_count: AtomicU32::new(0),
             write_count: AtomicU32::new(0),
-        }));
+        });
         println!(
-            "Registered block device \"{}\" ({} type) with {} sectors",
-            blocks[index].block_name, block_type, block_size,
+            "Registered block device \"{block_name}\" ({block_type} type) with {block_size} sectors"
         );
-
-        index
-    }
-
-    /// Get the block device with the given `index`.
-    ///
-    /// If the index is out of bounds, returns `None`.
-    pub fn by_id(&self, idx: usize) -> Option<Arc<Block>> {
-        self.all_blocks.get(idx).cloned()
-    }
-
-    /// Get the block device with the given `name`.
-    ///
-    /// If the name is not found, returns `None`.
-    ///
-    /// **Note:** This function is very inefficient and should be avoided.
-    pub fn by_name(&self, name: &str) -> Option<Arc<Block>> {
-        self.all_blocks
-            .iter()
-            .find(|b| b.block_name == name)
-            .cloned()
+        self.all_blocks.push(Arc::clone(&block));
+        block
     }
 }
 
@@ -270,36 +233,78 @@ impl fmt::Display for BlockManager {
 #[cfg(test)]
 pub mod test {
     use super::*;
-    use std::io::{SeekFrom, prelude::*};
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::sync::Mutex;
+
+    /// A block device backed by a file (or anything that reads, writes and
+    /// seeks), for host tests.
+    struct FileBlockDevice<T>(Mutex<T>);
+
     fn seek_offset(sector: BlockSector) -> SeekFrom {
-        SeekFrom::Start(sector as u64 * BLOCK_SECTOR_SIZE as u64)
+        SeekFrom::Start(u64::from(sector) * BLOCK_SECTOR_SIZE as u64)
     }
-    struct FileBlockOps<T: Seek + Read + Write + Send + Sync + 'static>(T);
-    impl<T: Seek + Read + Write + Send + Sync + 'static> BlockOp for FileBlockOps<T> {
-        unsafe fn read(&mut self, sector: BlockSector, buf: &mut [u8]) -> Result<(), BlockError> {
-            self.0.seek(seek_offset(sector)).unwrap();
-            self.0.read_exact(buf).unwrap();
-            Ok(())
+
+    impl<T: Seek + Read + Write + Send> BlockDevice for FileBlockDevice<T> {
+        fn read(
+            &self,
+            sector: BlockSector,
+            buf: &mut [u8; BLOCK_SECTOR_SIZE],
+        ) -> Result<(), BlockError> {
+            let mut file = self.0.lock().unwrap();
+            file.seek(seek_offset(sector)).unwrap();
+            file.read_exact(buf).map_err(|_| BlockError::ReadError)
         }
-        unsafe fn write(&mut self, sector: BlockSector, buf: &[u8]) -> Result<(), BlockError> {
-            self.0.seek(seek_offset(sector)).unwrap();
-            self.0.write_all(buf).unwrap();
-            Ok(())
+
+        fn write(
+            &self,
+            sector: BlockSector,
+            buf: &[u8; BLOCK_SECTOR_SIZE],
+        ) -> Result<(), BlockError> {
+            let mut file = self.0.lock().unwrap();
+            file.seek(seek_offset(sector)).unwrap();
+            file.write_all(buf).map_err(|_| BlockError::WriteError)
         }
     }
-    // create a block device from a file, for testing
-    pub fn block_from_file<T: Seek + Read + Write + Send + Sync + 'static>(mut file: T) -> Block {
+
+    /// A block device backed by `file`, for host tests. Its size is the
+    /// file's, in whole sectors.
+    pub fn block_from_file<T: Seek + Read + Write + Send + 'static>(mut file: T) -> Block {
         let size = file.seek(SeekFrom::End(0)).unwrap();
         Block {
             index: 0,
             block_name: "<test file>".into(),
             block_type: BlockType::FileSystem,
-            driver: Mutex::new(Box::new(FileBlockOps(file))),
+            driver: Box::new(FileBlockDevice(Mutex::new(file))),
             block_size: (size / BLOCK_SECTOR_SIZE as u64)
                 .try_into()
                 .expect("file too large"),
             read_count: 0.into(),
             write_count: 0.into(),
         }
+    }
+
+    #[test]
+    fn reads_and_writes_check_the_sector_and_the_buffer() {
+        let block = block_from_file(std::io::Cursor::new(vec![0u8; 4 * BLOCK_SECTOR_SIZE]));
+        let mut sector = [7u8; BLOCK_SECTOR_SIZE];
+        assert_eq!(block.write(3, &sector), Ok(()));
+        assert_eq!(block.write(4, &sector), Err(BlockError::SectorOutOfBounds));
+        assert_eq!(
+            block.read(0, &mut sector[..10]),
+            Err(BlockError::BufferInvalid)
+        );
+        sector = [0; BLOCK_SECTOR_SIZE];
+        assert_eq!(block.read(3, &mut sector), Ok(()));
+        assert_eq!(sector, [7; BLOCK_SECTOR_SIZE]);
+    }
+
+    #[test]
+    fn foreign_blocks_are_read_only() {
+        let mut block = block_from_file(std::io::Cursor::new(vec![0u8; BLOCK_SECTOR_SIZE]));
+        block.block_type = BlockType::Foreign;
+        assert_eq!(
+            block.write(0, &[0; BLOCK_SECTOR_SIZE]),
+            Err(BlockError::ReadOnly)
+        );
     }
 }

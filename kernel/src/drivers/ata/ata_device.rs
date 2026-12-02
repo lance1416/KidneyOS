@@ -1,4 +1,4 @@
-use crate::block::block_core::{BLOCK_SECTOR_SIZE, BlockOp, BlockSector};
+use crate::block::block_core::{BLOCK_SECTOR_SIZE, BlockDevice, BlockSector};
 use crate::block::block_error::BlockError;
 use crate::drivers::ata::ata_channel::AtaChannel;
 use crate::drivers::ata::ata_core::CHANNELS;
@@ -24,18 +24,17 @@ impl AtaDevice {
     }
 }
 
-impl BlockOp for AtaDevice {
-    /// Reads `sector` from the disk into `buf`, which must have room for BLOCK_SECTOR_SIZE bytes.
+impl BlockDevice for AtaDevice {
+    /// Reads `sector` from the disk into `buf`.
     ///
     /// Internally synchronizes access to disks, so external per-disk locking is unneeded.
-    ///
-    /// # Safety
-    ///
-    /// This function must be called with interrupts enabled
-    unsafe fn read(&mut self, sector: BlockSector, buf: &mut [u8]) -> Result<(), BlockError> {
+    fn read(
+        &self,
+        sector: BlockSector,
+        buf: &mut [u8; BLOCK_SECTOR_SIZE],
+    ) -> Result<(), BlockError> {
+        // SAFETY: Block::read is called with interrupts enabled.
         unsafe {
-            assert_eq!(buf.len(), BLOCK_SECTOR_SIZE); // Checked by block layer, should never fail
-
             let channel: &mut AtaChannel = &mut CHANNELS[self.get_channel() as usize].lock();
 
             channel.select_sector(self.get_device_num(), sector, true);
@@ -55,19 +54,14 @@ impl BlockOp for AtaDevice {
         }
     }
 
-    /// Write sector `sector` to the disk from `buf`, which must contain BLOCK_SECTOR_SIZE bytes.
+    /// Write sector `sector` to the disk from `buf`.
     ///
     /// Returns after the disk has acknowledged receiving the data.
     ///
     /// Internally synchronizes access to disks, so external per-disk locking is unneeded.
-    ///
-    /// # Safety
-    ///
-    /// This function must be called with interrupts enabled
-    unsafe fn write(&mut self, sector: BlockSector, buf: &[u8]) -> Result<(), BlockError> {
+    fn write(&self, sector: BlockSector, buf: &[u8; BLOCK_SECTOR_SIZE]) -> Result<(), BlockError> {
+        // SAFETY: Block::write is called with interrupts enabled.
         unsafe {
-            assert_eq!(buf.len(), BLOCK_SECTOR_SIZE); // Checked by block layer, should never fail
-
             let channel: &mut AtaChannel = &mut CHANNELS[self.get_channel() as usize].lock();
 
             channel.select_sector(self.get_device_num(), sector, true);

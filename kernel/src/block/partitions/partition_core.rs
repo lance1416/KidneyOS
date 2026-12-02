@@ -1,229 +1,95 @@
-#![allow(dead_code)] // Suppress unused warnings, especially for the getters and setters
+//! MBR partition tables: parsing, scanning a disk for partitions (including
+//! the logical partitions in an extended partition), and the block device of
+//! a partition.
+//!
+//! The parser reads only from a [`Block`] and does not register anything, so
+//! that host tests can run it on disk images (see `block_from_file`).
+//!
+//! Reference: <https://wiki.osdev.org/MBR_(x86)>
 
-use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block, BlockOp, BlockSector, BlockType};
+use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block, BlockDevice, BlockSector, BlockType};
 use crate::block::block_error::BlockError;
-use crate::block::partitions::partition_utils::lba_to_chs;
-use crate::rush::rush_core::IS_SYSTEM_FULLY_INITIALIZED;
-use crate::system::unwrap_system;
-use alloc::boxed::Box;
-use alloc::format;
+use crate::block::partitions::partition_utils::{chs_from_bytes, chs_to_bytes, lba_to_chs};
+use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::fmt;
-use core::sync::atomic::Ordering::SeqCst;
-use kidneyos_shared::{eprintln, println};
+
+/// The offset of the first partition table entry in the MBR.
+const ENTRIES_OFFSET: usize = 446;
+/// The size of a partition table entry.
+const ENTRY_SIZE: usize = 16;
+/// The "valid boot sector" signature at the end of the MBR.
+const SIGNATURE: u16 = 0xAA55;
+/// The most partition tables (the MBR and the extended boot records) a scan
+/// reads, so that a corrupt table that links to itself can't loop forever.
+const MAX_TABLES: usize = 64;
 
 /// A partition table entry in the MBR.
 ///
-/// Reference: https://wiki.osdev.org/MBR_(x86)#Partition_table_entry_format
+/// Reference: <https://wiki.osdev.org/MBR_(x86)#Partition_table_entry_format>
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct PartitionTableEntry {
-    /// 0x00    1   Drive attributes (bit 7 set = active or bootable)
-    bootable: u8,
-
-    /// 0x01    3   CHS Address of partition start
-    start_cylinder: u8,
-    start_head: u8,
-    start_sector: u8,
-
-    /// 0x04    1   Partition type
-    partition_type: u8,
-
-    /// 0x05    3   CHS address of last partition sector
-    end_cylinder: u8,
-    end_head: u8,
-    end_sector: u8,
-
-    /// 0x08    4   LBA of partition start
-    offset: u32,
-    /// 0x0C    4   Number of sectors in partition
-    size: u32,
+    /// Drive attributes (bit 7 set = active or bootable).
+    pub bootable: u8,
+    /// CHS address of the first sector: (cylinder, head, sector).
+    pub start_chs: (u16, u8, u8),
+    /// Partition type.
+    pub partition_type: u8,
+    /// CHS address of the last sector: (cylinder, head, sector).
+    pub end_chs: (u16, u8, u8),
+    /// LBA of the first sector. For a primary partition it is absolute; in an
+    /// extended boot record, see [`scan`].
+    pub offset: u32,
+    /// Number of sectors in the partition.
+    pub size: u32,
 }
 
-// Getters and setters
 impl PartitionTableEntry {
-    /// Get the bootable flag.
-    pub(crate) fn get_bootable(&self) -> u8 {
-        self.bootable
+    /// A new entry of type `partition_type` with `size` sectors from `start`,
+    /// whose CHS addresses are computed from the LBAs. Returns `None` if the
+    /// partition would end past the last sector number.
+    pub(crate) fn new(partition_type: u8, start: BlockSector, size: u32) -> Option<Self> {
+        let last = start.checked_add(size.checked_sub(1)?)?;
+        Some(Self {
+            bootable: 0,
+            start_chs: lba_to_chs(start),
+            partition_type,
+            end_chs: lba_to_chs(last),
+            offset: start,
+            size,
+        })
     }
 
-    /// Set the bootable flag.
-    pub(crate) fn set_bootable(&mut self, bootable: bool) {
-        self.bootable = if bootable { 0x01 } else { 0x00 };
-    }
-
-    /// Get the cylinder of the start CHS address.
-    pub(crate) fn get_start_cylinder(&self) -> u8 {
-        self.start_cylinder
-    }
-
-    /// Set the cylinder of the start CHS address.
-    ///
-    /// Calling this function is discouraged. Use [`PartitionTableEntry::set_start`] instead.
-    pub(crate) fn set_start_cylinder(&mut self, start_cylinder: u8) {
-        self.start_cylinder = start_cylinder;
-    }
-
-    /// Get the head of the start CHS address.
-    pub(crate) fn get_start_head(&self) -> u8 {
-        self.start_head
-    }
-
-    /// Set the head of the start CHS address.
-    ///
-    /// Calling this function is discouraged. Use [`PartitionTableEntry::set_start`] instead.
-    pub(crate) fn set_start_head(&mut self, start_head: u8) {
-        self.start_head = start_head;
-    }
-
-    /// Get the sector of the start CHS address.
-    pub(crate) fn get_start_sector(&self) -> u8 {
-        self.start_sector
-    }
-
-    /// Set the sector of the start CHS address.
-    ///
-    /// Calling this function is discouraged. Use [`PartitionTableEntry::set_start`] instead.
-    pub(crate) fn set_start_sector(&mut self, start_sector: u8) {
-        self.start_sector = start_sector;
-    }
-
-    /// Set the start CHS address and update the offset.
-    ///
-    /// # Safety
-    ///
-    /// After calling this function, either `size` or `end` must be updated to avoid inconsistencies.
-    ///
-    /// # Important
-    ///
-    /// Despite the name, this function also updates the `offset` to avoid inconsistencies. This
-    /// function is mutually exclusive with [`PartitionTableEntry::set_offset`], and it suffices to
-    /// call one of them.
-    pub(crate) unsafe fn set_start(&mut self, start: BlockSector) {
-        let (cylinder, head, sector) = lba_to_chs(start);
-        self.start_cylinder = cylinder;
-        self.start_head = head;
-        self.start_sector = sector;
-
-        // Also update the offset
-        self.offset = start;
-    }
-
-    /// Get the partition type.
-    ///
-    /// The partition type is a number that represents the type of the partition.
-    /// To get the name of the partition type, see the [`partition_type_name`] function.
-    pub(crate) fn get_partition_type(&self) -> u8 {
-        self.partition_type
-    }
-
-    /// Set the partition type.
-    pub(crate) fn set_partition_type(&mut self, partition_type: u8) {
-        self.partition_type = partition_type;
-    }
-
-    /// Get the cylinder of the end CHS address.
-    pub(crate) fn get_end_cylinder(&self) -> u8 {
-        self.end_cylinder
-    }
-
-    /// Set the cylinder of the end CHS address.
-    ///
-    /// Calling this function is discouraged. Use [`PartitionTableEntry::set_end`] instead.
-    pub(crate) fn set_end_cylinder(&mut self, end_cylinder: u8) {
-        self.end_cylinder = end_cylinder;
-    }
-
-    /// Get the head of the end CHS address.
-    pub(crate) fn get_end_head(&self) -> u8 {
-        self.end_head
-    }
-
-    /// Set the head of the end CHS address.
-    ///
-    /// Calling this function is discouraged. Use [`PartitionTableEntry::set_end`] instead.
-    pub(crate) fn set_end_head(&mut self, end_head: u8) {
-        self.end_head = end_head;
-    }
-
-    /// Get the sector of the end CHS address.
-    pub(crate) fn get_end_sector(&self) -> u8 {
-        self.end_sector
-    }
-
-    /// Set the sector of the end CHS address.
-    ///
-    /// Calling this function is discouraged. Use [`PartitionTableEntry::set_end`] instead.
-    pub(crate) fn set_end_sector(&mut self, end_sector: u8) {
-        self.end_sector = end_sector;
-    }
-
-    /// Set the end CHS address and update the size.
-    ///
-    /// # Safety
-    ///
-    /// This function must be called after setting the `offset` to avoid inconsistencies.
-    ///
-    /// # Important
-    ///
-    /// Despite the name, this function also updates the `size` to avoid inconsistencies. This
-    /// function is mutually exclusive with [`PartitionTableEntry::set_size`], and it suffices to
-    /// call one of them.
-    pub(crate) unsafe fn set_end(&mut self, end: BlockSector) {
-        let (cylinder, head, sector) = lba_to_chs(end);
-        self.end_cylinder = cylinder;
-        self.end_head = head;
-        self.end_sector = sector;
-
-        // Also update the size
-        self.size = end - self.offset;
-    }
-
-    /// Get the offset.
-    pub(crate) fn get_offset(&self) -> u32 {
-        self.offset
-    }
-
-    /// Set the offset.
-    ///
-    /// # Safety
-    ///
-    /// After calling this function, either `size` or `end` must be updated to avoid inconsistencies.
-    ///
-    /// # Important
-    ///
-    /// Despite the name, this function also updates the `start` to avoid inconsistencies. This
-    /// function is mutually exclusive with [`PartitionTableEntry::set_start`], and it suffices to
-    /// call one of them.
-    pub(crate) unsafe fn set_offset(&mut self, offset: u32) {
-        unsafe {
-            self.offset = offset;
-
-            // Also update the start
-            self.set_start(offset);
+    pub(crate) fn parse(buf: &[u8; ENTRY_SIZE]) -> Self {
+        Self {
+            bootable: buf[0],
+            start_chs: chs_from_bytes([buf[1], buf[2], buf[3]]),
+            partition_type: buf[4],
+            end_chs: chs_from_bytes([buf[5], buf[6], buf[7]]),
+            offset: u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]),
+            size: u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]),
         }
     }
 
-    /// Get the size.
-    pub(crate) fn get_size(&self) -> u32 {
-        self.size
+    pub(crate) fn serialize(&self) -> [u8; ENTRY_SIZE] {
+        let mut buf = [0; ENTRY_SIZE];
+        buf[0] = self.bootable;
+        buf[1..4].copy_from_slice(&chs_to_bytes(self.start_chs));
+        buf[4] = self.partition_type;
+        buf[5..8].copy_from_slice(&chs_to_bytes(self.end_chs));
+        buf[8..12].copy_from_slice(&self.offset.to_le_bytes());
+        buf[12..16].copy_from_slice(&self.size.to_le_bytes());
+        buf
     }
 
-    /// Set the size.
-    ///
-    /// # Safety
-    ///
-    /// This function must be called after setting the `offset` to avoid inconsistencies.
-    ///
-    /// # Important
-    ///
-    /// Despite the name, this function also updates the `end` to avoid inconsistencies. This
-    /// function is mutually exclusive with [`PartitionTableEntry::set_end`], and it suffices to
-    /// call one of them.
-    pub(crate) unsafe fn set_size(&mut self, size: u32) {
-        unsafe {
-            self.size = size;
+    /// Whether the entry describes no partition.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.size == 0 || self.partition_type == 0
+    }
 
-            // Also update the end
-            self.set_end(self.offset + size);
-        }
+    /// Whether the entry is an extended partition, which holds more tables.
+    fn is_extended(&self) -> bool {
+        matches!(self.partition_type, 0x05 | 0x0F | 0x85 | 0xC5)
     }
 }
 
@@ -231,188 +97,283 @@ impl fmt::Display for PartitionTableEntry {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(
             f,
-            "bootable: {}, start: {}:{}:{}, type: {}, end: {}:{}:{}, offset: {}, size: {}",
+            "bootable: {}, start: {:?}, type: {}, end: {:?}, offset: {}, size: {}",
             self.bootable,
-            self.start_cylinder,
-            self.start_head,
-            self.start_sector,
+            self.start_chs,
             partition_type_name(self.partition_type),
-            self.end_cylinder,
-            self.end_head,
-            self.end_sector,
+            self.end_chs,
             self.offset,
             self.size
         )
     }
 }
 
-impl PartitionTableEntry {
-    pub(crate) fn new(buf: &[u8]) -> PartitionTableEntry {
-        let bootable = buf[0];
-        let start_cylinder = buf[1];
-        let start_head = buf[2];
-        let start_sector = buf[3];
-        let partition_type = buf[4];
-        let end_cylinder = buf[5];
-        let end_head = buf[6];
-        let end_sector = buf[7];
-        let offset = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]);
-        let size = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]);
-
-        PartitionTableEntry {
-            bootable,
-            start_cylinder,
-            start_head,
-            start_sector,
-            partition_type,
-            end_cylinder,
-            end_head,
-            end_sector,
-            offset,
-            size,
-        }
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.size == 0 || self.partition_type == 0
-    }
-
-    pub(crate) fn serialize(&self, buf: &mut [u8]) {
-        // Bootable     0       +1      1
-        buf[0] = self.bootable;
-
-        // Start        1       +3      4
-        // Cylinder     1       +1      2
-        buf[1] = self.start_cylinder;
-        // Head         2       +1      3
-        buf[2] = self.start_head;
-        // Sector       3       +1      4
-        buf[3] = self.start_sector;
-
-        // Type         4       +1      5
-        buf[4] = self.partition_type;
-
-        // End          5       +3      8
-        // Cylinder     5       +1      6
-        buf[5] = self.end_cylinder;
-        // Head         6       +1      7
-        buf[6] = self.end_head;
-        // Sector       7       +1      8
-        buf[7] = self.end_sector;
-
-        // Offset       8       +4      12
-        buf[8..12].copy_from_slice(&self.offset.to_le_bytes());
-
-        // Size         12      +4      16
-        buf[12..16].copy_from_slice(&self.size.to_le_bytes());
-    }
-}
-
-/// An MBR partition table.
-///
-/// Reference: https://wiki.osdev.org/MBR_(x86)#MBR_format
+/// The partition table of a sector (the MBR or an extended boot record).
 pub(crate) struct PartitionTable {
-    /// 0x000   440     MBR Bootstrap (flat binary executable code)
-    ///
-    /// This can be extended to 446 bytes if you omit the next 2 optional fields: Disk ID and
-    /// reserved.
-    pub bootstrap: [u8; 440],
-    /// 0x1B8   4       Optional "Unique Disk ID / Signature"
-    ///
-    /// The 4 byte "Unique Disk ID" is used by recent Linux and Windows systems to identify the
-    /// drive. "Unique" in this case means that the IDs of all the drives attached to a particular system are distinct.
-    pub id: u32,
-    /// 0x1BC   2       Optional, reserved 0x0000
-    ///
-    /// The 2 byte reserved is usually 0x0000. 0x5A5A means read-only according to
-    /// https://neosmart.net/wiki/mbr-boot-process/
-    pub reserved: u16,
-
-    /// 0x1BE   16      First partition table entry
-    /// 0x1CE   16      Second partition table entry
-    /// 0x1DE   16      Third partition table entry
-    /// 0x1EE   16      Fourth partition table entry
+    /// The whole sector, so that writing the table back keeps the boot code
+    /// and the disk ID.
+    sector: [u8; BLOCK_SECTOR_SIZE],
     pub entries: [PartitionTableEntry; 4],
-    /// 0x1FE   2       (0x55, 0xAA) "Valid bootsector" signature bytes
-    pub signature: u16,
 }
 
 impl PartitionTable {
-    pub(crate) fn new(buf: &[u8]) -> PartitionTable {
-        let mut bootstrap = [0; 440];
-        bootstrap.copy_from_slice(&buf[0..440]);
-        let id = u32::from_le_bytes([buf[440], buf[441], buf[442], buf[443]]);
-        let reserved = u16::from_le_bytes([buf[444], buf[445]]);
-        let entries = [
-            PartitionTableEntry::new(&buf[446..462]),
-            PartitionTableEntry::new(&buf[462..478]),
-            PartitionTableEntry::new(&buf[478..494]),
-            PartitionTableEntry::new(&buf[494..510]),
-        ];
-        let signature = u16::from_le_bytes([buf[510], buf[511]]);
-
-        PartitionTable {
-            bootstrap,
-            id,
-            reserved,
-            entries,
-            signature,
+    /// Parses `sector`. Returns `None` if it doesn't end with the signature.
+    pub(crate) fn parse(sector: &[u8; BLOCK_SECTOR_SIZE]) -> Option<Self> {
+        let signature = u16::from_le_bytes([sector[510], sector[511]]);
+        if signature != SIGNATURE {
+            return None;
         }
+        let entries = core::array::from_fn(|i| {
+            let start = ENTRIES_OFFSET + i * ENTRY_SIZE;
+            let entry = sector[start..start + ENTRY_SIZE]
+                .try_into()
+                .expect("an entry is ENTRY_SIZE bytes");
+            PartitionTableEntry::parse(entry)
+        });
+        Some(Self {
+            sector: *sector,
+            entries,
+        })
     }
 
-    pub(crate) fn serialize(&self, buf: &mut [u8]) {
-        // Bootstrap    0       +440    440
-        buf[0..440].copy_from_slice(&self.bootstrap);
-
-        // Id           440     +4      444
-        buf[440..444].copy_from_slice(&self.id.to_le_bytes());
-
-        // Reserved     444     +2      446
-        buf[444..446].copy_from_slice(&self.reserved.to_le_bytes());
-
-        // Entries      446     +64     510
-        let mut entry_buf: [u8; 16] = [0; 16];
-        // Entry 1      446     +16     462
-        self.entries[0].serialize(&mut entry_buf);
-        buf[446..462].copy_from_slice(&entry_buf);
-        // Entry 2      462     +16     478
-        self.entries[1].serialize(&mut entry_buf);
-        buf[462..478].copy_from_slice(&entry_buf);
-        // Entry 3      478     +16     494
-        self.entries[2].serialize(&mut entry_buf);
-        buf[478..494].copy_from_slice(&entry_buf);
-        // Entry 4      494     +16     510
-        self.entries[3].serialize(&mut entry_buf);
-        buf[494..510].copy_from_slice(&entry_buf);
-
-        // Signature    510     +2      512
-        buf[510..512].copy_from_slice(&self.signature.to_le_bytes());
+    /// The sector with the entries written into it.
+    pub(crate) fn serialize(&self) -> [u8; BLOCK_SECTOR_SIZE] {
+        let mut sector = self.sector;
+        for (i, entry) in self.entries.iter().enumerate() {
+            let start = ENTRIES_OFFSET + i * ENTRY_SIZE;
+            sector[start..start + ENTRY_SIZE].copy_from_slice(&entry.serialize());
+        }
+        sector[510..512].copy_from_slice(&SIGNATURE.to_le_bytes());
+        sector
     }
 }
 
-/// A partition.
+/// A partition that [`scan`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundPartition {
+    /// The partition number, from 1, in the order found.
+    pub number: u32,
+    /// The partition type of its table entry.
+    pub partition_type: u8,
+    /// Its first sector on the disk.
+    pub start: BlockSector,
+    /// Its size in sectors.
+    pub size: u32,
+}
+
+impl FoundPartition {
+    /// The block type of the partition.
+    pub fn block_type(&self) -> BlockType {
+        match self.partition_type {
+            0x20 => BlockType::Kernel,
+            0x21 => BlockType::FileSystem,
+            0x22 => BlockType::Scratch,
+            0x23 => BlockType::Swap,
+            _ => BlockType::Raw,
+        }
+    }
+}
+
+/// A problem that [`scan`] found in a partition table. Except for the ones
+/// in [`ScanError`], it skips what is wrong and goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartitionProblem {
+    /// A partition table (an extended boot record) is past the end of the
+    /// disk.
+    TableOutOfRange { sector: u64 },
+    /// An extended boot record has no valid signature.
+    BadSignature { sector: BlockSector },
+    /// An extended boot record could not be read.
+    ReadFailed {
+        sector: BlockSector,
+        error: BlockError,
+    },
+    /// A partition does not fit on the disk.
+    PartitionOutOfRange { start: u64, size: u32 },
+    /// More than [`MAX_TABLES`] partition tables (a loop, most likely).
+    TooManyTables,
+}
+
+impl fmt::Display for PartitionProblem {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::TableOutOfRange { sector } => {
+                write!(f, "partition table at sector {sector} past end of device")
+            }
+            Self::BadSignature { sector } => {
+                write!(f, "invalid extended partition table in sector {sector}")
+            }
+            Self::ReadFailed { sector, error } => {
+                write!(f, "cannot read partition table in sector {sector}: {error}")
+            }
+            Self::PartitionOutOfRange { start, size } => write!(
+                f,
+                "partition of {size} sectors at sector {start} past end of device"
+            ),
+            Self::TooManyTables => write!(f, "more than {MAX_TABLES} partition tables"),
+        }
+    }
+}
+
+/// Why [`scan`] found no partition table at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanError {
+    /// The MBR could not be read.
+    Read(BlockError),
+    /// Sector 0 has no MBR signature (the disk is not partitioned).
+    NoPartitionTable,
+}
+
+impl fmt::Display for ScanError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Read(error) => write!(f, "cannot read the partition table: {error}"),
+            Self::NoPartitionTable => write!(f, "no partition table"),
+        }
+    }
+}
+
+impl core::error::Error for ScanError {}
+
+/// What [`scan`] found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct PartitionScan {
+    pub partitions: Vec<FoundPartition>,
+    pub problems: Vec<PartitionProblem>,
+}
+
+/// Reads the partition tables of `block`: the MBR, and the chain of extended
+/// boot records of each extended partition.
+///
+/// In the MBR, offsets are absolute. In an extended boot record, a logical
+/// partition's offset is from that record's sector, and the link to the next
+/// record is from the start of the extended partition.
+pub fn scan(block: &Block) -> Result<PartitionScan, ScanError> {
+    let mut buf = [0; BLOCK_SECTOR_SIZE];
+    block.read(0, &mut buf).map_err(ScanError::Read)?;
+    let mbr = PartitionTable::parse(&buf).ok_or(ScanError::NoPartitionTable)?;
+
+    let mut result = PartitionScan::default();
+    let mut tables_read = 1;
+    for entry in mbr.entries.iter().filter(|entry| !entry.is_empty()) {
+        if entry.is_extended() {
+            scan_extended(block, entry.offset, &mut tables_read, &mut result);
+        } else {
+            add_partition(block, 0, entry, &mut result);
+        }
+    }
+    Ok(result)
+}
+
+/// Follows the chain of extended boot records of the extended partition
+/// that starts at `extended_start`.
+fn scan_extended(
+    block: &Block,
+    extended_start: BlockSector,
+    tables_read: &mut usize,
+    result: &mut PartitionScan,
+) {
+    let mut next = Some(u64::from(extended_start));
+    while let Some(sector) = next.take() {
+        let Some(sector) = BlockSector::try_from(sector)
+            .ok()
+            .filter(|&sector| sector < block.get_size())
+        else {
+            result
+                .problems
+                .push(PartitionProblem::TableOutOfRange { sector });
+            return;
+        };
+        if *tables_read >= MAX_TABLES {
+            result.problems.push(PartitionProblem::TooManyTables);
+            return;
+        }
+        *tables_read += 1;
+
+        let mut buf = [0; BLOCK_SECTOR_SIZE];
+        if let Err(error) = block.read(sector, &mut buf) {
+            result
+                .problems
+                .push(PartitionProblem::ReadFailed { sector, error });
+            return;
+        }
+        let Some(table) = PartitionTable::parse(&buf) else {
+            result
+                .problems
+                .push(PartitionProblem::BadSignature { sector });
+            return;
+        };
+        for entry in table.entries.iter().filter(|entry| !entry.is_empty()) {
+            if entry.is_extended() {
+                // Only the first link counts; a record has one.
+                if next.is_none() {
+                    next = Some(u64::from(extended_start) + u64::from(entry.offset));
+                }
+            } else {
+                add_partition(block, sector, entry, result);
+            }
+        }
+    }
+}
+
+/// Adds the partition of `entry` in the table at sector `table_sector`, if it
+/// fits on the disk.
+fn add_partition(
+    block: &Block,
+    table_sector: BlockSector,
+    entry: &PartitionTableEntry,
+    result: &mut PartitionScan,
+) {
+    let start = u64::from(table_sector) + u64::from(entry.offset);
+    let end = start + u64::from(entry.size);
+    match BlockSector::try_from(start) {
+        Ok(start) if end <= u64::from(block.get_size()) => {
+            let number = u32::try_from(result.partitions.len() + 1)
+                .expect("at most 4 partitions in each of MAX_TABLES tables");
+            result.partitions.push(FoundPartition {
+                number,
+                partition_type: entry.partition_type,
+                start,
+                size: entry.size,
+            });
+        }
+        _ => result.problems.push(PartitionProblem::PartitionOutOfRange {
+            start,
+            size: entry.size,
+        }),
+    }
+}
+
+/// The block device of a partition: its sectors are those of the disk, from
+/// `start`.
 pub struct Partition {
-    block_idx: usize,
+    disk: Arc<Block>,
     start: BlockSector,
 }
 
-impl BlockOp for Partition {
-    unsafe fn read(&mut self, sector: BlockSector, buf: &mut [u8]) -> Result<(), BlockError> {
-        unwrap_system()
-            .block_manager
-            .read()
-            .by_id(self.block_idx)
-            .expect("partition's parent block device is registered")
-            .read(sector + self.start, buf)
+impl Partition {
+    pub fn new(disk: Arc<Block>, start: BlockSector) -> Self {
+        Self { disk, start }
     }
 
-    unsafe fn write(&mut self, sector: BlockSector, buf: &[u8]) -> Result<(), BlockError> {
-        unwrap_system()
-            .block_manager
-            .read()
-            .by_id(self.block_idx)
-            .expect("partition's parent block device is registered")
-            .write(sector + self.start, buf)
+    fn disk_sector(&self, sector: BlockSector) -> Result<BlockSector, BlockError> {
+        self.start
+            .checked_add(sector)
+            .ok_or(BlockError::SectorOutOfBounds)
+    }
+}
+
+impl BlockDevice for Partition {
+    fn read(
+        &self,
+        sector: BlockSector,
+        buf: &mut [u8; BLOCK_SECTOR_SIZE],
+    ) -> Result<(), BlockError> {
+        self.disk.read(self.disk_sector(sector)?, buf)
+    }
+
+    fn write(&self, sector: BlockSector, buf: &[u8; BLOCK_SECTOR_SIZE]) -> Result<(), BlockError> {
+        self.disk.write(self.disk_sector(sector)?, buf)
     }
 }
 
@@ -464,7 +425,7 @@ pub fn partition_type_name(ty: u8) -> &'static str {
         0x55 => "EZ-Drive",
         0x56 => "Golden Bow",
         0x5c => "Priam Edisk",
-        0x61 => "SpeedStor",
+        0x61 | 0xe4 | 0xf1 | 0xf4 => "SpeedStor",
         0x63 => "GNU HURD or SysV",
         0x64 => "Novell Netware 286",
         0x65 => "Novell Netware 386",
@@ -476,8 +437,7 @@ pub fn partition_type_name(ty: u8) -> &'static str {
         0x83 => "Linux",
         0x84 => "OS/2 hidden C: drive",
         0x85 => "Linux extended",
-        0x86 => "NTFS volume set",
-        0x87 => "NTFS volume set",
+        0x86 | 0x87 => "NTFS volume set",
         0x88 => "Linux plaintext",
         0x8e => "Linux LVM",
         0x93 => "Amoeba",
@@ -505,13 +465,10 @@ pub fn partition_type_name(ty: u8) -> &'static str {
         0xdf => "BootIt",
         0xe1 => "DOS access",
         0xe3 => "DOS R/O",
-        0xe4 => "SpeedStor",
         0xeb => "BeOS fs",
         0xee => "EFI GPT",
         0xef => "EFI (FAT-12/16/32)",
         0xf0 => "Linux/PA-RISC boot",
-        0xf1 => "SpeedStor",
-        0xf4 => "SpeedStor",
         0xf2 => "DOS secondary",
         0xfd => "Linux raid autodetect",
         0xfe => "LANstep",
@@ -520,148 +477,219 @@ pub fn partition_type_name(ty: u8) -> &'static str {
     }
 }
 
-pub fn partition_scan(block: &Block) {
-    let mut part_nr = 0;
-    read_partition_table(block, 0, 0, &mut part_nr);
-    if part_nr == 0 {
-        eprintln!("{}: Device contains no partitions", block.get_name());
-    }
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::block::block_core::test::block_from_file;
+    use std::io::Cursor;
 
-    IS_SYSTEM_FULLY_INITIALIZED.store(true, SeqCst);
-}
+    /// A disk image of `sectors` sectors.
+    pub(crate) struct Image(pub Vec<u8>);
 
-fn read_partition_table(
-    block: &Block,
-    sector: BlockSector,
-    primary_extended_sector: BlockSector,
-    part_nr: &mut i32,
-) {
-    // Check sector validity
-    if sector >= block.get_size() {
-        eprintln!(
-            "{}: Partition table at sector {} past end of device ({} sectors)",
-            block.get_name(),
-            sector,
-            block.get_size()
-        );
-        return;
-    }
-
-    // Read sector
-    let mut buf: [u8; BLOCK_SECTOR_SIZE] = [0; BLOCK_SECTOR_SIZE];
-
-    let ret = block.read(sector, &mut buf);
-    if ret.is_err() {
-        eprintln!("{}: Error reading partition table", block.get_name());
-        return;
-    }
-
-    let pt = PartitionTable::new(&buf);
-
-    // Check signature
-    if pt.signature != 0xAA55 {
-        if primary_extended_sector == 0 {
-            eprintln!("{}: Invalid partition table signature", block.get_name());
-        } else {
-            eprintln!(
-                "{}: Invalid extended partition table in sector",
-                block.get_name()
-            );
+    impl Image {
+        pub(crate) fn new(sectors: usize) -> Self {
+            Self(vec![0; sectors * BLOCK_SECTOR_SIZE])
         }
-        return;
-    }
 
-    // Parse partitions
-    for entry in &pt.entries {
-        if entry.size == 0 || entry.partition_type == 0 {
-            continue;
-        } else if entry.partition_type == 0x05
-            || entry.partition_type == 0x0F
-            || entry.partition_type == 0x85
-            || entry.partition_type == 0xc5
-        {
-            eprintln!(
-                "{}: Extended partition in sector {}",
-                block.get_name(),
-                sector
-            );
-
-            if sector == 0 {
-                read_partition_table(block, entry.offset, entry.offset, part_nr);
-            } else {
-                read_partition_table(
-                    block,
-                    entry.offset + primary_extended_sector,
-                    primary_extended_sector,
-                    part_nr,
-                );
+        /// Writes a partition table with `entries` (type, offset, size) to
+        /// `sector`.
+        pub(crate) fn table(mut self, sector: usize, entries: &[(u8, u32, u32)]) -> Self {
+            let base = sector * BLOCK_SECTOR_SIZE;
+            for (i, &(partition_type, offset, size)) in entries.iter().enumerate() {
+                let entry = PartitionTableEntry {
+                    partition_type,
+                    offset,
+                    size,
+                    ..PartitionTableEntry::default()
+                };
+                let start = base + ENTRIES_OFFSET + i * ENTRY_SIZE;
+                self.0[start..start + ENTRY_SIZE].copy_from_slice(&entry.serialize());
             }
-        } else {
-            *part_nr += 1;
+            self.0[base + 510..base + 512].copy_from_slice(&SIGNATURE.to_le_bytes());
+            self
+        }
 
-            found_partition(
-                block,
-                entry.partition_type,
-                entry.offset + sector,
-                entry.size,
-                part_nr,
-            );
+        pub(crate) fn block(self) -> Block {
+            block_from_file(Cursor::new(self.0))
         }
     }
-}
 
-fn found_partition(
-    block: &Block,
-    partition_type: u8,
-    start: BlockSector,
-    size: u32,
-    part_nr: &mut i32,
-) {
-    if start >= block.get_size() {
-        eprintln!(
-            "{}: Partition {} starts at sector {} past end of device ({} sectors)",
-            block.get_name(),
-            part_nr,
+    fn found(number: u32, partition_type: u8, start: u32, size: u32) -> FoundPartition {
+        FoundPartition {
+            number,
+            partition_type,
             start,
-            block.get_size()
-        );
-    } else if start.overflowing_add(size).1 || start + size > block.get_size() {
-        eprintln!(
-            "{}: Partition {} ends at sector {} past end of device ({} sectors)",
-            block.get_name(),
-            part_nr,
-            start + size,
-            block.get_size()
-        );
-    } else {
-        let b_type: BlockType = match partition_type {
-            0x20 => BlockType::Kernel,
-            0x21 => BlockType::FileSystem,
-            0x22 => BlockType::Scratch,
-            0x23 => BlockType::Swap,
-            _ => BlockType::Raw,
-        };
-
-        let name = format!("{}-{}", block.get_name(), part_nr);
-        println!(
-            "{}: Found partition {} ({}), {} to {}, {} sectors",
-            block.get_name(),
-            part_nr,
-            partition_type_name(partition_type),
-            start,
-            start + size,
-            size
-        );
-
-        let p = Partition {
-            block_idx: block.get_index(),
-            start,
-        };
-        unwrap_system().block_manager.write().register_block(
-            b_type,
-            name.as_ref(),
             size,
-            Box::new(p),
+        }
+    }
+
+    #[test]
+    fn primary_partitions() {
+        let block = Image::new(100)
+            .table(0, &[(0x21, 1, 49), (0, 0, 0), (0x83, 50, 50)])
+            .block();
+        let scan = scan(&block).unwrap();
+        assert_eq!(
+            scan.partitions,
+            [found(1, 0x21, 1, 49), found(2, 0x83, 50, 50)]
+        );
+        assert!(scan.problems.is_empty());
+        assert_eq!(scan.partitions[0].block_type(), BlockType::FileSystem);
+    }
+
+    #[test]
+    fn logical_partitions_in_an_extended_partition() {
+        // The extended partition is sectors 10..100. Its first record (at 10)
+        // has a logical partition at 10 + 1 and links to the next record at
+        // 10 + 40, which has a logical partition at 50 + 2.
+        let block = Image::new(100)
+            .table(0, &[(0x83, 1, 9), (0x05, 10, 90)])
+            .table(10, &[(0x83, 1, 20), (0x05, 40, 50)])
+            .table(50, &[(0x82, 2, 30)])
+            .block();
+        let scan = scan(&block).unwrap();
+        assert_eq!(
+            scan.partitions,
+            [
+                found(1, 0x83, 1, 9),
+                found(2, 0x83, 11, 20),
+                found(3, 0x82, 52, 30)
+            ]
+        );
+        assert!(scan.problems.is_empty());
+    }
+
+    #[test]
+    fn a_disk_without_a_partition_table() {
+        let block = Image::new(10).block();
+        assert_eq!(scan(&block), Err(ScanError::NoPartitionTable));
+    }
+
+    #[test]
+    fn an_empty_disk_cannot_be_scanned() {
+        let block = Image::new(0).block();
+        assert_eq!(
+            scan(&block),
+            Err(ScanError::Read(BlockError::SectorOutOfBounds))
+        );
+    }
+
+    #[test]
+    fn partitions_past_the_end_are_skipped() {
+        let block = Image::new(100)
+            .table(
+                0,
+                &[
+                    (0x83, 50, 51),
+                    (0x83, 100, 1),
+                    (0x83, u32::MAX, u32::MAX),
+                    (0x83, 1, 9),
+                ],
+            )
+            .block();
+        let scan = scan(&block).unwrap();
+        assert_eq!(scan.partitions, [found(1, 0x83, 1, 9)]);
+        assert_eq!(
+            scan.problems,
+            [
+                PartitionProblem::PartitionOutOfRange {
+                    start: 50,
+                    size: 51
+                },
+                PartitionProblem::PartitionOutOfRange {
+                    start: 100,
+                    size: 1
+                },
+                PartitionProblem::PartitionOutOfRange {
+                    start: u64::from(u32::MAX),
+                    size: u32::MAX
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn logical_partition_offsets_do_not_overflow() {
+        // The record is at sector 10, so the logical partition would start
+        // past u32::MAX.
+        let block = Image::new(20)
+            .table(0, &[(0x05, 10, 10)])
+            .table(10, &[(0x83, u32::MAX, 1)])
+            .block();
+        let scan = scan(&block).unwrap();
+        assert!(scan.partitions.is_empty());
+        assert_eq!(
+            scan.problems,
+            [PartitionProblem::PartitionOutOfRange {
+                start: 10 + u64::from(u32::MAX),
+                size: 1
+            }]
+        );
+    }
+
+    #[test]
+    fn an_extended_partition_past_the_end() {
+        let block = Image::new(20).table(0, &[(0x0F, 30, 10)]).block();
+        let scan = scan(&block).unwrap();
+        assert_eq!(
+            scan.problems,
+            [PartitionProblem::TableOutOfRange { sector: 30 }]
+        );
+    }
+
+    #[test]
+    fn an_extended_record_without_a_signature() {
+        let block = Image::new(20)
+            .table(0, &[(0x83, 1, 4), (0x05, 10, 10)])
+            .block();
+        let scan = scan(&block).unwrap();
+        assert_eq!(scan.partitions, [found(1, 0x83, 1, 4)]);
+        assert_eq!(
+            scan.problems,
+            [PartitionProblem::BadSignature { sector: 10 }]
+        );
+    }
+
+    #[test]
+    fn an_extended_record_that_links_to_itself() {
+        // The record at 10 links to 10 + 0, itself.
+        let block = Image::new(20)
+            .table(0, &[(0x05, 10, 10)])
+            .table(10, &[(0x83, 1, 1), (0x05, 0, 10)])
+            .block();
+        let scan = scan(&block).unwrap();
+        assert_eq!(scan.problems, [PartitionProblem::TooManyTables]);
+        assert_eq!(scan.partitions.len(), MAX_TABLES - 1);
+    }
+
+    #[test]
+    fn entries_round_trip() {
+        let entry = PartitionTableEntry::new(0x82, 2048, 4096).unwrap();
+        assert_eq!(PartitionTableEntry::parse(&entry.serialize()), entry);
+        assert_eq!(PartitionTableEntry::new(0x82, u32::MAX, 2), None);
+        assert_eq!(PartitionTableEntry::new(0x82, 1, 0), None);
+    }
+
+    #[test]
+    fn a_table_keeps_the_rest_of_its_sector() {
+        let mut image = Image::new(1).table(0, &[(0x83, 1, 1)]);
+        image.0[0] = 0xEB; // Boot code.
+        let sector: &[u8; BLOCK_SECTOR_SIZE] = image.0[..].try_into().unwrap();
+        let table = PartitionTable::parse(sector).unwrap();
+        assert_eq!(&table.serialize(), sector);
+    }
+
+    #[test]
+    fn a_partition_reads_the_disk_from_its_start() {
+        let mut image = Image::new(4);
+        image.0[3 * BLOCK_SECTOR_SIZE] = 42;
+        let partition = Partition::new(Arc::new(image.block()), 2);
+        let mut buf = [0; BLOCK_SECTOR_SIZE];
+        partition.read(1, &mut buf).unwrap();
+        assert_eq!(buf[0], 42);
+        assert_eq!(
+            partition.read(2, &mut buf),
+            Err(BlockError::SectorOutOfBounds)
         );
     }
 }

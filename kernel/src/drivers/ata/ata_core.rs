@@ -5,10 +5,11 @@
 #![allow(dead_code)]
 
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, BlockSector, BlockType};
-use crate::block::partitions::partition_core::partition_scan;
+use crate::block::partitions::partition_register::register_partitions;
 use crate::drivers::ata::ata_channel::{AtaChannel, CHANNEL_INTERRUPTS};
 use crate::drivers::ata::ata_device::AtaDevice;
 use crate::interrupts::{IntrLevel, intr_get_level};
+use crate::rush::rush_core::IS_SYSTEM_FULLY_INITIALIZED;
 use crate::sync::mutex::sleep::SleepMutex;
 use crate::system::unwrap_system;
 use alloc::boxed::Box;
@@ -88,6 +89,9 @@ pub extern "C" fn ide_init() -> i32 {
 
     println!("IDE subsystem initialized");
 
+    // The shell waits for this, so that its prompt comes after the disk
+    // messages. It is set even if there are no disks.
+    IS_SYSTEM_FULLY_INITIALIZED.store(true, core::sync::atomic::Ordering::SeqCst);
     0
 }
 
@@ -141,21 +145,10 @@ unsafe fn identify_ata_device(c: &SleepMutex<AtaChannel>, dev_no: u8, block: boo
             capacity >> 11
         );
 
-        let block_manager = &unwrap_system().block_manager;
-
-        let idx = block_manager.write().register_block(
-            BlockType::Raw,
-            &name,
-            capacity,
-            // The channel is bit 1 of the device's number (see `AtaDevice`).
-            Box::new(AtaDevice((channel_num << 1) | dev_no)),
-        );
-
-        // partition_scan(block_manager.read().by_id(idx).unwrap().as_ref());
-        let block = block_manager
-            .read()
-            .by_id(idx)
-            .expect("block device was just registered");
-        partition_scan(block.as_ref());
+        let mut manager = unwrap_system().block_manager.write();
+        // The channel is bit 1 of the device's number (see `AtaDevice`).
+        let device = Box::new(AtaDevice((channel_num << 1) | dev_no));
+        let disk = manager.register_block(BlockType::Raw, &name, capacity, device);
+        register_partitions(&mut manager, &disk);
     }
 }

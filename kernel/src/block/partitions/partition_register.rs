@@ -1,71 +1,151 @@
-#![allow(dead_code)] // Suppress unused warnings
+//! Registering the partitions of a disk as block devices, and adding a
+//! partition to a disk's partition table.
 
-use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block, BlockSector, BlockType};
+use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block, BlockManager, BlockSector, BlockType};
 use crate::block::block_error::BlockError;
-use crate::block::partitions::partition_core::PartitionTable;
-use crate::system::unwrap_system;
-use kidneyos_shared::eprintln;
+use crate::block::partitions::partition_core::{
+    Partition, PartitionTable, PartitionTableEntry, ScanError, partition_type_name, scan,
+};
+use alloc::boxed::Box;
+use alloc::format;
+use alloc::sync::Arc;
+use kidneyos_shared::{eprintln, println};
 
-/// Register a partition on a block device.
-///
-/// # Safety
-///
-/// This function does not check for partition overlaps or other issues. It is up to the caller to
-/// ensure that the partition is valid. For example, this function does not panic if we try to
-/// register a partition that overlaps with an existing partition.
-pub unsafe fn register_partition(
-    p_start: BlockSector,
-    p_size: BlockSector,
-    p_type: BlockType,
-    device: usize,
-) -> Result<(), BlockError> {
-    let block_manager = &unwrap_system().block_manager.read();
-    let block_device = block_manager
-        .by_id(device)
-        .ok_or(BlockError::DeviceNotFound)?;
-
-    if p_start + p_size > block_device.get_size() {
-        return Err(BlockError::SectorOutOfBounds);
+/// Scans `disk` for partitions and registers each one that is valid with
+/// `manager`, as `<disk name><number>` (for example `hda1`). Problems in the
+/// partition table are printed and skipped. Returns how many partitions it
+/// registered.
+pub fn register_partitions(manager: &mut BlockManager, disk: &Arc<Block>) -> usize {
+    let name = disk.get_name();
+    let scan = match scan(disk) {
+        Ok(scan) => scan,
+        Err(ScanError::NoPartitionTable) => {
+            println!("{name}: no partition table");
+            return 0;
+        }
+        Err(error) => {
+            eprintln!("{name}: {error}");
+            return 0;
+        }
+    };
+    for problem in &scan.problems {
+        eprintln!("{name}: {problem}");
     }
-
-    if p_type == BlockType::Swap {
-        register_swap_partition(p_start, p_size, &block_device)
-    } else {
-        panic!("Registering partition of type {} not supported", p_type);
+    for partition in &scan.partitions {
+        println!(
+            "{name}: found partition {} ({}), sectors {}..{}",
+            partition.number,
+            partition_type_name(partition.partition_type),
+            partition.start,
+            u64::from(partition.start) + u64::from(partition.size),
+        );
+        manager.register_block(
+            partition.block_type(),
+            &format!("{name}{}", partition.number),
+            partition.size,
+            Box::new(Partition::new(Arc::clone(disk), partition.start)),
+        );
     }
+    scan.partitions.len()
 }
 
-fn register_swap_partition(
-    p_start: BlockSector,
-    p_size: BlockSector,
-    device: &Block,
+/// Adds a partition of `size` sectors from `start` to the MBR of `disk`, in
+/// the first free entry. Only swap partitions are supported; they get type
+/// 0x82 (Linux swap). It does not check for overlaps with other partitions.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "for the swap assignment; only tests call it now")
+)]
+pub fn add_partition(
+    disk: &Block,
+    block_type: BlockType,
+    start: BlockSector,
+    size: BlockSector,
 ) -> Result<(), BlockError> {
-    let mut buf: [u8; BLOCK_SECTOR_SIZE] = [0; BLOCK_SECTOR_SIZE];
+    if block_type != BlockType::Swap {
+        return Err(BlockError::Unsupported);
+    }
+    let end = start
+        .checked_add(size)
+        .ok_or(BlockError::SectorOutOfBounds)?;
+    if end > disk.get_size() {
+        return Err(BlockError::SectorOutOfBounds);
+    }
+    let new_entry = PartitionTableEntry::new(0x82, start, size).ok_or(BlockError::Unsupported)?;
 
-    device.read(0, &mut buf)?;
+    let mut buf = [0; BLOCK_SECTOR_SIZE];
+    disk.read(0, &mut buf)?;
+    // A disk without a partition table gets an empty one.
+    let mut table = PartitionTable::parse(&buf).unwrap_or_else(|| {
+        PartitionTable::parse(&{
+            let mut empty = [0; BLOCK_SECTOR_SIZE];
+            empty[510..].copy_from_slice(&[0x55, 0xAA]);
+            empty
+        })
+        .expect("an empty table with a signature parses")
+    });
+    let free = table
+        .entries
+        .iter_mut()
+        .find(|entry| entry.is_empty())
+        .ok_or(BlockError::PartitionTableFull)?;
+    *free = new_entry;
+    disk.write(0, &table.serialize())
+}
 
-    let mut pt = PartitionTable::new(&buf);
-    let empty_entry = pt.entries.iter_mut().find(|e| e.is_empty());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block::partitions::partition_core::FoundPartition;
+    use crate::block::partitions::partition_core::tests::Image;
 
-    if empty_entry.is_none() {
-        eprintln!("No empty partition entries found");
-        return Err(BlockError::WriteError);
+    #[test]
+    fn adds_a_swap_partition() {
+        let disk = Image::new(100).table(0, &[(0x83, 1, 9)]).block();
+        add_partition(&disk, BlockType::Swap, 10, 90).unwrap();
+        let scan = scan(&disk).unwrap();
+        assert_eq!(
+            scan.partitions[1],
+            FoundPartition {
+                number: 2,
+                partition_type: 0x82,
+                start: 10,
+                size: 90
+            }
+        );
     }
 
-    let entry = empty_entry.expect("checked is_some above");
-    // Bootable     0       +1      1
-    entry.set_bootable(false);
-    // Start        1       +3      4
-    unsafe { entry.set_start(p_start) };
-    // Type         4       +1      5       0x82: Linux Swap
-    entry.set_partition_type(0x82);
-    // End          5       +3      8       (set by set_size)
-    // Offset       8       +4      12      (set by set_start)
-    // Size         12      +4      16
-    unsafe { entry.set_size(p_size) };
+    #[test]
+    fn adds_a_table_to_a_disk_without_one() {
+        let disk = Image::new(10).block();
+        add_partition(&disk, BlockType::Swap, 1, 9).unwrap();
+        assert_eq!(scan(&disk).unwrap().partitions.len(), 1);
+    }
 
-    // Write the partition table back to the disk
-    buf = [0; BLOCK_SECTOR_SIZE]; // Clear the buffer, just in case
-    pt.serialize(&mut buf);
-    device.write(0, &buf)
+    #[test]
+    fn rejects_bad_partitions() {
+        let disk = Image::new(10).table(0, &[]).block();
+        assert_eq!(
+            add_partition(&disk, BlockType::FileSystem, 1, 1),
+            Err(BlockError::Unsupported)
+        );
+        assert_eq!(
+            add_partition(&disk, BlockType::Swap, 5, 6),
+            Err(BlockError::SectorOutOfBounds)
+        );
+        assert_eq!(
+            add_partition(&disk, BlockType::Swap, u32::MAX, 2),
+            Err(BlockError::SectorOutOfBounds)
+        );
+    }
+
+    #[test]
+    fn fails_when_the_table_is_full() {
+        let full = [(0x83, 1, 1), (0x83, 2, 1), (0x83, 3, 1), (0x83, 4, 1)];
+        let disk = Image::new(10).table(0, &full).block();
+        assert_eq!(
+            add_partition(&disk, BlockType::Swap, 5, 1),
+            Err(BlockError::PartitionTableFull)
+        );
+    }
 }

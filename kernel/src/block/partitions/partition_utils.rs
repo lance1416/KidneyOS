@@ -1,31 +1,49 @@
-#![allow(dead_code)] // Suppress unused warnings
+//! CHS (cylinder, head, sector) addresses in partition table entries, with
+//! the geometry Pintos uses: 16 heads and 63 sectors per track.
 
 use crate::block::block_core::BlockSector;
 
+const HEADS: u32 = 16;
+const SECTORS_PER_TRACK: u32 = 63;
+/// The largest cylinder that a CHS address can hold (10 bits).
+const MAX_CYLINDER: u32 = 1023;
+
 /// Converts a CHS address to an LBA address.
-///
-/// # Arguments
-/// * `cylinder` - The cylinder number.
-/// * `head` - The head number.
-/// * `sector` - The sector number.
-pub(crate) fn chs_to_lba(cylinder: u8, head: u8, sector: u8) -> BlockSector {
-    (u32::from(cylinder) * 16 + u32::from(head)) * 63 + u32::from(sector) - 1
+#[cfg(test)]
+pub(crate) fn chs_to_lba(cylinder: u16, head: u8, sector: u8) -> BlockSector {
+    (u32::from(cylinder) * HEADS + u32::from(head)) * SECTORS_PER_TRACK + u32::from(sector) - 1
 }
 
-/// Converts an LBA address to a CHS address.
-///
-/// # Arguments
-/// * `lba` - The LBA address.
-// Sector and head always fit; the cylinder is intentionally truncated to the
-// 8-bit CHS field.
-#[allow(clippy::cast_possible_truncation)]
-pub(crate) fn lba_to_chs(lba: BlockSector) -> (u8, u8, u8) {
-    let sector = lba % 63 + 1;
-    let temp = lba / 63;
-    let head = temp % 16;
-    let cylinder = temp / 16;
+/// Converts an LBA address to a CHS address (cylinder, head, sector). An
+/// address past the last cylinder becomes the largest CHS address, as is
+/// usual (the LBA fields of the entry are what counts).
+pub(crate) fn lba_to_chs(lba: BlockSector) -> (u16, u8, u8) {
+    let cylinder = lba / (HEADS * SECTORS_PER_TRACK);
+    if cylinder > MAX_CYLINDER {
+        return (1023, 15, 63);
+    }
+    let head = lba / SECTORS_PER_TRACK % HEADS;
+    let sector = lba % SECTORS_PER_TRACK + 1;
+    let narrow = "fits: bounded by MAX_CYLINDER, HEADS and SECTORS_PER_TRACK";
+    (
+        u16::try_from(cylinder).expect(narrow),
+        u8::try_from(head).expect(narrow),
+        u8::try_from(sector).expect(narrow),
+    )
+}
 
-    (cylinder as u8, head as u8, sector as u8)
+/// Encodes a CHS address as the 3 bytes of a partition table entry: the
+/// head, then the sector in bits 0-5 with bits 8-9 of the cylinder in bits
+/// 6-7, then bits 0-7 of the cylinder.
+pub(crate) fn chs_to_bytes((cylinder, head, sector): (u16, u8, u8)) -> [u8; 3] {
+    let [low, high] = cylinder.to_le_bytes();
+    [head, (sector & 0x3F) | ((high & 0x03) << 6), low]
+}
+
+/// Decodes the 3 bytes of a CHS address in a partition table entry.
+pub(crate) fn chs_from_bytes([head, sector, low]: [u8; 3]) -> (u16, u8, u8) {
+    let cylinder = u16::from_le_bytes([low, sector >> 6]);
+    (cylinder, head, sector & 0x3F)
 }
 
 #[test]
@@ -76,4 +94,19 @@ fn test_lba_to_chs() {
     assert_eq!(lba_to_chs(16128), (16, 0, 1));
     assert_eq!(lba_to_chs(32255), (31, 15, 63));
     assert_eq!(lba_to_chs(32256), (32, 0, 1));
+}
+
+#[test]
+fn test_lba_to_chs_saturates() {
+    assert_eq!(lba_to_chs(1024 * 16 * 63 - 1), (1023, 15, 63));
+    assert_eq!(lba_to_chs(1024 * 16 * 63), (1023, 15, 63));
+    assert_eq!(lba_to_chs(u32::MAX), (1023, 15, 63));
+}
+
+#[test]
+fn test_chs_bytes() {
+    assert_eq!(chs_to_bytes((0, 0, 1)), [0, 1, 0]);
+    // Cylinder 0x3AB: bits 8-9 (0b11) go to the top of the sector byte.
+    assert_eq!(chs_to_bytes((0x3AB, 7, 63)), [7, 0xC0 | 63, 0xAB]);
+    assert_eq!(chs_from_bytes([7, 0xC0 | 63, 0xAB]), (0x3AB, 7, 63));
 }
