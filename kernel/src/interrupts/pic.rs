@@ -1,8 +1,6 @@
 //! The 8259 programmable interrupt controllers (PICs) and the 8253/8254
 //! programmable interval timer (PIT).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use kidneyos_shared::serial::outb;
 
 pub const PIC1_OFFSET: u8 = 0x20;

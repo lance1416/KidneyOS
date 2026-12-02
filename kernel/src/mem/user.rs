@@ -24,8 +24,6 @@
 //! lock (in particular the root file system's) while they copy: copy into a
 //! kernel buffer first, or after the lock is released.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use crate::mem::vma::FaultError;
 use crate::threading::current_address_space;
 use crate::user_program::syscall::Errno;

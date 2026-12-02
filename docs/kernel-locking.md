@@ -10,7 +10,7 @@ you which lock to use, where you can take it, and in which order.
 
 | Lock | Where | Blocks? | Takes it in an IRQ handler? |
 |------|-------|---------|-----------------------------|
-| `SpinLockIrq` (old name `MutexIrq`) | `interrupts/mutex_irq.rs` | No: masks interrupts, then spins | Yes. It is the only lock an IRQ handler may take. |
+| `SpinLockIrq` | `interrupts/mutex_irq.rs` | No: masks interrupts, then spins | Yes. It is the only lock an IRQ handler may take. |
 | `Mutex` (ticket spinlock) | `sync/mutex.rs` | No: spins, interrupts stay on | No |
 | `SleepMutex`, `RwLock`, `Semaphore`, `WaitQueue` | `sync/` | Yes: the thread sleeps | No |
 
