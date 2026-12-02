@@ -35,9 +35,11 @@ There are two things to note here:
 
 ## Testing
 
+[Testing](./testing.md) describes every kind of test, the full set that each branch must pass, and how to add a test. In short:
+
 `make test` runs the unit tests, as x86-64 Linux programs (so only on x86-64 Linux, natively, or with QEMU's user-mode emulation in the Nix devshell on `aarch64-linux`).
 
-`make smoke-test` boots KidneyOS in QEMU and checks that it reads the disk, mounts the root file system, preempts threads, runs its init program (pipes) successfully, and gets to the shell prompt. `make smoke-programs` boots once for each of the other test programs (bss, execve, waitpid, syscall_abi, two sse processes at once, and the C file system tests basic and mmap), and checks their results. To boot with other programs, set `KIDNEYOS_INIT` to their names, separated by commas: for example, `make run-qemu-ng KIDNEYOS_INIT=bss`.
+`make smoke-test` boots KidneyOS in QEMU and checks that it reads the disk, mounts the root file system, preempts threads, runs its init program (pipes) successfully, and gets to the shell prompt. `make smoke-programs` boots once for each of the other test programs, and checks their exit codes. `make ktest` boots a kernel that runs the kernel tests (tests of code that needs the hardware) and ends QEMU with their result. To boot with other programs, set `KIDNEYOS_INIT` to their names, separated by commas: for example, `make run-qemu-ng KIDNEYOS_INIT=bss`.
 
 `make KIDNEYOS_TEST=pagefault smoke-test` builds a kernel that also makes a page fault on purpose, and checks that the page fault handler reports it (with the faulting address) and recovers.
 

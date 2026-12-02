@@ -9,6 +9,7 @@
   - [Docker](./building/docker.md)
   - [From Source](./building/from-source.md)
     - [macOS](./building/macos.md)
+- [Testing](./testing.md)
 - [Useful Tools](./useful-tools.md)
 - [From Bootloader to `main`](./bootloader-to-main.md)
 - [Kernel Locking](./kernel-locking.md)
