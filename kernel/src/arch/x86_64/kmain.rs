@@ -12,7 +12,7 @@ use crate::{
     INIT_PROGRAMS,
     drivers::input::keyboard::atkbd,
     interrupts::{IntrLevel, mutex_irq::hold_interrupts, pic, timer},
-    kernel_allocator,
+    kernel_allocator, ktest,
     paging::{PageManager, PageManagerDefault},
     start_kernel,
     threading::thread_functions::ThreadFunction,
@@ -31,8 +31,8 @@ use kidneyos_shared::{
 };
 
 /// Set at build time with `make KIDNEYOS_TEST=...` to run one of
-/// the tests below while booting.
-const TEST: Option<&str> = option_env!("KIDNEYOS_TEST");
+/// the tests below while booting, or the kernel tests (`ktest`).
+const TEST: Option<&str> = ktest::TEST;
 
 /// The address `KIDNEYOS_TEST=pagefault` writes to: unmapped, so the write
 /// faults, and the page fault handler maps a page there. It must be canonical
@@ -96,10 +96,10 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     unsafe { paging::init_kernel_page_tables(&memory) };
 
     match TEST {
-        None | Some("") => {}
+        None => {}
         Some("pagefault") => page_fault_test(),
         // Their kernel threads start below.
-        Some("sleep" | "printstorm") => {}
+        Some("sleep" | "printstorm" | "ktest") => {}
         // The IDE driver's thread runs it, see drivers/ata/ata_core.rs.
         Some("ata") => {}
         // These only choose the init programs, see the Makefile.
@@ -133,6 +133,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     let kernel_threads: &[ThreadFunction] = match TEST {
         Some("sleep") => &[timer::sleep_test::long, timer::sleep_test::short],
         Some("printstorm") => &[preemption_test, preemption_test, printstorm_test],
+        Some("ktest") => &[ktest::run],
         _ => &[preemption_test, preemption_test],
     };
     start_kernel(page_manager, INIT_PROGRAMS, kernel_threads)

@@ -1,6 +1,10 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+// First, so that the other modules can use its `kernel_test!` macro.
+#[macro_use]
+mod ktest;
+
 mod arch;
 mod block;
 mod drivers;
@@ -51,6 +55,12 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     // SAFETY: Interrupts are disabled, and the CPU halts below, so code that
     // held the console when it panicked never uses it again.
     unsafe { kidneyos_shared::console::emergency_print(format_args!("KidneyOS panic: {info}\n")) };
+    // A test kernel ends QEMU at once with a failure exit code, rather than
+    // leaving the smoke test to find the panic message.
+    #[cfg(target_os = "none")]
+    if ktest::TEST.is_some() {
+        ktest::exit_qemu(ktest::QemuExitCode::Failure);
+    }
     arch::halt_forever()
 }
 

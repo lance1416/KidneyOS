@@ -63,6 +63,11 @@ SECTIONS {
     .data ALIGN(4K) : AT(ADDR(.data) - KERNEL_BASE) {
         kernel_data_start = .;
         *(.data .data.*)
+        /* The kernel tests (kernel/src/ktest), one array of `KTest`s. */
+        . = ALIGN(8);
+        ktests_start = .;
+        KEEP(*(.ktests))
+        ktests_end = .;
         /* The prebuilt core is position independent; GOT entries the linker
            can't relax away end up here. */
         *(.got .got.*)

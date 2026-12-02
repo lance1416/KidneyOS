@@ -17,6 +17,8 @@ mod idt;
 #[cfg(target_os = "none")]
 mod kmain;
 #[cfg(target_os = "none")]
+mod ktests;
+#[cfg(target_os = "none")]
 mod paging;
 
 pub use context::{

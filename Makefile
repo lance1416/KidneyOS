@@ -28,6 +28,9 @@ KIDNEYOS_INIT ?= pipes
 # system calls with bad arguments. A program started after them shows that the
 # kernel kept going.
 KIDNEYOS_TEST ?=
+# With KIDNEYOS_TEST=ktest, the kernel runs its kernel tests (see
+# kernel/src/ktest): only the ones whose name contains this, if it is set.
+KIDNEYOS_KTEST_FILTER ?=
 # Set to 1 to make the kernel print each system call and its result.
 KIDNEYOS_TRACE_SYSCALLS ?=
 
@@ -43,6 +46,8 @@ KIDNEYOS_TRACE_SYSCALLS ?=
 # smoke test needs (e.g. another disk).
 # With SMOKE_EXIT=pass, a test passes only when the kernel ends QEMU with the
 # success exit code (see build-support/qemu-smoke.bash).
+# A kernel built with a KIDNEYOS_TEST ends QEMU with the failure exit code when
+# it panics (see kernel/src/ktest).
 SMOKE_FATAL_USER := panicked at|boot error|exited with code [1-9]
 ifeq ($(KIDNEYOS_TEST),)
 SMOKE_EXPECT := 'IDE subsystem initialized' 'Root filesystem mounted' \
@@ -76,8 +81,14 @@ SMOKE_EXPECT := 'printstorm: the page fault fixup mapped' \
 else ifeq ($(KIDNEYOS_TEST),ata)
 SMOKE_EXPECT := 'KIDNEYOS_TEST=ata: passed'
 SMOKE_FATAL := panicked at|boot error|KIDNEYOS_TEST=ata: failed
+# ktest: the kernel tests (kernel/src/ktest). Init is the smallest program, so
+# that little else runs at the same time.
+else ifeq ($(KIDNEYOS_TEST),ktest)
+override KIDNEYOS_INIT := exit
+SMOKE_EXPECT := 'ktest: passed'
+SMOKE_EXIT := pass
 else
-$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep, printstorm or ata))
+$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep, printstorm, ata or ktest))
 endif
 
 KERNEL_TARGET := x86_64-unknown-none
@@ -114,7 +125,8 @@ help: ## Show this help
 	@echo
 	@echo 'Variables: PROFILE=dev|release, QEMU_DEBUG=<qemu -d items>,'
 	@echo '           BOCHS_DISPLAY=<bochs display_library>, KIDNEYOS_INIT=<program>[,<program>...],'
-	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm|ata, KIDNEYOS_TRACE_SYSCALLS=1'
+	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm|ata|ktest,'
+	@echo '           KIDNEYOS_KTEST_FILTER=<text>, KIDNEYOS_TRACE_SYSCALLS=1'
 
 .PHONY: iso
 iso: $(ISO) ## Build the bootable ISO (build/kidneyos.iso); the default target
@@ -125,7 +137,8 @@ iso: $(ISO) ## Build the bootable ISO (build/kidneyos.iso); the default target
 # changing), so that the kernel is rebuilt when they change. PROFILE is here
 # because each profile's kernel is a different file: switching back to one
 # that is already built must still put it in the ISO.
-KERNEL_CONFIG := PROFILE=$(PROFILE) KIDNEYOS_TEST=$(KIDNEYOS_TEST) KIDNEYOS_INIT=$(KIDNEYOS_INIT) KIDNEYOS_TRACE_SYSCALLS=$(KIDNEYOS_TRACE_SYSCALLS)
+KERNEL_CONFIG := PROFILE=$(PROFILE) KIDNEYOS_TEST=$(KIDNEYOS_TEST) KIDNEYOS_INIT=$(KIDNEYOS_INIT) \
+	KIDNEYOS_KTEST_FILTER=$(KIDNEYOS_KTEST_FILTER) KIDNEYOS_TRACE_SYSCALLS=$(KIDNEYOS_TRACE_SYSCALLS)
 KERNEL_CONFIG_STAMP := build/kernel-config
 
 .PHONY: FORCE
@@ -140,6 +153,7 @@ $(KERNEL_CONFIG_STAMP): FORCE
 $(RAW_KERNEL): kernel/Cargo.toml Cargo.lock build-support/x86_64.ld $(PROGRAMS) \
 		$(KERNEL_CONFIG_STAMP) $(call cargo-deps,$(ARTIFACT_DIR)/kidneyos.d)
 	KIDNEYOS_TEST='$(KIDNEYOS_TEST)' KIDNEYOS_INIT='$(KIDNEYOS_INIT)' \
+	  KIDNEYOS_KTEST_FILTER='$(KIDNEYOS_KTEST_FILTER)' \
 	  KIDNEYOS_TRACE_SYSCALLS='$(KIDNEYOS_TRACE_SYSCALLS)' cargo rustc \
 	  --bin kidneyos \
 	  --manifest-path $< \
@@ -288,6 +302,11 @@ smoke-programs: $(DISK) $(RUST_PROGRAMS_DIR)/sse ## Boot with each user program 
 
 .PHONY: smoke
 smoke: smoke-test ## Alias for smoke-test
+
+# Make runs itself again, since KIDNEYOS_TEST chooses settings above.
+.PHONY: ktest
+ktest: ## Boot a kernel that runs the kernel tests (KIDNEYOS_TEST=ktest smoke-test)
+	$(MAKE) --no-print-directory KIDNEYOS_TEST=ktest smoke-test
 
 # For an ISO that was built elsewhere (CI downloads it from the build job), so
 # make doesn't try to rebuild it.
