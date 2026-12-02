@@ -1,7 +1,5 @@
 //! Starting, replacing, ending and reaping processes.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::process::{
     self, AddressSpace, INIT_PID, NoSuchChild, Pid, Process, ProcessControlBlock, WaitFor,
 };

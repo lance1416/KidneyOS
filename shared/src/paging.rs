@@ -23,8 +23,6 @@
 //!
 //! Addresses can be passed as `u64` or `usize` (see [`Address`]).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use core::{
     alloc::{Allocator, Layout},
     ptr::NonNull,

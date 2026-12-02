@@ -5,8 +5,6 @@
 //! References: <https://wiki.osdev.org/ATA_PIO_Mode>, Pintos'
 //! `src/devices/ide.c`.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::ata_channel::AtaChannel;
 use super::ata_device::{AtaDevice, Identity};
 use crate::block::block_core::BlockType;

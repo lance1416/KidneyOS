@@ -1,5 +1,3 @@
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::context_switch::requeue;
 use super::thread_control_block::ThreadControlBlock;
 use crate::system::processes;

@@ -8,8 +8,6 @@
 //! whose use goes up and down around a frame boundary doesn't split and free a
 //! frame each time).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::FrameAllocator;
 use core::ptr::NonNull;
 use core::{

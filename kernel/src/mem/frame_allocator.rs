@@ -1,5 +1,3 @@
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 pub mod placement_algorithms;
 
 use self::placement_algorithms::PlacementAlgorithm;

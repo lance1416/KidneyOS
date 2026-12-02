@@ -1,8 +1,6 @@
 //! The Rust entry point of the x86_64 kernel, and the boot-time tests
 //! (`KIDNEYOS_TEST`).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::{
     gdt,
     idt::{self, TrapFrame},

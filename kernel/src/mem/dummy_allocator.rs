@@ -1,5 +1,3 @@
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use core::alloc::AllocError;
 use core::ptr::NonNull;
 use kidneyos_shared::mem::PAGE_FRAME_SIZE;

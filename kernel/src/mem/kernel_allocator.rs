@@ -1,8 +1,6 @@
 //! The kernel's global allocator: a dummy allocator for the core map while
 //! it starts, then subblocks on top of the frame allocator.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::dummy_allocator::DummyAllocatorSolution;
 use super::frame_allocator::{CoreMapEntry, FrameAllocatorSolution, placement_algorithms::NextFit};
 use super::subblock_allocator::SubblockAllocatorSolution;

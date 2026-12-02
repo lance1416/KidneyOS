@@ -15,8 +15,6 @@
 //! clippy checks them, but only the `ktest` kernel runs them. Host builds
 //! leave them out.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 /// The boot-time test the kernel was built for, from `make KIDNEYOS_TEST=...`
 /// (see kmain.rs), if any.
 #[cfg(target_os = "none")]

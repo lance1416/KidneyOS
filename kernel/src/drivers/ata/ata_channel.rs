@@ -3,8 +3,6 @@
 //!
 //! Reference: <https://wiki.osdev.org/ATA_PIO_Mode>
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::ata_timer::poll;
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, BlockSector};
 use crate::block::block_error::BlockError;

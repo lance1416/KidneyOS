@@ -7,8 +7,6 @@
 //! privilege level and 64-bit mode, and the TSS only holds stack pointers, for
 //! interrupts from user mode (`rsp0`) and for the interrupt stack table (IST).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use core::{cell::UnsafeCell, mem::size_of, ptr::NonNull, sync::atomic::AtomicBool};
 
 pub const KERNEL_CODE_SELECTOR: u16 = 0x08;

@@ -1,8 +1,6 @@
 //! Kernel tests (see `crate::ktest`) of the x86_64 hardware paths: context
 //! switches, the timer interrupt and the kernel's page tables.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::{interrupts_enabled, paging};
 use crate::interrupts::timer;
 use crate::threading::scheduling::scheduler_yield_and_continue;

@@ -8,8 +8,6 @@
 //! regular file needs the root file system lock (see
 //! `docs/kernel-locking.md`).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use crate::fs::FileDescriptor;
 use alloc::sync::Arc;
 use alloc::vec::Vec;

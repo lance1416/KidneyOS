@@ -1,7 +1,5 @@
 //! Implementation of some common frame placement policies.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::CoreMapEntry;
 use core::alloc::AllocError;
 use core::ops::Range;

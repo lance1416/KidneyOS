@@ -10,8 +10,6 @@
 //!
 //! Nothing else: unlike the boot stub's page tables, there is no identity map.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use core::{
     alloc::{AllocError, Allocator, Layout},

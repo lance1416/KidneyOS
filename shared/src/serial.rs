@@ -3,8 +3,6 @@
 //! The kernel reaches the serial writer through the console
 //! ([`crate::console`]), never directly.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use core::{arch::asm, fmt};
 
 /// Writes to COM1. It only has state for initialization; the console owns

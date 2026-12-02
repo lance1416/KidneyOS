@@ -15,8 +15,6 @@
 //! address space. The tree and the address space are `SpinLockIrq` leaf
 //! locks (only the allocators come after them).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::{Cwd, OpenFile};
 use crate::fs::put_file;

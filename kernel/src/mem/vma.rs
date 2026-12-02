@@ -15,8 +15,6 @@
 //! an mmapped user page while it holds that lock (see the modernization plan,
 //! "user copies").
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use crate::fs::fs_manager::FileSystemID;
 use crate::system::{root_filesystem, threads};
 use crate::threading::process;

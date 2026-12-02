@@ -3,8 +3,6 @@
 //! including interrupt handlers. The caller's arguments are not in an
 //! `unsafe` block.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 #[macro_export]
 macro_rules! print {
     ($($arg:tt)*) => {

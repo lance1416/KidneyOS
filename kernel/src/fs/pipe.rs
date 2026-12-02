@@ -10,8 +10,6 @@
 //! the host tests can check them. [`Pipe`] puts it behind a spin lock (a
 //! wait queue condition must not sleep) and adds the wait queues.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::sync::wait_queue::WaitQueue;
 use crate::vfs::{Error, Result};

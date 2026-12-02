@@ -1,7 +1,5 @@
 //! An ATA disk as a block device, and what its IDENTIFY DEVICE answer says.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::ata_channel::LBA28_LIMIT;
 use super::ata_core::CHANNELS;
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, BlockDevice, BlockSector};

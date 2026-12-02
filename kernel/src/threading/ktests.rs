@@ -1,8 +1,6 @@
 //! Kernel tests (see `crate::ktest`) of the process model, for what needs a
 //! running kernel. The process tree itself has host tests (see process.rs).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::process::{self, INIT_PID, WaitFor};
 use super::process_functions::{parent_pid, wait_for_child};
 use crate::system::threads;

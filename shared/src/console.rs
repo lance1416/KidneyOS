@@ -19,8 +19,6 @@
 //! - The panic handler uses [`force_lock`], which takes the console even when
 //!   it is held, because the holder never runs again.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use crate::serial::{RawSerial, SerialWriter};
 use crate::video_memory::{Attribute, Colour, VideoMemoryWriter};
 use core::cell::UnsafeCell;

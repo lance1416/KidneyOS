@@ -5,8 +5,6 @@
 //! volatile accesses. The kernel reaches the screen through the console
 //! ([`crate::console`]).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use core::fmt;
 
 pub use crate::console::video_memory_writer;

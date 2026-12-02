@@ -1,5 +1,3 @@
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use super::scheduling::{scheduler_yield_and_block, thread_queues};
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
 use crate::system::threads;

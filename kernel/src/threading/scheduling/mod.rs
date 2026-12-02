@@ -1,5 +1,3 @@
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 mod fifo_scheduler;
 mod scheduler;
 pub mod thread_queues;

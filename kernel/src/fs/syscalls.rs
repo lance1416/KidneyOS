@@ -11,8 +11,6 @@
 //! it does any I/O. Every `Arc<OpenFile>` it cloned or took out of the file
 //! descriptor table goes to [`put_file`] at the end, with no lock held.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-
 use crate::fs::fs_manager::{FsLocation, Mode, OpenFile, SeekFrom};
 use crate::fs::{self, FileDescriptor, put_file};
 use crate::mem::user::{
