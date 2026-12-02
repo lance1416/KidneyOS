@@ -25,9 +25,9 @@ struct FatFileInfo {
 
 // convenience macro for returning errors
 macro_rules! error {
-    ($($args:expr),*) => {
-        Err(crate::vfs::Error::IO(alloc::format!($($args),*)))
-    }
+    ($what:literal) => {
+        Err(crate::vfs::Error::Corrupt($what))
+    };
 }
 pub(super) use error;
 
@@ -100,16 +100,10 @@ impl FatBaseHeader {
     }
     fn check_integrity(&self) -> Result<()> {
         if !matches!(self.bytes_per_sector(), 512 | 1024 | 2048 | 4096) {
-            return error!(
-                "invalid number of bytes per sector: {}",
-                self.bytes_per_sector
-            );
+            return error!("invalid number of bytes per sector");
         }
         if !self.sectors_per_cluster.is_power_of_two() {
-            return error!(
-                "number of sectors per cluster ({}) is not a power of two",
-                self.sectors_per_cluster
-            );
+            return error!("number of sectors per cluster is not a power of two");
         }
         if self.num_fats == 0 {
             return error!("must have at least one FAT");
@@ -178,7 +172,7 @@ impl Fat32Header {
     fn verify_integrity(&self) -> Result<()> {
         let bk_boot_sector: u16 = self.bk_boot_sector.into();
         if bk_boot_sector != 0 && bk_boot_sector != 6 {
-            return error!("Invalid value of BkBootSec: {bk_boot_sector}");
+            return error!("invalid value of BkBootSec");
         }
         Ok(())
     }
@@ -307,6 +301,11 @@ impl FatFS {
         let first = self.fat16_first_root_disk_sector;
         first..first + self.fat16_root_disk_sector_count
     }
+    /// The cached information of `inode`, from the directory entry that
+    /// [`SimpleFileSystem::readdir`] read.
+    fn info(&self, inode: INodeNum) -> Result<&FatFileInfo> {
+        self.file_info.get(&inode).ok_or(Error::NotFound)
+    }
     fn cluster_size(&self) -> u32 {
         self.disk_sectors_per_cluster * BLOCK_SECTOR_SIZE_U32
     }
@@ -317,14 +316,8 @@ impl SimpleFileSystem for FatFS {
         self.root_inode
     }
     fn open(&mut self, inode: INodeNum) -> Result<()> {
-        if !self.fat.is_cluster_allocated(inode) {
-            return Err(Error::NotFound);
-        }
-        debug_assert!(
-            self.file_info.contains_key(&inode),
-            "inode opened without its directory entry being read (or there is a bug in the FAT filesystem)"
-        );
-        Ok(())
+        // An inode is known once the directory entry for it was read.
+        self.info(inode).map(|_| ())
     }
     fn create(&mut self, _parent: INodeNum, _name: &Path) -> Result<INodeNum> {
         Err(Error::ReadOnlyFS)
@@ -339,6 +332,9 @@ impl SimpleFileSystem for FatFS {
         Err(Error::ReadOnlyFS)
     }
     fn readdir(&mut self, dir: INodeNum) -> Result<DirEntries> {
+        if self.info(dir)?.vfs.r#type != INodeType::Directory {
+            return Err(Error::NotDirectory);
+        }
         let (fat_entries, names) = dirent::read_directory(self, dir)?;
         let mut entries = vec![];
         for entry in &fat_entries {
@@ -370,37 +366,37 @@ impl SimpleFileSystem for FatFS {
             // FAT files can't exceed 4GB, so if offset > u32::MAX, it's definitely past EOF
             return Ok(0);
         };
-        let info = &self.file_info[&file];
-        let file_size = u32::try_from(info.vfs.size).expect("FAT file sizes are 32-bit");
+        let info = self.info(file)?;
+        if info.vfs.r#type != INodeType::File {
+            return Err(Error::IsDirectory);
+        }
+        let file_size =
+            u32::try_from(info.vfs.size).map_err(|_| Error::Corrupt("file too large"))?;
         let mut read_count = 0;
+        let mut sector_data = [0; BLOCK_SECTOR_SIZE];
+        // read one sector (or the part of it that is wanted) at a time
         while !buf.is_empty() && offset < file_size {
-            // read a single cluster from the file
             let cluster_index = offset / self.cluster_size();
             let cluster_offset = offset % self.cluster_size();
-            let sector_within_cluster = cluster_offset % self.disk_sectors_per_cluster;
+            let cluster = *info
+                .clusters
+                .get(cluster_index as usize)
+                .ok_or(Error::Corrupt("file size larger than its cluster chain"))?;
+            let sector =
+                self.first_disk_sector_in_cluster(cluster) + cluster_offset / BLOCK_SECTOR_SIZE_U32;
             let sector_offset = cluster_offset % BLOCK_SECTOR_SIZE_U32;
-            let cluster = info.clusters[cluster_index as usize];
-            let cluster_start = self.first_disk_sector_in_cluster(cluster);
-            for sector in
-                cluster_start + sector_within_cluster..cluster_start + self.disk_sectors_per_cluster
-            {
-                let mut sector_data = [0; BLOCK_SECTOR_SIZE];
-                self.block.read(sector, &mut sector_data)?;
-                // Read # of bytes equal to the minimum of:
-                //   - the buffer size
-                //   - the amount of bytes left in the file
-                //   - the entire sector (starting from sector_offset)
-                let read_size = min(
-                    u32::try_from(buf.len()).unwrap_or(u32::MAX),
-                    min(file_size - offset, BLOCK_SECTOR_SIZE_U32 - sector_offset),
-                );
-                buf[..read_size as usize].copy_from_slice(
-                    &sector_data[sector_offset as usize..(sector_offset + read_size) as usize],
-                );
-                buf = &mut buf[read_size as usize..];
-                offset += read_size;
-                read_count += read_size;
-            }
+            self.block.read(sector, &mut sector_data)?;
+            // the rest of the buffer, of the file and of the sector
+            let read_size = min(
+                u32::try_from(buf.len()).unwrap_or(u32::MAX),
+                min(file_size - offset, BLOCK_SECTOR_SIZE_U32 - sector_offset),
+            );
+            buf[..read_size as usize].copy_from_slice(
+                &sector_data[sector_offset as usize..(sector_offset + read_size) as usize],
+            );
+            buf = &mut buf[read_size as usize..];
+            offset += read_size;
+            read_count += read_size;
         }
         Ok(read_count as usize)
     }
@@ -408,12 +404,7 @@ impl SimpleFileSystem for FatFS {
         Err(Error::ReadOnlyFS)
     }
     fn stat(&mut self, file: INodeNum) -> Result<FileInfo> {
-        Ok(self
-            .file_info
-            .get(&file)
-            .expect("FAT inconsistency error")
-            .vfs
-            .clone())
+        Ok(self.info(file)?.vfs.clone())
     }
     fn link(&mut self, _source: INodeNum, _parent: INodeNum, _name: &Path) -> Result<()> {
         Err(Error::ReadOnlyFS)
@@ -422,9 +413,8 @@ impl SimpleFileSystem for FatFS {
         Err(Error::ReadOnlyFS)
     }
     fn readlink(&mut self, _link: INodeNum) -> Result<String> {
-        panic!(
-            "this should never be called by the kernel, since we never tell it something is a symlink"
-        )
+        // FAT has no symbolic links.
+        Err(Error::NotLink)
     }
     fn truncate(&mut self, _file: INodeNum, _size: u64) -> Result<()> {
         Err(Error::ReadOnlyFS)
@@ -544,10 +534,73 @@ mod test {
     #[test]
     fn large_file_fat16() {
         large_file(FatType::Fat16);
+        read_only_test_vs_host("large_file", FatType::Fat16);
     }
     #[test]
     fn large_file_fat32() {
         large_file(FatType::Fat32);
+        read_only_test_vs_host("large_file", FatType::Fat32);
+    }
+
+    /// The byte at `offset` in the file that `unaligned_reads` writes.
+    fn pattern(offset: usize) -> u8 {
+        (offset * 7 + offset / 512 * 3) as u8
+    }
+
+    /// Reads that start and end inside sectors and clusters. The test images
+    /// hold only zeros, so this puts a pattern in the file's clusters first.
+    fn unaligned_reads(r#type: FatType) {
+        let type_string = match r#type {
+            FatType::Fat16 => "fat16",
+            FatType::Fat32 => "fat32",
+        };
+        let mut fat = open_img_gz(&format!("tests/fat/large_file_{type_string}.img.gz"));
+        let root = fat.root();
+        fat.open(root).unwrap();
+        let entries = fat.readdir(root).unwrap().to_sorted_vec();
+        let file = entries
+            .iter()
+            .find(|e| e.name == "large_file.txt")
+            .unwrap()
+            .inode;
+        fat.open(file).unwrap();
+        assert_eq!(fat.open(file + 1_000_000), Err(Error::NotFound));
+        let clusters = fat.info(file).unwrap().clusters.clone();
+        let size = usize::try_from(fat.stat(file).unwrap().size).unwrap();
+        let mut offset = 0;
+        for cluster in clusters {
+            for sector in fat.disk_sectors_in_cluster(cluster) {
+                let data: Vec<u8> = (offset..offset + BLOCK_SECTOR_SIZE).map(pattern).collect();
+                fat.block.write(sector, &data).unwrap();
+                offset += BLOCK_SECTOR_SIZE;
+            }
+        }
+        let cluster_size = fat.cluster_size() as usize;
+        for (start, len) in [
+            (0, 37),
+            (37, 1000),
+            (500, 30),
+            (511, 2),
+            (1000, 3000),
+            (cluster_size - 1, 2),
+            (cluster_size + 100, 3 * cluster_size),
+            (size - 10, 100),
+            (size, 10),
+        ] {
+            let mut buf = vec![0; len];
+            let n = fat.read(file, start as u64, &mut buf).unwrap();
+            assert_eq!(n, len.min(size - start), "read of {len} at {start}");
+            let expected: Vec<u8> = (start..start + n).map(pattern).collect();
+            assert_eq!(buf[..n], expected[..], "read of {len} at {start}");
+        }
+    }
+    #[test]
+    fn unaligned_reads_fat16() {
+        unaligned_reads(FatType::Fat16);
+    }
+    #[test]
+    fn unaligned_reads_fat32() {
+        unaligned_reads(FatType::Fat32);
     }
 
     fn large_dir(r#type: FatType) {

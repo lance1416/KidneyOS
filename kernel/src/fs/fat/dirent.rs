@@ -132,7 +132,7 @@ impl Directory {
                             | 0x5C
                             | 0x5D
                             | 0x7C => {
-                                return error!("invalid character in FAT short name: {c}");
+                                return error!("invalid character in FAT short name");
                             }
                             // Strictly speaking this isn't correct for x >= 128,
                             // and we should instead refer to the "OEM character set".
@@ -190,7 +190,6 @@ impl Directory {
         Ok(ControlFlow::Continue(()))
     }
     fn read(fs: &mut FatFS, inode: INodeNum) -> Result<Self> {
-        let mut cluster = inode;
         let mut dir = Directory {
             entries: vec![],
             names: vec![],
@@ -206,17 +205,12 @@ impl Directory {
             }
         } else {
             // iterate through clusters for directory, and read the entries in each one.
-            loop {
+            let clusters = fs.info(inode)?.clusters.clone();
+            'clusters: for cluster in clusters {
                 for disk_sector in fs.disk_sectors_in_cluster(cluster) {
                     if dir.read_from_disk_sector(fs, disk_sector)?.is_break() {
-                        break;
+                        break 'clusters;
                     }
-                }
-                match fs.fat.next_cluster(cluster)? {
-                    Some(next) => {
-                        cluster = next;
-                    }
-                    None => break,
                 }
             }
         }

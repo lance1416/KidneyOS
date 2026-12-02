@@ -11,6 +11,8 @@ use zerocopy::IntoBytes;
 pub struct Fat {
     r#type: FatType,
     data: Vec<u32>,
+    /// Clusters below this number (and from 2) are valid.
+    cluster_count: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -23,12 +25,6 @@ enum FatEntry {
     Defective,
     /// Indicates a cluster is not the last one for a file, and includes an index to the next cluster.
     HasNext(u32),
-}
-
-impl FatEntry {
-    pub fn is_allocated(self) -> bool {
-        matches!(self, FatEntry::Eof | FatEntry::HasNext(_))
-    }
 }
 
 impl core::fmt::Debug for Fat {
@@ -68,18 +64,30 @@ impl Fat {
         if fat_entry_count < cluster_count {
             return error!("FAT size is too small");
         }
-        let fat = Self { data, r#type };
+        let fat = Self {
+            data,
+            r#type,
+            cluster_count,
+        };
         // the first two FAT entries are reserved
         for i in 2..cluster_count {
             if let FatEntry::HasNext(n) = fat.entry(i)
                 && (n < 2 || n >= cluster_count)
             {
-                return error!("invalid entry in FAT: 0x{n:08x} (cluster count = {cluster_count})");
+                return error!("invalid entry in FAT");
             }
         }
         Ok(fat)
     }
+    /// The clusters of the file that starts at `first_cluster`, in order. An
+    /// empty file has none and starts at cluster 0.
     pub fn clusters_for_file(&self, first_cluster: u32) -> Result<Vec<u32>> {
+        if first_cluster == 0 {
+            return Ok(vec![]);
+        }
+        if first_cluster < 2 || first_cluster >= self.cluster_count {
+            return error!("file starts at invalid cluster");
+        }
         let mut v = vec![first_cluster];
         let mut set = BTreeSet::new();
         let mut cluster = first_cluster;
@@ -138,8 +146,5 @@ impl Fat {
                 error!("free cluster referenced in file")
             }
         }
-    }
-    pub fn is_cluster_allocated(&self, cluster: u32) -> bool {
-        self.entry(cluster).is_allocated()
     }
 }
