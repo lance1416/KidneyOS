@@ -12,6 +12,7 @@ members = [
     "execve",
     "frame_leak",
     "frame_leak_round",
+    "pipe_eof",
     "pipes",
     "prot_fault",
     "sse",

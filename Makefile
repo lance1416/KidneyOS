@@ -241,6 +241,10 @@ PROGRAM_TEST_INIT_basic := basic
 PROGRAM_TEST_EXPECT_basic := 'exited with code 0'
 PROGRAM_TEST_INIT_mmap := mmap
 PROGRAM_TEST_EXPECT_mmap := 'exited with code 0'
+# A read from a pipe with no write end returns end of file (WS-F).
+PROGRAM_TESTS += pipe_eof
+PROGRAM_TEST_INIT_pipe_eof := pipe_eof
+PROGRAM_TEST_EXPECT_pipe_eof := 'exited with code 0'
 
 .PHONY: smoke-programs
 smoke-programs: $(DISK) $(RUST_PROGRAMS_DIR)/sse ## Boot with each user program test as init, and check its result

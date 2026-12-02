@@ -98,3 +98,9 @@ PROGRAMS += $(addprefix $(RUST_PROGRAMS_DIR)/,frame_leak_round frame_leak)
 $(foreach p,frame_leak_round frame_leak,$(eval $(call rust-program,$(p))))
 programs: $(addprefix $(RUST_PROGRAMS_DIR)/,frame_leak_round frame_leak)
 $(RUST_PROGRAMS_DIR)/frame_leak: $(RUST_PROGRAMS_DIR)/frame_leak_round
+
+# pipe_eof (WS-F): a read from a pipe with no write end returns end of file.
+RUST_PROGRAMS += pipe_eof
+PROGRAMS += $(RUST_PROGRAMS_DIR)/pipe_eof
+$(eval $(call rust-program,pipe_eof))
+programs: $(RUST_PROGRAMS_DIR)/pipe_eof

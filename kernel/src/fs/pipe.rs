@@ -5,6 +5,11 @@ use alloc::sync::Arc;
 use core::fmt::{Debug, Formatter};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+/// The shared state of a pipe.
+///
+/// `semaphore` counts wakeups for readers: a write posts it, and so does the
+/// drop of the last write end, so that a blocked reader returns 0 (end of
+/// file) once no writer is left.
 pub struct PipeInner {
     pub read_ends: AtomicUsize,
     pub write_ends: AtomicUsize,
@@ -66,7 +71,12 @@ impl Drop for PipeReadEnd {
 
 impl Drop for PipeWriteEnd {
     fn drop(&mut self) {
-        self.0.write_ends.fetch_sub(1, Ordering::SeqCst);
+        if self.0.write_ends.fetch_sub(1, Ordering::SeqCst) == 1 {
+            // That was the last write end: a reader that waits for data must
+            // wake up and see the end of the file. The woken reader posts
+            // again for the next one, so every reader gets the EOF.
+            self.0.semaphore.post();
+        }
     }
 }
 
