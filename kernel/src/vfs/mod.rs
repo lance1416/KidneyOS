@@ -72,12 +72,9 @@ pub enum Error {
     /// The data on the device is not a valid file system. The text says
     /// what is wrong with it.
     Corrupt(&'static str),
-    /// Error accessing underlying storage device.
-    ///
-    /// Deprecated: use [`Error::Io`] or [`Error::Corrupt`], which don't
-    /// allocate. Only `fs_manager.rs` still uses it; it goes when that file
-    /// is split.
-    IO(String),
+    /// The operation is not permitted (for example, a hard link to a
+    /// directory).
+    NotPermitted,
 }
 
 impl From<crate::block::block_error::BlockError> for Error {
@@ -115,7 +112,7 @@ impl core::fmt::Display for Error {
             Self::InvalidArgument => write!(f, "invalid argument"),
             Self::Io => write!(f, "I/O error"),
             Self::Corrupt(what) => write!(f, "corrupt file system: {what}"),
-            Self::IO(s) => write!(f, "I/O error: {s}"),
+            Self::NotPermitted => write!(f, "operation not permitted"),
         }
     }
 }
@@ -148,7 +145,7 @@ impl From<Error> for Errno {
             Error::NameTooLong => Errno::ENAMETOOLONG,
             Error::InvalidArgument => Errno::EINVAL,
             Error::Io | Error::Corrupt(_) => Errno::EIO,
-            Error::IO(_) => Errno::EIO,
+            Error::NotPermitted => Errno::EPERM,
         }
     }
 }
