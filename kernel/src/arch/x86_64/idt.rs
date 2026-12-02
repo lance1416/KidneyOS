@@ -381,7 +381,12 @@ fn page_fault(frame: &TrapFrame) {
             clippy::cast_possible_truncation,
             reason = "the error code's flags are in the low 32 bits"
         )]
-        handlers::page_fault(to_usize(cr2), frame.error_code as u32, to_usize(frame.rip));
+        handlers::page_fault(
+            to_usize(cr2),
+            frame.error_code as u32,
+            to_usize(frame.rip),
+            frame.rflags & RFLAGS_IF != 0,
+        );
         return;
     }
 

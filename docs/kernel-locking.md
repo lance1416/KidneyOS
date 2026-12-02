@@ -14,9 +14,10 @@ you which lock to use, where you can take it, and in which order.
   runs the system call, and masks them before it returns to user mode. So
   the timer can preempt a thread in the middle of a system call, and a
   system call can sleep.
-- Kernel threads, and the page fault handler for user pages
-  (`interrupts::handlers::page_fault`), which enables interrupts before it
-  takes a lock.
+- Kernel threads.
+- The page fault handler for user pages (`interrupts::handlers::page_fault`),
+  if the code that faulted had interrupts enabled. It masks them again
+  before it returns.
 
 Interrupts are masked in interrupt handlers (until they return), in the
 other exception handlers, while a `SpinLockIrq` is held, and in a
