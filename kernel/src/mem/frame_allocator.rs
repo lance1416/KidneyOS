@@ -145,33 +145,34 @@ mod tests {
         check_coremap(&frame_allocator.core_map, 0..3, true);
 
         let allocation_2 = frame_allocator.alloc(4).unwrap();
-        assert_eq!(allocation_2.cast::<u8>(), unsafe {
-            region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 3)
-        });
+        // SAFETY: The offset stays inside `region`.
+        let expected = unsafe { region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 3) };
+        assert_eq!(allocation_2.cast::<u8>(), expected);
         assert_eq!(frame_allocator.frames_allocated, 7);
         check_coremap(&frame_allocator.core_map, 3..7, true);
 
         let allocation_3 = frame_allocator.alloc(5).unwrap();
-        assert_eq!(allocation_3.cast::<u8>(), unsafe {
-            region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 7)
-        });
+        // SAFETY: The offset stays inside `region`.
+        let expected = unsafe { region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 7) };
+        assert_eq!(allocation_3.cast::<u8>(), expected);
         assert_eq!(frame_allocator.frames_allocated, 12);
         check_coremap(&frame_allocator.core_map, 7..12, true);
 
         let allocation_4 = frame_allocator.alloc(1).unwrap();
-        assert_eq!(allocation_4.cast::<u8>(), unsafe {
-            region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 12)
-        });
+        // SAFETY: The offset stays inside `region`.
+        let expected = unsafe { region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 12) };
+        assert_eq!(allocation_4.cast::<u8>(), expected);
         assert_eq!(frame_allocator.frames_allocated, 13);
         check_coremap(&frame_allocator.core_map, 12..13, true);
 
         let allocation_5 = frame_allocator.alloc(2).unwrap();
-        assert_eq!(allocation_5.cast::<u8>(), unsafe {
-            region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 13)
-        });
+        // SAFETY: The offset stays inside `region`.
+        let expected = unsafe { region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 13) };
+        assert_eq!(allocation_5.cast::<u8>(), expected);
         assert_eq!(frame_allocator.frames_allocated, 15);
         check_coremap(&frame_allocator.core_map, 13..15, true);
 
+        // SAFETY: `allocation_2` came from this allocator and is unused.
         unsafe {
             let deallocation_2 = frame_allocator.dealloc(allocation_2.cast::<u8>());
             assert_eq!(deallocation_2, 4);
@@ -180,6 +181,7 @@ mod tests {
         assert_eq!(frame_allocator.frames_allocated, 11);
         check_coremap(&frame_allocator.core_map, 3..7, false);
 
+        // SAFETY: `allocation_4` came from this allocator and is unused.
         unsafe {
             let deallocation_4 = frame_allocator.dealloc(allocation_4.cast::<u8>());
             assert_eq!(deallocation_4, 1);
@@ -200,17 +202,16 @@ mod tests {
         let mut frame_allocator =
             FrameAllocatorSolution::<NextFit>::new(region, Box::new(core_map));
 
-        assert_eq!(
-            unsafe { frame_allocator.start.as_ref().len() },
-            PAGE_FRAME_SIZE * NUM_FRAMES
-        );
+        // SAFETY: `start` is `region`, which is still allocated.
+        let len = unsafe { frame_allocator.start.as_ref().len() };
+        assert_eq!(len, PAGE_FRAME_SIZE * NUM_FRAMES);
 
         setup(&mut frame_allocator, &region);
 
         let diff_alloc = frame_allocator.alloc(1)?;
-        assert_eq!(diff_alloc.cast::<u8>(), unsafe {
-            region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 15)
-        });
+        // SAFETY: The offset stays inside `region`.
+        let expected = unsafe { region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 15) };
+        assert_eq!(diff_alloc.cast::<u8>(), expected);
         assert_eq!(frame_allocator.frames_allocated, 11);
         check_coremap(&frame_allocator.core_map, 15..16, true);
 
@@ -228,17 +229,16 @@ mod tests {
         let mut frame_allocator =
             FrameAllocatorSolution::<FirstFit>::new(region, Box::new(core_map));
 
-        assert_eq!(
-            unsafe { frame_allocator.start.as_ref().len() },
-            PAGE_FRAME_SIZE * NUM_FRAMES
-        );
+        // SAFETY: `start` is `region`, which is still allocated.
+        let len = unsafe { frame_allocator.start.as_ref().len() };
+        assert_eq!(len, PAGE_FRAME_SIZE * NUM_FRAMES);
 
         setup(&mut frame_allocator, &region);
 
         let diff_alloc = frame_allocator.alloc(1)?;
-        assert_eq!(diff_alloc.cast::<u8>(), unsafe {
-            region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 3)
-        });
+        // SAFETY: The offset stays inside `region`.
+        let expected = unsafe { region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 3) };
+        assert_eq!(diff_alloc.cast::<u8>(), expected);
         assert_eq!(frame_allocator.frames_allocated, 11);
         check_coremap(&frame_allocator.core_map, 3..4, true);
 
@@ -256,17 +256,16 @@ mod tests {
         let mut frame_allocator =
             FrameAllocatorSolution::<BestFit>::new(region, Box::new(core_map));
 
-        assert_eq!(
-            unsafe { frame_allocator.start.as_ref().len() },
-            PAGE_FRAME_SIZE * NUM_FRAMES
-        );
+        // SAFETY: `start` is `region`, which is still allocated.
+        let len = unsafe { frame_allocator.start.as_ref().len() };
+        assert_eq!(len, PAGE_FRAME_SIZE * NUM_FRAMES);
 
         setup(&mut frame_allocator, &region);
 
         let diff_alloc = frame_allocator.alloc(1)?;
-        assert_eq!(diff_alloc.cast::<u8>(), unsafe {
-            region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 12)
-        });
+        // SAFETY: The offset stays inside `region`.
+        let expected = unsafe { region.cast::<u8>().byte_add(PAGE_FRAME_SIZE * 12) };
+        assert_eq!(diff_alloc.cast::<u8>(), expected);
         assert_eq!(frame_allocator.frames_allocated, 11);
         check_coremap(&frame_allocator.core_map, 12..13, true);
 
@@ -285,7 +284,9 @@ mod tests {
     #[should_panic(expected = "doesn't manage")]
     fn dealloc_outside_the_region_panics() {
         let mut frames = small_allocator();
+        // SAFETY: One past the region: the offset stays in the same allocation.
         let outside = unsafe { frames.start.cast::<u8>().byte_add(4 * PAGE_FRAME_SIZE) };
+        // SAFETY: The call panics before it touches `outside`.
         unsafe { frames.dealloc(outside) };
     }
 
@@ -294,6 +295,8 @@ mod tests {
     fn dealloc_misaligned_panics() {
         let mut frames = small_allocator();
         let frame = frames.alloc(1).unwrap();
+        // SAFETY: The offset stays inside the frame, and the call panics
+        // before it frees anything.
         unsafe { frames.dealloc(frame.byte_add(8)) };
     }
 
@@ -302,6 +305,8 @@ mod tests {
     fn double_dealloc_panics() {
         let mut frames = small_allocator();
         let frame = frames.alloc(1).unwrap();
+        // SAFETY: The frame came from this allocator, and the second call
+        // panics before it frees anything.
         unsafe {
             frames.dealloc(frame);
             frames.dealloc(frame);
@@ -313,6 +318,8 @@ mod tests {
     fn dealloc_from_the_middle_panics() {
         let mut frames = small_allocator();
         let frame = frames.alloc(3).unwrap();
+        // SAFETY: The offset stays inside the 3-frame allocation, and the
+        // call panics before it frees anything.
         unsafe { frames.dealloc(frame.byte_add(PAGE_FRAME_SIZE)) };
     }
 }

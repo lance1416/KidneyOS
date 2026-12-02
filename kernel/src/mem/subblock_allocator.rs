@@ -325,6 +325,8 @@ mod tests {
         let frame_ptr = subblock_allocator.allocate(layout_5000_bytes)?;
         assert_eq!(subblock_allocator.get_frame_allocator().num_allocated(), 5);
 
+        // SAFETY: Each pointer came from this allocator with that layout, and
+        // nothing uses it.
         unsafe {
             subblock_allocator.deallocate(ptr_16_bytes, layout_5_bytes);
             subblock_allocator.deallocate(ptr_128_bytes, layout_97_bytes);
@@ -361,6 +363,8 @@ mod tests {
         );
 
         for (i, &block) in blocks.iter().enumerate() {
+            // SAFETY: `block` came from this allocator with `layout`, and is
+            // freed once.
             unsafe { subblocks.deallocate(block, layout) };
             // Every frame but the first is released once it is empty.
             let frames_freed = ((i + 1) / per_frame).saturating_sub(1);
@@ -374,6 +378,7 @@ mod tests {
         // Released frames can be used again, by any size.
         let big = subblocks.allocate(Layout::from_size_align(3 * PAGE_FRAME_SIZE, 8)?)?;
         assert_eq!(subblocks.get_frame_allocator().num_allocated(), 1 + 1 + 3);
+        // SAFETY: `big` came from this allocator with that layout.
         unsafe { subblocks.deallocate(big, Layout::from_size_align(3 * PAGE_FRAME_SIZE, 8)?) };
         Ok(())
     }
@@ -389,6 +394,8 @@ mod tests {
         assert_eq!(subblocks.get_frame_allocator().num_allocated(), 4);
         // Free one subblock of each frame: no frame is empty.
         for &block in blocks.iter().step_by(2) {
+            // SAFETY: `block` came from this allocator with `layout`, and is
+            // freed once.
             unsafe { subblocks.deallocate(block, layout) };
         }
         assert_eq!(subblocks.get_frame_allocator().num_allocated(), 4);
@@ -406,6 +413,8 @@ mod tests {
         let mut subblocks = allocator::<4>().unwrap();
         let layout = Layout::from_size_align(16, 8).unwrap();
         let a = subblocks.allocate(layout).unwrap();
+        // SAFETY: `a` came from this allocator with `layout`, and the second
+        // call panics before it frees anything.
         unsafe {
             subblocks.deallocate(a, layout);
             subblocks.deallocate(a, layout);

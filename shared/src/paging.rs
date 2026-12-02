@@ -864,6 +864,7 @@ mod tests {
     #[test]
     fn map_and_translate_in_both_halves() {
         let mut pm = page_manager();
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe {
             pm.map(0x5000_u64, 0x40_0000_u64, false, true);
             pm.map(0x6000_u64, KERNEL_HALF + 0x1234_5000_u64, true, false);
@@ -899,6 +900,7 @@ mod tests {
     #[test]
     fn huge_pages() {
         let mut pm = page_manager();
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe { pm.huge_map(0x4000_0000_u64, KERNEL_HALF + 0x20_0000_u64, true, false) };
         let t = pm.translate(KERNEL_HALF + 0x3F_FFFF_u64).expect("mapped");
         assert_eq!(t.phys, 0x401F_FFFF_u64);
@@ -910,6 +912,7 @@ mod tests {
     fn map_range_uses_huge_pages_where_aligned() {
         let mut pm = page_manager();
         // 1MiB..5MiB: 4KiB pages up to 2MiB, one huge page, then 4KiB pages.
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe { pm.map_range(MB, KERNEL_HALF + MB, 4 * MB, true, false) };
         assert!(!pm.translate(KERNEL_HALF + MB).expect("mapped").huge);
         assert!(pm.translate(KERNEL_HALF + 2 * MB).expect("mapped").huge);
@@ -920,6 +923,7 @@ mod tests {
         assert_eq!(pm.translate(KERNEL_HALF + 5 * MB), None);
 
         // Misaligned physical addresses can't use huge pages.
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe { pm.map_range(0x1000_u64, 2 * MB, 2 * MB, true, false) };
         assert!(!pm.translate(2 * MB).expect("mapped").huge);
         assert_eq!(
@@ -932,6 +936,7 @@ mod tests {
     #[should_panic(expected = "already mapped")]
     fn double_map_panics() {
         let mut pm = page_manager();
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe {
             pm.map(0x1000_u64, 0x40_0000_u64, true, false);
             pm.map(0x2000_u64, 0x40_0000_u64, true, false);
@@ -942,6 +947,7 @@ mod tests {
     #[should_panic(expected = "already mapped by a huge page")]
     fn mapping_inside_a_huge_page_panics() {
         let mut pm = page_manager();
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe {
             pm.huge_map(0_u64, 0x20_0000_u64, true, false);
             pm.map(0x1000_u64, 0x20_1000_u64, true, false);
@@ -952,12 +958,14 @@ mod tests {
     #[should_panic(expected = "not canonical")]
     fn mapping_non_canonical_address_panics() {
         let mut pm = page_manager();
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe { pm.map(0x1000_u64, USER_TOP, true, true) };
     }
 
     #[test]
     fn exec_and_write_combine_across_levels() {
         let mut pm = page_manager();
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe {
             // Shares all upper levels with the writable page below.
             pm.map_flags(
@@ -984,6 +992,7 @@ mod tests {
     #[test]
     fn user_access_requires_user_bit() {
         let mut pm = page_manager();
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe {
             pm.map(0x1000_u64, 0x40_0000_u64, true, false);
             pm.map(0x2000_u64, 0x40_1000_u64, false, true);
@@ -1001,6 +1010,7 @@ mod tests {
         let mut pm = page_manager();
         // Even if (wrongly) mapped for user mode, kernel-half addresses are
         // never accessible from user mode.
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe { pm.map(0x1000_u64, KERNEL_HALF, true, true) };
         assert!(pm.can_access(KERNEL_HALF, true, false));
         assert!(!pm.can_access(KERNEL_HALF, false, true));
@@ -1010,6 +1020,7 @@ mod tests {
         assert!(!pm.can_access(0x1234_5678_9ABC_DEF0_u64, false, false));
 
         // Ranges ending past USER_TOP or wrapping around are rejected.
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe { pm.map(0x2000_u64, USER_TOP - PAGE_SIZE, true, true) };
         assert!(pm.can_access_range(USER_TOP - PAGE_SIZE, PAGE_SIZE, true, true));
         assert!(!pm.can_access_range(USER_TOP - PAGE_SIZE, PAGE_SIZE + 1, false, true));
@@ -1055,9 +1066,11 @@ mod tests {
     fn sharing_the_kernel_half() {
         let mut kernel = page_manager();
         kernel.allocate_kernel_half();
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe { kernel.map(0x1000_u64, KERNEL_HALF, true, false) };
 
         let mut user = page_manager();
+        // SAFETY: `kernel` outlives `user`, and only numbers are mapped here.
         unsafe {
             user.share_kernel_half(&kernel);
             user.map(0x2000_u64, 0x40_0000_u64, true, true);
@@ -1070,6 +1083,7 @@ mod tests {
         );
 
         // Mapped in the kernel's page tables after sharing: seen by both.
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe { kernel.map(0x3000_u64, u64::MAX - 0xFFF, false, false) };
         assert_eq!(user.translate(u64::MAX).map(|t| t.phys), Some(0x3FFF));
 
@@ -1084,6 +1098,7 @@ mod tests {
         let mut kernel = page_manager();
         kernel.allocate_kernel_half();
         let mut user = page_manager();
+        // SAFETY: `kernel` outlives `user`, and only numbers are mapped here.
         unsafe {
             user.share_kernel_half(&kernel);
             user.map(0x1000_u64, KERNEL_HALF, true, false);
@@ -1206,6 +1221,7 @@ mod tests {
     #[should_panic(expected = "huge page")]
     fn unmapping_part_of_a_huge_page_panics() {
         let mut pm = page_manager();
+        // SAFETY: Only numbers are mapped here, and nothing uses the pages.
         unsafe {
             pm.huge_map(0_u64, 0x20_0000_u64, true, false);
             pm.unmap(0x20_1000_u64);
@@ -1215,6 +1231,7 @@ mod tests {
     #[test]
     fn usize_addresses() {
         let mut pm = page_manager();
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         unsafe { pm.map(0x1000_usize, 0x40_0000_usize, true, true) };
         assert!(pm.can_access_range(0x40_0000_usize, 0x1000_usize, true, true));
         assert!(!pm.can_access(0x40_1000_usize, false, false));
