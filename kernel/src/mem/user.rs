@@ -26,7 +26,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::mem::vma::FaultError;
-use crate::system::unwrap_system;
+use crate::system::threads;
 use crate::user_program::syscall::Errno;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
@@ -101,8 +101,7 @@ pub struct CurrentAddressSpace;
 
 impl AddressSpace for CurrentAddressSpace {
     fn user_can_access(&self, page: usize, access: Access) -> bool {
-        unwrap_system()
-            .threads
+        threads()
             .running_thread
             .lock()
             .as_ref()

@@ -61,3 +61,9 @@ pub fn unwrap_system() -> &'static SystemState {
 pub fn root_filesystem() -> &'static SleepMutex<RootFileSystem> {
     &unwrap_system().root_filesystem
 }
+
+/// The scheduler and the running thread. Panics if [`init_system`] has not
+/// finished.
+pub fn threads() -> &'static ThreadState {
+    &unwrap_system().threads
+}
