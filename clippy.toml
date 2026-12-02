@@ -1,0 +1,4 @@
+# Tests may unwrap and expect: a panic there is a test failure, which is what
+# the test wants.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

@@ -484,11 +484,14 @@ check-actionlint: ## Lint the GitHub Actions workflows
 
 .PHONY: clippy
 # The kernel is linted for its own target (on the host, its interrupt handlers
-# aren't built), the rest of its workspace for the host's.
-clippy: $(PROGRAMS) ## Run clippy on the kernel and the user programs, denying warnings
+# aren't built), the rest of its workspace for the host's. The tests are linted
+# for the host, where they run (the kernel target has no test crate); the
+# syscalls crate has none, and its C stubs clash with std's symbols there.
+clippy: $(PROGRAMS) ## Run clippy on the kernel, its tests and the user programs, denying warnings
 	cargo clippy --target $(KERNEL_TARGET) --package kidneyos --package kidneyos-shared -- -D warnings
 	cargo clippy --target x86_64-unknown-linux-gnu --workspace --exclude kidneyos -- -D warnings
-	$(PROGRAMS_CARGO) clippy --workspace -- -D warnings
+	cargo clippy --target x86_64-unknown-linux-gnu --workspace --exclude kidneyos-syscalls --tests -- -D warnings
+	$(PROGRAMS_CARGO) clippy --workspace --all-targets -- -D warnings
 
 .PHONY: check-fast
 check-fast: check-fmt check-shellcheck check-mdsh check-actionlint ## Quick checks (run by the pre-commit hook)

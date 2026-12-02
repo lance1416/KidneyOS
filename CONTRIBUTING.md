@@ -23,7 +23,7 @@ If you really need to, `git commit --no-verify` skips both.
 | Command           | What it runs                                                                   |
 | ----------------- | ------------------------------------------------------------------------------ |
 | `make check-fast` | `cargo fmt --check` (kernel and programs workspaces), shellcheck, mdsh, actionlint |
-| `make check`      | `check-fast`, plus building the user programs, clippy with `-D warnings` (both workspaces), the tests, and the ISO |
+| `make check`      | `check-fast`, plus building the user programs, clippy with `-D warnings` (both workspaces, tests included), the tests, and the ISO |
 
 CI runs the same targets, so `make check` passing locally means CI should
 pass too. Use `make fmt` to fix formatting. Checks whose tool isn't installed
