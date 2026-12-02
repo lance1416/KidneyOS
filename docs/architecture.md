@@ -85,3 +85,6 @@ thread's process is `threading::process::current()`, and its thread id is
 - [Testing](./testing.md): the kinds of tests and how to run them.
 - [The File System Layer](./file-system.md) and
   [Block Devices and the ATA Driver](./block-devices.md).
+- [System Calls](./syscalls.md): the calling convention, the numbers, the
+  errors and the rules for user pointers.
+- [Processes](./process-model.md): how processes start, end and are reaped.

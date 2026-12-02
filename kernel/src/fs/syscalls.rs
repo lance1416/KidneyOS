@@ -94,10 +94,10 @@ pub fn open(path: usize, flags: usize) -> Result<usize, Errno> {
 
 pub fn read(fd: usize, buf: usize, count: usize) -> Result<usize, Errno> {
     let buf = UserSlice::<u8>::new(buf, count).truncate(MAX_TRANSFER);
-    // The whole (truncated) buffer must be mapped and present, not only the
-    // part that the call fills: a large count into a short buffer gives
-    // EFAULT, where Linux gives a short result. This holds until user copies
-    // fault pages in (wave 3).
+    // The whole (truncated) buffer must be in the process's memory (pages not
+    // touched yet are faulted in), not only the part that the call fills: a
+    // large count into a short buffer gives EFAULT, where Linux gives a short
+    // result.
     // What a pipe gives can't be put back, so fail before the read.
     buf.check(Access::Write)?;
     let mut data = vec![0; buf.len()];
@@ -198,10 +198,10 @@ pub fn getdents(fd: usize, output: usize, size: usize) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
     let output = UserSlice::<u8>::new(output, size).truncate(MAX_TRANSFER);
-    // The whole (truncated) buffer must be mapped and present, not only the
-    // part that the call fills: a large count into a short buffer gives
-    // EFAULT, where Linux gives a short result. This holds until user copies
-    // fault pages in (wave 3).
+    // The whole (truncated) buffer must be in the process's memory (pages not
+    // touched yet are faulted in), not only the part that the call fills: a
+    // large count into a short buffer gives EFAULT, where Linux gives a short
+    // result.
     // getdents moves the directory's offset, so fail before it does.
     output.check(Access::Write)?;
     let mut data = vec![0; output.len()];

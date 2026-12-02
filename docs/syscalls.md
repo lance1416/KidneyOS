@@ -1,0 +1,91 @@
+# System Calls
+
+A user program asks the kernel for a service with a system call. This page
+gives the calling convention, the numbers, how errors come back, and the
+rules for pointers to user memory.
+
+## Calling convention
+
+A system call is the instruction `int 0x80` (vector `0x80`, the only gate
+that user mode may use):
+
+| Register | Content |
+|----------|---------|
+| `rax` | The system call number (in), the result (out) |
+| `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9` | Arguments 1 to 6 |
+
+The argument registers are those of Linux's `syscall` instruction. The
+kernel keeps every other register: it saves all of them on entry and
+restores all but `rax` on return. An argument of type `int` is passed
+sign-extended to 64 bits.
+
+The kernel runs the system call with interrupts enabled, so the timer can
+preempt it, and the call can sleep (for example `read` on an empty pipe, or
+`waitpid`). See [Kernel Locking](./kernel-locking.md).
+
+## Results and errors
+
+The result in `rax` is a value of zero or more if the call succeeded, or
+`-errno` if it failed. The `errno` values are those of
+Linux (`EFAULT` is 14, `ENOSYS` is 38, and so on); they are the `Errno` enum
+in `syscalls/src/defs.rs`. A number that the kernel doesn't know gives
+`-ENOSYS`.
+
+The user-mode stubs (`syscalls/src/lib.rs`) return the result as it is: a
+C program checks for `< 0` (or for `-EFAULT` and so on), and there is no
+global `errno`.
+
+## Numbers
+
+The numbers are those of i386 Linux, so that tools and tables for Linux
+apply. The constants are `SYS_*` in `syscalls/src/defs.rs`, and the kernel's
+list is the `syscalls!` table in `kernel/src/user_program/syscall.rs`.
+
+KidneyOS has two calls of its own. Their numbers are above i386 Linux's:
+
+| Number | Call | What it does |
+|--------|------|--------------|
+| `0x200` | `spawn(path, argv, envp)` | Starts the program at `path` as a new child process, and returns its pid. There is no `fork`; see [Processes](./process-model.md). The kernel doesn't read `argv` and `envp` yet. |
+| `0x201` | `frames_in_use()` | Returns the number of physical frames that the kernel uses, and logs it. For the leak tests. |
+
+`fork` and `nanosleep` have numbers but are not implemented: they give
+`-ENOSYS`.
+
+## Pointers to user memory
+
+The kernel never uses a user pointer directly. It copies from and to user
+memory with the functions in `kernel/src/mem/user.rs` (`copy_from_user`,
+`copy_to_user` and `read_cstr`), which check the range first:
+
+- A transfer of zero bytes always succeeds, even with a null pointer.
+- Otherwise the range must not be null, must be aligned for its type, must
+  not wrap around, and must end at or below the top of user memory.
+- Each page of the range must be mapped for user mode (and writable, for a
+  write). A page that a memory area (VMA) of the process covers but that is
+  not mapped yet (a page of a memory-mapped file, of the stack or of the
+  heap that the program hasn't touched) is mapped first, as a page fault in
+  user mode would do.
+
+If a check fails, the call fails with `-EFAULT`. If the kernel can't map a
+page, the call fails with `-ENOMEM` (no free memory) or `-EIO` (the mapped
+file can't be read).
+
+Some calls check the whole user buffer before they do anything that can't
+be undone. For example, `read` checks that the whole buffer is writable
+before it takes data from a pipe, so a short buffer gives `-EFAULT` and no
+data is lost. A transfer is at most 128 KiB per call (`read`, `write` and
+`getrandom` return less).
+
+A string argument (a path) ends with a NUL byte. A path that is too long
+gives `-ENAMETOOLONG`.
+
+## The C header
+
+C programs include `kidneyos.h` (`syscalls/include/kidneyos.h`). The build of
+the `kidneyos-syscalls` crate generates it with cbindgen from the Rust
+definitions, so don't edit it by hand: change `syscalls/src/` and build.
+The header is committed, and the full gate checks that a build doesn't
+change it (`git diff --exit-code`). C programs link against the same crate's
+stubs (`syscalls.mk`).
+
+Rust programs use the `kidneyos-syscalls` crate directly.

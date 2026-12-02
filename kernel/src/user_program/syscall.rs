@@ -206,10 +206,10 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
             let buf = UserSlice::<u8>::new(arg0, arg1).truncate(MAX_RANDOM);
             let mut data = vec![0; buf.len()];
             let n = getrandom(&mut data);
-            // The whole (truncated) buffer must be mapped and present, not only the
-            // part that the call fills: a large count into a short buffer gives
-            // EFAULT, where Linux gives a short result. This holds until user copies
-            // fault pages in (wave 3).
+            // The whole (truncated) buffer must be in the process's memory (pages not
+            // touched yet are faulted in), not only the part that the call fills: a
+            // large count into a short buffer gives EFAULT, where Linux gives a short
+            // result.
             copy_to_user(buf, &data[..n])?;
             Ok(n)
         }

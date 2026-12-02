@@ -15,6 +15,8 @@
 - [From Bootloader to `main`](./bootloader-to-main.md)
 - [Kernel Locking](./kernel-locking.md)
 - [Unsafe Code](./unsafe.md)
+- [System Calls](./syscalls.md)
+- [Processes](./process-model.md)
 - [Block Devices and the ATA Driver](./block-devices.md)
 - [The File System Layer](./file-system.md)
 - [Modernization Plan](./modernization-plan.md)
