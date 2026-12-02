@@ -1,477 +1,343 @@
+//! VSFS, the "very simple file system" of the CSC369 assignments, read only.
+//!
+//! Layout, in blocks of [`VSFS_BLOCK_SIZE`] bytes:
+//!
+//! - block 0: the superblock
+//! - block 1: the inode bitmap
+//! - block 2: the data bitmap
+//! - blocks 3 to `data_start - 1`: the inode table
+//! - blocks `data_start` to `num_blocks - 1`: data
+//!
+//! Every value read from the disk is checked before it is used, so a corrupt
+//! image gives [`Error::Corrupt`], never a panic.
+
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block};
 use crate::vfs::{
-    DirEntries, Error, FileInfo, INodeNum, INodeType, Path, RawDirEntry, Result, SimpleFileSystem,
+    DirEntries, Error, FileInfo, INodeNum, INodeType, Path, Result, SimpleFileSystem,
 };
 use alloc::{string::String, vec, vec::Vec};
-use core::cmp::{max, min};
-use zerocopy::FromBytes;
-#[allow(clippy::module_inception)]
-pub mod vsfs;
-use vsfs::{Bitmap, SuperBlock};
+use core::cmp::min;
+use zerocopy::little_endian::{U32, U64};
+use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
-pub const VSFS_BLOCK_SIZE: usize = 4096; // same block size in bytes as the vsfs disk images provided
-pub const BLOCK_SIZE_RATIO: usize = VSFS_BLOCK_SIZE / BLOCK_SECTOR_SIZE; // assume that the block size is a multiple of the sector size
-pub const VSFS_MAGIC: u64 = 0xC5C369A4C5C369A4; // same magic number from the vsfs disk images
-pub const VSFS_DIRECT_BLOCKS: usize = 5; // same number of direct blocks as the vsfs disk images
-
-/* vsfs has simple layout
- *   Block 0: superblock
- *   Block 1: inode bitmap
- *   Block 2: data bitmap
- *   Block 3: start of inode table
- *   First data block after inode table
- */
-pub const VSFS_SUPERBLOCK_BLOCK: u32 = 0;
+/// The size of a VSFS block, in bytes.
+pub const VSFS_BLOCK_SIZE: usize = 4096;
+/// Disk sectors in one VSFS block.
+const SECTORS_PER_BLOCK: u32 = 8;
+const _: () = assert!(SECTORS_PER_BLOCK as usize * BLOCK_SECTOR_SIZE == VSFS_BLOCK_SIZE);
+pub const VSFS_MAGIC: u64 = 0xC5C369A4C5C369A4;
+pub const VSFS_DIRECT_BLOCKS: usize = 5;
 pub const VSFS_INODE_BITMAP_BLOCK: u32 = 1;
-pub const VSFS_DATA_BITMAP_BLOCK: u32 = 2;
 pub const VSFS_INODE_TABLE_BLOCK: u32 = 3;
+pub const VSFS_INODE_SIZE: usize = 64;
+const INODES_PER_BLOCK: u32 = 64;
+const _: () = assert!(INODES_PER_BLOCK as usize * VSFS_INODE_SIZE == VSFS_BLOCK_SIZE);
+/// Block numbers in the indirect block.
+const INDIRECT_ENTRIES: usize = VSFS_BLOCK_SIZE / size_of::<u32>();
+/// The size of a directory entry: an inode number and a NUL-terminated name.
+const DENTRY_SIZE: usize = 256;
+/// The inode number of a free directory entry (and above all valid ones).
+const VSFS_INO_MAX: u32 = 0x8000;
+const ROOT_INODE: INodeNum = 0;
 
-pub const VSFS_INODE_SIZE: usize = 64; // same inode size as the vsfs disk images
+const S_IFMT: u32 = 0o170000;
+const S_IFDIR: u32 = 0o040000;
+const S_IFREG: u32 = 0o100000;
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, FromBytes)]
-pub struct Timespec {
-    tv_sec: i64,  // seconds since the Epoch
-    tv_nsec: i64, // nanoseconds
+#[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
+struct RawSuperBlock {
+    magic: U64,
+    fs_size: U64,
+    num_inodes: U32,
+    free_inodes: U32,
+    num_blocks: U32,
+    free_blocks: U32,
+    data_start: U32,
+}
+
+/// The superblock, after its values were checked.
+#[derive(Debug, Clone, Copy)]
+pub struct SuperBlock {
+    /// Total number of inodes.
+    pub num_inodes: u32,
+    /// Number of free inodes.
+    pub free_inodes: u32,
+    /// File system size in blocks.
+    pub num_blocks: u32,
+    /// Number of free blocks.
+    pub free_blocks: u32,
+    /// The first data block, after the inode table.
+    pub data_start: u32,
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy, FromBytes)]
-pub struct Inode {
-    mode: u32,                                // File type and permissions.
-    n_links: u32,                             // Number of hard links.
-    block_count: u32,                         // Number of blocks in the file.
-    _padding: u32,                            // Unused padding to fill out 4 bytes.
-    size: u64,                                // File size in bytes.
-    mtime: Timespec,                          // Last modification time.
-    direct_blocks: [u32; VSFS_DIRECT_BLOCKS], // Direct block pointers.
-    indirect_block: u32,                      // Indirect block pointer.
+#[derive(Debug, Clone, Copy, FromBytes, KnownLayout, Immutable, Unaligned)]
+struct Inode {
+    /// File type and permissions.
+    mode: U32,
+    /// Number of hard links.
+    n_links: U32,
+    /// Number of blocks in the file.
+    block_count: U32,
+    _padding: U32,
+    /// File size in bytes.
+    size: U64,
+    /// Last modification time (seconds, nanoseconds).
+    _mtime: [U64; 2],
+    direct_blocks: [U32; VSFS_DIRECT_BLOCKS],
+    indirect_block: U32,
 }
 
-// Define the VSFS struct that will hold the superblock, bitmaps, and data blocks
+const _: () = assert!(size_of::<Inode>() == VSFS_INODE_SIZE);
+
+impl Inode {
+    fn r#type(&self) -> Result<INodeType> {
+        match self.mode.get() & S_IFMT {
+            S_IFDIR => Ok(INodeType::Directory),
+            S_IFREG => Ok(INodeType::File),
+            _ => Err(Error::Corrupt("unknown inode type")),
+        }
+    }
+}
+
+/// A VSFS file system (read only).
 pub struct VSFS {
-    pub superblock: SuperBlock,
-    pub inode_bitmap: Bitmap,
-    pub data_bitmap: Bitmap,
-    pub inodes: Vec<Inode>,
+    superblock: SuperBlock,
+    /// One bit for each inode.
+    inode_bitmap: Vec<u8>,
+    inodes: Vec<Inode>,
     block: Block,
-    root_inode: INodeNum,
 }
 
 impl VSFS {
-    // Sector arithmetic mixes usize indices with u32 `BlockSector`s; the
-    // indices are bounded by the file system's u32 block counts, so the casts
-    // don't truncate.
-    #[allow(clippy::cast_possible_truncation)]
+    /// Reads the superblock, the inode bitmap and the inode table of `block`.
     pub fn new(block: Block) -> Result<Self> {
-        // Read the superblock from the first block
-        let mut superblock = SuperBlock {
-            magic_number: 0,
-            fs_size: 0,
-            num_inodes: 0,
-            free_inodes: 0,
-            num_blocks: 0,
-            free_blocks: 0,
-            data_start: 0,
+        let mut sector = [0; BLOCK_SECTOR_SIZE];
+        block.read(0, &mut sector)?;
+        let (raw, _) = RawSuperBlock::ref_from_prefix(&sector).map_err(|_| Error::Io)?;
+        if raw.magic.get() != VSFS_MAGIC {
+            return Err(Error::Corrupt("not a VSFS file system (bad magic number)"));
+        }
+        let superblock = SuperBlock {
+            num_inodes: raw.num_inodes.get(),
+            free_inodes: raw.free_inodes.get(),
+            num_blocks: raw.num_blocks.get(),
+            free_blocks: raw.free_blocks.get(),
+            data_start: raw.data_start.get(),
         };
-
-        let mut first_sector = [0; 512];
-        block.read(0, &mut first_sector)?;
-
-        // Parse the superblock from the first sector
-        superblock.magic_number =
-            u64::from_le_bytes(first_sector[0..8].try_into().expect("fixed-size slice"));
-
-        // Check if the magic number matches
-        if superblock.magic_number != VSFS_MAGIC {
-            return Err(Error::Unsupported);
+        let bitmap_bits = u32::try_from(VSFS_BLOCK_SIZE * 8).expect("small constant");
+        if superblock.data_start <= VSFS_INODE_TABLE_BLOCK
+            || superblock.data_start > superblock.num_blocks
+            || superblock.num_blocks > bitmap_bits
+        {
+            return Err(Error::Corrupt("bad block counts in the superblock"));
+        }
+        let table_inodes = (superblock.data_start - VSFS_INODE_TABLE_BLOCK) * INODES_PER_BLOCK;
+        if superblock.num_inodes == 0
+            || superblock.num_inodes > table_inodes
+            || superblock.num_inodes > bitmap_bits
+        {
+            return Err(Error::Corrupt("bad inode count in the superblock"));
+        }
+        if superblock.num_blocks > block.get_size() / SECTORS_PER_BLOCK {
+            return Err(Error::Corrupt("file system larger than its device"));
         }
 
-        superblock.fs_size =
-            u64::from_le_bytes(first_sector[8..16].try_into().expect("fixed-size slice"));
-        superblock.num_inodes =
-            u32::from_le_bytes(first_sector[16..20].try_into().expect("fixed-size slice"));
-        superblock.free_inodes =
-            u32::from_le_bytes(first_sector[20..24].try_into().expect("fixed-size slice"));
-        superblock.num_blocks =
-            u32::from_le_bytes(first_sector[24..28].try_into().expect("fixed-size slice"));
-        superblock.free_blocks =
-            u32::from_le_bytes(first_sector[28..32].try_into().expect("fixed-size slice"));
-        superblock.data_start =
-            u32::from_le_bytes(first_sector[32..36].try_into().expect("fixed-size slice"));
-
-        let mut data_blocks = Vec::new();
-
-        for i in superblock.data_start..superblock.num_blocks {
-            let mut data = vec![0; VSFS_BLOCK_SIZE];
-            for j in 0..BLOCK_SIZE_RATIO {
-                block.read(
-                    j as u32 + i * BLOCK_SIZE_RATIO as u32,
-                    &mut data[(j * BLOCK_SECTOR_SIZE)..(j * BLOCK_SECTOR_SIZE + BLOCK_SECTOR_SIZE)],
-                )?;
-            }
-            data_blocks.push(data);
-        }
-
-        // Read the inode bitmap
-        let mut inode_bitmap = Bitmap::new(superblock.num_inodes);
-        let mut bits = vec![0; VSFS_BLOCK_SIZE];
-        for i in 0..BLOCK_SIZE_RATIO {
-            let index = i + (VSFS_INODE_BITMAP_BLOCK as usize * BLOCK_SIZE_RATIO);
-            block.read(
-                index as u32,
-                &mut bits[(i * BLOCK_SECTOR_SIZE)..(i * BLOCK_SECTOR_SIZE + BLOCK_SECTOR_SIZE)],
-            )?;
-        }
-        inode_bitmap.bits = bits;
-
-        // Read the data bitmap
-        let mut data_bitmap = Bitmap::new(superblock.num_blocks);
-        let mut bits = vec![0; VSFS_BLOCK_SIZE];
-        for i in 0..BLOCK_SIZE_RATIO {
-            block.read(
-                (i + (VSFS_DATA_BITMAP_BLOCK as usize * BLOCK_SIZE_RATIO)) as u32,
-                &mut bits[(i * BLOCK_SECTOR_SIZE)..(i * BLOCK_SECTOR_SIZE + BLOCK_SECTOR_SIZE)],
-            )?;
-        }
-        data_bitmap.bits = bits;
-
-        // Create the root inode (default to 0)
-        let root_inode = 0;
-
-        let inode_ratio = VSFS_BLOCK_SIZE / VSFS_INODE_SIZE;
-
-        // Read the inodes and store them in a vector
-        let mut inodes = Vec::new();
-        for i in VSFS_INODE_TABLE_BLOCK..superblock.data_start {
-            let mut buffer = vec![0; VSFS_BLOCK_SIZE];
-            for j in 0..BLOCK_SIZE_RATIO {
-                block.read(
-                    (j + (i as usize * BLOCK_SIZE_RATIO)) as u32,
-                    &mut buffer
-                        [(j * BLOCK_SECTOR_SIZE)..(j * BLOCK_SECTOR_SIZE + BLOCK_SECTOR_SIZE)],
-                )?;
-            }
-
-            for k in 0..(inode_ratio) {
-                let mut inode = Inode {
-                    mode: 0,
-                    n_links: 0,
-                    block_count: 0,
-                    size: 0,
-                    mtime: Timespec {
-                        tv_sec: 0,
-                        tv_nsec: 0,
-                    },
-                    direct_blocks: [0; VSFS_DIRECT_BLOCKS],
-                    indirect_block: 0,
-                    _padding: 0,
-                };
-
-                if inode_bitmap
-                    .is_allocated((i - VSFS_INODE_TABLE_BLOCK) * inode_ratio as u32 + k as u32)
-                {
-                    inode = Inode::read_from_bytes(
-                        &buffer[k * VSFS_INODE_SIZE..(k + 1) * VSFS_INODE_SIZE],
-                    )
-                    .expect("inode slice is VSFS_INODE_SIZE bytes");
-                    // inode.mode = u32::from_le_bytes(
-                    //     buffer[k * VSFS_INODE_SIZE..k * VSFS_INODE_SIZE + 4]
-                    //         .try_into()
-                    //         .unwrap(),
-                    // );
-                    // inode.n_links = u32::from_le_bytes(
-                    //     buffer[k * VSFS_INODE_SIZE + 4..k * VSFS_INODE_SIZE + 8]
-                    //         .try_into()
-                    //         .unwrap(),
-                    // );
-                    // inode.block_count = u32::from_le_bytes(
-                    //     buffer[k * VSFS_INODE_SIZE + 8..k * VSFS_INODE_SIZE + 12]
-                    //         .try_into()
-                    //         .unwrap(),
-                    // );
-                    // inode._padding = u32::from_le_bytes(
-                    //     buffer[k * VSFS_INODE_SIZE + 12..k * VSFS_INODE_SIZE + 16]
-                    //         .try_into()
-                    //         .unwrap(),
-                    // );
-                    // inode.size = u64::from_le_bytes(
-                    //     buffer[k * VSFS_INODE_SIZE + 16..k * VSFS_INODE_SIZE + 24]
-                    //         .try_into()
-                    //         .unwrap(),
-                    // );
-                    // inode.mtime.tv_sec = i64::from_le_bytes(
-                    //     buffer[k * VSFS_INODE_SIZE + 24..k * VSFS_INODE_SIZE + 32]
-                    //         .try_into()
-                    //         .unwrap(),
-                    // );
-                    // inode.mtime.tv_nsec = i64::from_le_bytes(
-                    //     buffer[k * VSFS_INODE_SIZE + 32..k * VSFS_INODE_SIZE + 40]
-                    //         .try_into()
-                    //         .unwrap(),
-                    // );
-                    // inode.direct_blocks = [
-                    //     u32::from_le_bytes(
-                    //         buffer[k * VSFS_INODE_SIZE + 40..k * VSFS_INODE_SIZE + 44]
-                    //             .try_into()
-                    //             .unwrap(),
-                    //     ),
-                    //     u32::from_le_bytes(
-                    //         buffer[k * VSFS_INODE_SIZE + 44..k * VSFS_INODE_SIZE + 48]
-                    //             .try_into()
-                    //             .unwrap(),
-                    //     ),
-                    //     u32::from_le_bytes(
-                    //         buffer[k * VSFS_INODE_SIZE + 48..k * VSFS_INODE_SIZE + 52]
-                    //             .try_into()
-                    //             .unwrap(),
-                    //     ),
-                    //     u32::from_le_bytes(
-                    //         buffer[k * VSFS_INODE_SIZE + 52..k * VSFS_INODE_SIZE + 56]
-                    //             .try_into()
-                    //             .unwrap(),
-                    //     ),
-                    //     u32::from_le_bytes(
-                    //         buffer[k * VSFS_INODE_SIZE + 56..k * VSFS_INODE_SIZE + 60]
-                    //             .try_into()
-                    //             .unwrap(),
-                    //     ),
-                    // ];
-                    // inode.indirect_block = u32::from_le_bytes(
-                    //     buffer[k * VSFS_INODE_SIZE + 60..k * VSFS_INODE_SIZE + 64]
-                    //         .try_into()
-                    //         .unwrap(),
-                    // );
-                }
-
-                inodes.push(inode);
-            }
-        }
-
-        Ok(Self {
+        let mut fs = Self {
             superblock,
-            inode_bitmap,
-            data_bitmap,
-            inodes,
-            // data_blocks,
+            inode_bitmap: vec![0; VSFS_BLOCK_SIZE],
+            inodes: Vec::new(),
             block,
-            root_inode,
-        })
+        };
+        let mut bitmap = vec![0; VSFS_BLOCK_SIZE];
+        fs.read_block(VSFS_INODE_BITMAP_BLOCK, &mut bitmap)?;
+        fs.inode_bitmap = bitmap;
+
+        let inode_blocks = superblock.num_inodes.div_ceil(INODES_PER_BLOCK);
+        let mut table = vec![0; VSFS_BLOCK_SIZE * inode_blocks as usize];
+        for (i, chunk) in (0..inode_blocks).zip(table.as_chunks_mut::<VSFS_BLOCK_SIZE>().0) {
+            fs.read_block(VSFS_INODE_TABLE_BLOCK + i, &mut chunk[..])?;
+        }
+        fs.inodes = <[Inode]>::ref_from_bytes(&table)
+            .map_err(|_| Error::Io)?
+            .iter()
+            .take(superblock.num_inodes as usize)
+            .copied()
+            .collect();
+
+        let root = fs.inode(ROOT_INODE)?;
+        if root.r#type()? != INodeType::Directory {
+            return Err(Error::Corrupt("the root is not a directory"));
+        }
+        Ok(fs)
+    }
+
+    /// The superblock.
+    pub fn superblock(&self) -> &SuperBlock {
+        &self.superblock
+    }
+
+    /// Reads part of the block `number` into `buf`, starting at sector
+    /// `first_sector` of the block. `buf` is a whole number of sectors.
+    fn read_sectors(&self, number: u32, first_sector: u32, buf: &mut [u8]) -> Result<()> {
+        for (sector, chunk) in
+            (first_sector..SECTORS_PER_BLOCK).zip(buf.chunks_mut(BLOCK_SECTOR_SIZE))
+        {
+            self.block
+                .read(number * SECTORS_PER_BLOCK + sector, chunk)?;
+        }
+        Ok(())
+    }
+
+    /// Reads the whole block `number` into `buf`.
+    fn read_block(&self, number: u32, buf: &mut [u8]) -> Result<()> {
+        self.read_sectors(number, 0, buf)
+    }
+
+    /// Checks that `number` is a data block.
+    fn data_block(&self, number: u32) -> Result<u32> {
+        if (self.superblock.data_start..self.superblock.num_blocks).contains(&number) {
+            Ok(number)
+        } else {
+            Err(Error::Corrupt("block number outside the data blocks"))
+        }
+    }
+
+    /// The inode `inode`, if it is in use.
+    fn inode(&self, inode: INodeNum) -> Result<&Inode> {
+        let index = inode as usize;
+        let allocated = self
+            .inode_bitmap
+            .get(index / 8)
+            .is_some_and(|byte| byte & (1 << (index % 8)) != 0);
+        match self.inodes.get(index) {
+            Some(found) if allocated => Ok(found),
+            _ => Err(Error::NotFound),
+        }
+    }
+
+    /// The disk block that holds block `index` of the file `inode`.
+    fn block_of(&self, inode: &Inode, index: u32) -> Result<u32> {
+        if index >= inode.block_count.get() {
+            return Err(Error::Corrupt("file size larger than its blocks"));
+        }
+        if let Some(direct) = inode.direct_blocks.get(index as usize) {
+            return self.data_block(direct.get());
+        }
+        let entry = index as usize - VSFS_DIRECT_BLOCKS;
+        if entry >= INDIRECT_ENTRIES {
+            return Err(Error::Corrupt("file larger than its indirect block"));
+        }
+        let indirect = self.data_block(inode.indirect_block.get())?;
+        // Read only the sector of the indirect block that holds the entry.
+        let entry_offset = entry * size_of::<u32>();
+        let mut sector = [0; BLOCK_SECTOR_SIZE];
+        let sector_in_block = u32::try_from(entry_offset / BLOCK_SECTOR_SIZE).expect("< 8");
+        self.read_sectors(indirect, sector_in_block, &mut sector)?;
+        let at = entry_offset % BLOCK_SECTOR_SIZE;
+        let number =
+            U32::read_from_bytes(&sector[at..at + size_of::<u32>()]).map_err(|_| Error::Io)?;
+        self.data_block(number.get())
+    }
+
+    /// Reads from the file `inode` at `offset` into `buf`, as much as is
+    /// there. It doesn't check the type of the inode.
+    fn read_data(&self, inode: &Inode, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        let size = inode.size.get();
+        let mut done = 0;
+        let mut position = offset;
+        let mut sector = [0; BLOCK_SECTOR_SIZE];
+        while done < buf.len() && position < size {
+            let block_index = u32::try_from(position / VSFS_BLOCK_SIZE as u64)
+                .map_err(|_| Error::Corrupt("file too large"))?;
+            let within = usize::try_from(position % VSFS_BLOCK_SIZE as u64).expect("< 4096");
+            let number = self.block_of(inode, block_index)?;
+            let sector_in_block = u32::try_from(within / BLOCK_SECTOR_SIZE).expect("< 8");
+            self.read_sectors(number, sector_in_block, &mut sector)?;
+            let start = within % BLOCK_SECTOR_SIZE;
+            // the rest of the buffer, of the file and of the sector
+            let left_in_file = usize::try_from(size - position).unwrap_or(usize::MAX);
+            let n = min(
+                buf.len() - done,
+                min(left_in_file, BLOCK_SECTOR_SIZE - start),
+            );
+            buf[done..done + n].copy_from_slice(&sector[start..start + n]);
+            done += n;
+            position += n as u64;
+        }
+        Ok(done)
     }
 }
 
 impl SimpleFileSystem for VSFS {
     fn root(&self) -> INodeNum {
-        self.root_inode
+        ROOT_INODE
     }
 
     fn open(&mut self, inode: INodeNum) -> Result<()> {
-        if self.inodes[inode as usize].mode != 16895 {
-            return Err(Error::NotDirectory);
-        } else if !self.inode_bitmap.is_allocated(inode) {
-            return Err(Error::NotFound);
-        }
+        self.inode(inode)?.r#type()?;
         Ok(())
     }
 
-    // Read the directory entries for the given inode
-    // Sector arithmetic mixes usize indices with u32 `BlockSector`s; the
-    // indices are bounded by the file system's u32 block counts, so the casts
-    // don't truncate.
-    #[allow(clippy::cast_possible_truncation)]
     fn readdir(&mut self, dir: INodeNum) -> Result<DirEntries> {
-        // Read the inode from the inodes vector
-        let inode = self.inodes[dir as usize];
-        let mut entries = Vec::new();
-        let mut names = String::new();
-
-        // TODO: test this && support indirect block
-        // For now, assume that the directory entries are stored in the direct blocks
-        let num_blocks = inode.block_count;
-        let mut data = vec![0; VSFS_BLOCK_SIZE * num_blocks as usize];
-
-        // First read all direct blocks
-        #[allow(clippy::needless_range_loop)]
-        for i in 0..min(VSFS_DIRECT_BLOCKS, num_blocks as usize) {
-            for j in 0..BLOCK_SIZE_RATIO {
-                self.block.read(
-                    j as u32 + inode.direct_blocks[i] * BLOCK_SIZE_RATIO as u32,
-                    &mut data[(j * BLOCK_SECTOR_SIZE + i * VSFS_BLOCK_SIZE)
-                        ..(j * BLOCK_SECTOR_SIZE + BLOCK_SECTOR_SIZE + i * VSFS_BLOCK_SIZE)],
-                )?;
-            }
+        let inode = *self.inode(dir)?;
+        if inode.r#type()? != INodeType::Directory {
+            return Err(Error::NotDirectory);
         }
-        // Then read the indirect block
-
-        let mut db_index = 0;
-        while db_index < inode.block_count * VSFS_BLOCK_SIZE as u32 {
-            let slice = &data[db_index as usize..(db_index + 256) as usize];
-
-            let inode_num = u32::from_le_bytes(slice[0..4].try_into().expect("fixed-size slice"));
-            if inode_num < 0x8000 {
-                // First get the file name
-                let file_name = &slice[4..];
-                let name_index = names.len();
-
-                let file_name_bytes = file_name
-                    .iter()
-                    .copied()
-                    .take_while(|&byte| byte != 0)
-                    .collect();
-                let mut file_name_str = String::from_utf8(file_name_bytes)
-                    .map_err(|_| Error::IO("bad UTF-8 in file name".into()))?;
-                file_name_str.push('\0');
-                names.push_str(&file_name_str);
-
-                // Then get the entry
-                let entry = RawDirEntry {
-                    inode: inode_num,
-                    name: name_index,
-                    r#type: if self.inodes[inode_num as usize].mode == 33152 {
-                        INodeType::File
-                    } else {
-                        INodeType::Directory
-                    },
-                };
-
-                entries.push(entry);
+        let mut entries = DirEntries::new();
+        let mut dentry = [0; DENTRY_SIZE];
+        let mut offset = 0;
+        while self.read_data(&inode, offset, &mut dentry)? == DENTRY_SIZE {
+            offset += DENTRY_SIZE as u64;
+            let (number, name) = dentry.split_at(size_of::<u32>());
+            let number = u32::from_le_bytes(number.try_into().expect("4 bytes"));
+            if number >= VSFS_INO_MAX {
+                // a free entry
+                continue;
             }
-
-            db_index += 256;
+            let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
+            let name = core::str::from_utf8(name)
+                .map_err(|_| Error::Corrupt("bad UTF-8 in a file name"))?;
+            if name.is_empty() || name.contains('/') {
+                return Err(Error::Corrupt("bad file name"));
+            }
+            if name == "." || name == ".." {
+                // the kernel resolves these itself
+                continue;
+            }
+            let r#type = self
+                .inode(number)
+                .map_err(|_| Error::Corrupt("directory entry of a free inode"))?
+                .r#type()?;
+            entries.add(number, r#type, name);
         }
+        Ok(entries)
+    }
 
-        Ok(DirEntries {
-            filenames: names,
-            entries,
+    fn release(&mut self, _inode: INodeNum) {}
+
+    fn read(&mut self, file: INodeNum, offset: u64, buf: &mut [u8]) -> Result<usize> {
+        let inode = *self.inode(file)?;
+        if inode.r#type()? != INodeType::File {
+            return Err(Error::IsDirectory);
+        }
+        self.read_data(&inode, offset, buf)
+    }
+
+    fn stat(&mut self, file: INodeNum) -> Result<FileInfo> {
+        let inode = self.inode(file)?;
+        Ok(FileInfo {
+            r#type: inode.r#type()?,
+            inode: file,
+            size: inode.size.get(),
+            nlink: inode.n_links.get(),
         })
     }
 
-    fn release(&mut self, _inode: INodeNum) {
-        todo!()
-    }
-
-    // Sector arithmetic mixes usize indices with u32 `BlockSector`s; the
-    // indices are bounded by the file system's u32 block counts, so the casts
-    // don't truncate.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-    fn read(&mut self, file: INodeNum, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        // Assume offset is a multiple of the sector size
-        // TODO: implement offset && correct read size && handle odd buf size
-        // Read the inode from the inodes vector
-        let inode = self.inodes[file as usize];
-        let file_size = inode.size as usize;
-        // Nothing to read at or past the end of the file.
-        let bytes_left = usize::try_from(offset)
-            .ok()
-            .and_then(|offset| file_size.checked_sub(offset));
-        if bytes_left.is_none_or(|bytes_left| bytes_left == 0) {
-            return Ok(0);
-        }
-        let buf_size = buf.len(); // Size of the buffer
-
-        let read_start_block: usize = (offset / VSFS_BLOCK_SIZE as u64) as usize;
-        let read_start_offset = offset % VSFS_BLOCK_SIZE as u64;
-        let read_start_sector = read_start_offset / BLOCK_SECTOR_SIZE as u64;
-        // println!("Read start block: {}", read_start_block);
-        // println!("Read start offset: {}", read_start_offset);
-        // println!("Read start sector: {}", read_start_sector);
-
-        // println!("Read size: {}", read_size);
-        // println!("File size: {}", file_size);
-
-        let mut bytes_read = 0;
-
-        let num_blocks = inode.block_count;
-
-        // First read all direct blocks
-        #[allow(clippy::needless_range_loop)]
-        for i in read_start_block..min(VSFS_DIRECT_BLOCKS, num_blocks as usize) {
-            let j_start = if i == read_start_block {
-                read_start_sector as usize
-            } else {
-                0
-            };
-            for j in j_start..BLOCK_SIZE_RATIO {
-                self.block.read(
-                    j as u32 + inode.direct_blocks[i] * BLOCK_SIZE_RATIO as u32,
-                    &mut buf[bytes_read..bytes_read + BLOCK_SECTOR_SIZE],
-                )?;
-                bytes_read += BLOCK_SECTOR_SIZE;
-                if buf_size - bytes_read == 0 {
-                    return Ok(bytes_read);
-                }
-            }
-        }
-        // Then read the indirect block if needed
-        if num_blocks > VSFS_DIRECT_BLOCKS as u32 && inode.indirect_block != 0 {
-            // Read the indirect block
-            let mut indirect_data = vec![0; VSFS_BLOCK_SIZE];
-            for i in 0..BLOCK_SIZE_RATIO {
-                self.block.read(
-                    i as u32 + inode.indirect_block * BLOCK_SIZE_RATIO as u32,
-                    &mut indirect_data
-                        [(i * BLOCK_SECTOR_SIZE)..(i * BLOCK_SECTOR_SIZE + BLOCK_SECTOR_SIZE)],
-                )?;
-            }
-
-            // Iterate through the indirect block. every 8 bytes is a data block number. Store the data block number in a vector
-            let mut indirect_blocks = Vec::new();
-            for i in 0..indirect_data.len() / 8 {
-                let data_block = u32::from_le_bytes(
-                    indirect_data[(i * 4)..(i * 4 + 4)]
-                        .try_into()
-                        .expect("fixed-size slice"),
-                );
-                if data_block != 0 {
-                    indirect_blocks.push(data_block);
-                }
-            }
-
-            // Read the indirect data blocks
-            let mut index = VSFS_DIRECT_BLOCKS;
-            #[allow(clippy::needless_range_loop, clippy::explicit_counter_loop)]
-            for i in max(0, read_start_block as isize - VSFS_DIRECT_BLOCKS as isize) as usize
-                ..indirect_blocks.len()
-            {
-                let j_start = if index == read_start_block {
-                    read_start_sector as usize
-                } else {
-                    0
-                };
-                for j in j_start..BLOCK_SIZE_RATIO {
-                    self.block.read(
-                        j as u32 + indirect_blocks[i] * BLOCK_SIZE_RATIO as u32,
-                        &mut buf[bytes_read..bytes_read + BLOCK_SECTOR_SIZE],
-                    )?;
-                    bytes_read += BLOCK_SECTOR_SIZE;
-                    if buf_size - bytes_read == 0 {
-                        return Ok(bytes_read);
-                    }
-                }
-                index += 1;
-            }
-        }
-
-        // self.block.read(inode.direct_blocks[0] * BLOCK_SIZE_RATIO as u32, &mut sector_data)?;
-
-        // Read # of bytes equal to the minimum of:
-        //   - the buffer size
-        //   - the amount of bytes left in the file
-        //   - the entire sector (starting from sector_offset)
-
-        // buf[..bytes_read].copy_from_slice(
-        //     &sector_data[offset as usize..(offset + bytes_read as u64) as usize]
-        // );
-
-        Ok(bytes_read)
-    }
-
-    fn stat(&mut self, _file: INodeNum) -> Result<FileInfo> {
-        todo!()
-    }
-
     fn readlink(&mut self, _link: INodeNum) -> Result<String> {
-        todo!()
+        // This VSFS has no symbolic links.
+        Err(Error::NotLink)
     }
 
     fn create(&mut self, _parent: INodeNum, _name: &Path) -> Result<INodeNum> {
@@ -507,179 +373,245 @@ impl SimpleFileSystem for VSFS {
     }
 }
 
-#[allow(dead_code, unused_variables)]
 #[cfg(test)]
 mod test {
     use super::*;
     use crate::block::block_core::test::block_from_file;
-    use crate::vfs::Error::Unsupported;
     use crate::vfs::OwnedDirEntry;
-    use core::mem::size_of;
-    use std::env;
-    use std::fs::File;
-    use std::io::Cursor;
-    use std::io::Read;
+    use std::io::{Cursor, Read};
 
-    fn open_disk_image(path: &str) -> Result<VSFS> {
-        // Print current directory
-        println!("Current directory: {:?}", env::current_dir().unwrap());
-
-        // Try to create block device. The images are stored gzipped.
-        let file = File::open(path).unwrap();
-        let mut buffer = Vec::new();
+    /// The bytes of a gzipped test image in `tests/vsfs`.
+    fn image_bytes(name: &str) -> Vec<u8> {
+        let file = std::fs::File::open(format!("tests/vsfs/{name}.disk.gz")).unwrap();
+        let mut bytes = Vec::new();
         flate2::read::GzDecoder::new(file)
-            .read_to_end(&mut buffer)
-            .expect("Failed to read file");
-        println!("Image size: {} bytes", buffer.len());
+            .read_to_end(&mut bytes)
+            .unwrap();
+        bytes
+    }
 
-        let block = block_from_file(Cursor::new(buffer));
-        let mut vsfs = VSFS::new(block).unwrap();
-        println!("Successfully created VSFS");
-        // print superblock's every field
-        println!("Magic number: {:#x}", vsfs.superblock.magic_number);
-        println!("File system size in bytes: {}", vsfs.superblock.fs_size);
-        println!(
-            "Total number of inodes (set by mkfs): {}",
-            vsfs.superblock.num_inodes
-        );
-        println!(
-            "Number of available inodes: {}",
-            vsfs.superblock.free_inodes
-        );
-        println!("File system size in blocks: {}", vsfs.superblock.num_blocks);
-        println!(
-            "Number of available blocks: {}",
-            vsfs.superblock.free_blocks
-        );
-        println!(
-            "First block after inode table: {}",
-            vsfs.superblock.data_start
-        );
+    fn open_bytes(bytes: Vec<u8>) -> Result<VSFS> {
+        VSFS::new(block_from_file(Cursor::new(bytes)))
+    }
 
-        // print out the inode bitmap
-        //println!("Inode bitmap: {:?}", vsfs.inode_bitmap.bits);
-        println!("Inode bitmap length: {}", vsfs.inode_bitmap.bits.len());
-        // print out the inode bitmap's content, only when the bit is 1
-        for i in 0..64 {
-            //println!("Inode bitmap {}: {:?}", i, vsfs.inode_bitmap.bits[i]);
-        }
+    fn open_image(name: &str) -> VSFS {
+        open_bytes(image_bytes(name)).unwrap()
+    }
 
-        // print out the data bitmap
-        //println!("Data bitmap: {:?}", vsfs.data_bitmap.bits);
-        println!("Data bitmap length: {}", vsfs.data_bitmap.bits.len());
-
-        // print out inode table
-        for i in 0..vsfs.inodes.len() {
-            // print out only allocated inodes in the inode bitmap
-            //println!("Inode {}: {:?}", i, vsfs.inodes[i]);
-            if vsfs.inode_bitmap.is_allocated(i as u32) {
-                println!("Inode {}: {:?}", i, vsfs.inodes[i]);
-            }
-
-            //println!("Inode {}: {:?}", i, vsfs.inodes[i]);
-        }
-
-        // print VSFS_BLOCK_SIZE divided by inode size
-        println!("VSFS_BLOCK_SIZE / inode size: {}", size_of::<Inode>());
-
-        println!("{}", vsfs.inodes.len());
-
-        // Read the first inode's data and print it out
-        let root = SimpleFileSystem::root(&vsfs);
+    fn root_entries(vsfs: &mut VSFS) -> Vec<OwnedDirEntry> {
+        let root = SimpleFileSystem::root(vsfs);
         vsfs.open(root).unwrap();
-
-        // print root inode's data
-        let root_inode = vsfs.inodes[root as usize];
-        println!("Root inode: {:?}", root_inode);
-
-        let entries: Vec<OwnedDirEntry> = SimpleFileSystem::readdir(&mut vsfs, root)
-            .unwrap()
-            .to_sorted_vec();
-        for entry in entries {
-            println!("Entry: {:?}", entry);
-        }
-        let mut buf = [0; 4096 * 8];
-        let n = vsfs.read(3, 4096 * 7 + 512, &mut buf[..]).unwrap();
-        println!("Read size n: {}", n);
-        //println!("second inode's data: {:?}", &buf);
-
-        // print buf content as a char
-        for &b in &buf[4096 * 7..4096 * 7 + 512] {
-            print!("{}", b as char);
-        }
-        println!();
-
-        // Return error always for now
-        Err(Unsupported)
+        vsfs.readdir(root).unwrap().to_sorted_vec()
     }
 
-    // #[test]
-    fn test_1file() {
-        let image_path = "tests/vsfs/vsfs-1file.disk.gz";
-
-        // Check if file exists
-        if !std::path::Path::new(image_path).exists() {
-            panic!("Test image file not found at path: {}", image_path);
-        }
-
-        let vsfs = open_disk_image(image_path);
-        // Rest of test...
-
-        // Panic
-        panic!("Test failed");
+    fn inode_of(vsfs: &mut VSFS, name: &str) -> INodeNum {
+        root_entries(vsfs)
+            .iter()
+            .find(|e| e.name == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+            .inode
     }
 
-    // #[test]
-    fn test_3file() {
-        let image_path = "tests/vsfs/vsfs-3file.disk.gz";
-
-        // Check if file exists
-        if !std::path::Path::new(image_path).exists() {
-            panic!("Test image file not found at path: {}", image_path);
+    /// Reads all of `file`, `chunk` bytes per call.
+    fn read_all(vsfs: &mut VSFS, file: INodeNum, chunk: usize) -> Vec<u8> {
+        let mut data = Vec::new();
+        let mut buf = vec![0; chunk];
+        loop {
+            let n = vsfs.read(file, data.len() as u64, &mut buf).unwrap();
+            if n == 0 {
+                return data;
+            }
+            data.extend_from_slice(&buf[..n]);
         }
-
-        let vsfs = open_disk_image(image_path);
-        // Rest of test...
-
-        // Panic
-        panic!("Test failed");
     }
-    // //#[test]
-    // fn test_3files() {
-    //     let image_path = "src/fs/tests/vsfs/images/vsfs-3file.disk.gz";
 
-    //     // Check if file exists
-    //     if !std::path::Path::new(image_path).exists() {
-    //         panic!("Test image file not found at path: {}", image_path);
-    //     }
+    /// 64-bit FNV-1a, to compare contents with values from another reader.
+    fn fnv1a(data: &[u8]) -> u64 {
+        data.iter().fold(0xcbf29ce484222325, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        })
+    }
 
-    //     let vsfs = open_disk_image(image_path);
-    //     // Rest of test...
-    // }
+    // Expected values come from an independent reader of the images.
+    #[test]
+    fn one_file() {
+        let mut vsfs = open_image("vsfs-1file");
+        let entries = root_entries(&mut vsfs);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "onefile.txt");
+        assert_eq!(entries[0].r#type, INodeType::File);
+        let file = entries[0].inode;
+        vsfs.open(file).unwrap();
+        let stat = vsfs.stat(file).unwrap();
+        assert_eq!(
+            (stat.r#type, stat.size, stat.nlink),
+            (INodeType::File, 35, 1)
+        );
+        assert_eq!(
+            read_all(&mut vsfs, file, 512),
+            b"Congratulations - you read a file!\n"
+        );
+        // reads at and past the end
+        let mut buf = [0; 8];
+        assert_eq!(vsfs.read(file, 35, &mut buf).unwrap(), 0);
+        assert_eq!(vsfs.read(file, u64::MAX, &mut buf).unwrap(), 0);
+        assert_eq!(vsfs.read(file, 29, &mut buf).unwrap(), 6);
+        assert_eq!(&buf[..6], b"file!\n");
+        let root_stat = vsfs.stat(SimpleFileSystem::root(&vsfs)).unwrap();
+        assert_eq!(root_stat.r#type, INodeType::Directory);
+    }
 
-    // //#[test]
-    // fn test_empty() {
-    //     let image_path = "src/fs/tests/vsfs/images/vsfs-empty.disk.gz";
+    #[test]
+    fn indirect_blocks() {
+        // shake-long.txt has 1029 blocks: 5 direct and a full indirect block
+        for image in ["vsfs-3file", "vsfs-4file"] {
+            let mut vsfs = open_image(image);
+            for (name, size, hash) in [
+                ("shake-short.txt", 20480, 0xa45c743d12e23f83),
+                ("shake-med.txt", 36864, 0x3ee14d5e19caa58a),
+                ("shake-long.txt", 4214784, 0xa4c58995048b4326),
+            ] {
+                let file = inode_of(&mut vsfs, name);
+                assert_eq!(vsfs.stat(file).unwrap().size, size);
+                let data = read_all(&mut vsfs, file, 64 * 1024);
+                assert_eq!(data.len() as u64, size, "{name}");
+                assert_eq!(fnv1a(&data), hash, "{name}");
+                // odd sizes that cross sector and block ends give the same
+                if size < 100_000 {
+                    for chunk in [1, 37, 511, 513, 4097] {
+                        assert_eq!(read_all(&mut vsfs, file, chunk), data, "{name}/{chunk}");
+                    }
+                }
+            }
+        }
+    }
 
-    //     // Check if file exists
-    //     if !std::path::Path::new(image_path).exists() {
-    //         panic!("Test image file not found at path: {}", image_path);
-    //     }
+    #[test]
+    fn many_files() {
+        let mut vsfs = open_image("vsfs-42file");
+        let entries = root_entries(&mut vsfs);
+        assert_eq!(entries.len(), 42);
+        assert_eq!(entries[0].name, "directfile.00.00");
+        assert_eq!(entries[41].name, "directfile.02.13");
+        let last = entries[41].inode;
+        assert_eq!(read_all(&mut vsfs, last, 100), vec![0; 2068]);
 
-    //     let vsfs = open_disk_image(image_path);
-    //     // Rest of test...
-    // }
+        // the root directory itself has an indirect block here
+        let mut vsfs = open_image("vsfs-many");
+        let entries = root_entries(&mut vsfs);
+        assert_eq!(entries.len(), 100);
+        assert_eq!(entries[99].name, "smallfile.99");
 
-    // //#[test]
-    // fn test_42files() {
-    //     let image_path = "src/fs/tests/vsfs/images/vsfs-42file.disk.gz";
+        let mut vsfs = open_image("vsfs-manysizes");
+        let entries = root_entries(&mut vsfs);
+        assert_eq!(entries.len(), 128);
+        let file = inode_of(&mut vsfs, "smallfile.07.15");
+        assert_eq!(fnv1a(&read_all(&mut vsfs, file, 1000)), 0xe4d76c4058a840ff);
+    }
 
-    //     // Check if file exists
-    //     if !std::path::Path::new(image_path).exists() {
-    //         panic!("Test image file not found at path: {}", image_path);
-    //     }
+    #[test]
+    fn deleted_and_empty() {
+        let mut vsfs = open_image("vsfs-deleted");
+        let names: Vec<_> = root_entries(&mut vsfs)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        let expected: Vec<_> = (0..13)
+            .step_by(2)
+            .map(|i| format!("keepfile-{i:02}"))
+            .collect();
+        assert_eq!(names, expected);
+        let file = inode_of(&mut vsfs, "keepfile-04");
+        assert_eq!(read_all(&mut vsfs, file, 4096), vec![b'E'; 4096]);
+        // a removed file's inode can't be opened
+        assert_eq!(vsfs.open(2), Err(Error::NotFound));
 
-    //     let vsfs = open_disk_image(image_path);
-    //     // Rest of test...
-    // }
+        for image in ["vsfs-empty", "vsfs-empty2"] {
+            assert!(root_entries(&mut open_image(image)).is_empty());
+        }
+        let mut vsfs = open_image("vsfs-4file");
+        let empty = inode_of(&mut vsfs, "truncate_me");
+        assert!(read_all(&mut vsfs, empty, 16).is_empty());
+    }
+
+    #[test]
+    fn wrong_types_and_missing_inodes() {
+        let mut vsfs = open_image("vsfs-1file");
+        let root = SimpleFileSystem::root(&vsfs);
+        let file = inode_of(&mut vsfs, "onefile.txt");
+        let mut buf = [0; 4];
+        assert_eq!(vsfs.read(root, 0, &mut buf), Err(Error::IsDirectory));
+        assert_eq!(vsfs.readdir(file).unwrap_err(), Error::NotDirectory);
+        assert_eq!(vsfs.readlink(file), Err(Error::NotLink));
+        for missing in [5, 63, 64, 1000, u32::MAX] {
+            assert_eq!(vsfs.open(missing), Err(Error::NotFound));
+            assert_eq!(vsfs.read(missing, 0, &mut buf), Err(Error::NotFound));
+            assert!(vsfs.stat(missing).is_err());
+        }
+        assert_eq!(vsfs.create(root, "x"), Err(Error::ReadOnlyFS));
+        assert_eq!(vsfs.write(file, 0, b"x"), Err(Error::ReadOnlyFS));
+        vsfs.release(file);
+    }
+
+    fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// Byte offset of the inode `n` in an image.
+    fn inode_at(n: usize) -> usize {
+        VSFS_INODE_TABLE_BLOCK as usize * VSFS_BLOCK_SIZE + n * VSFS_INODE_SIZE
+    }
+
+    #[test]
+    fn corrupt_images() {
+        let good = image_bytes("vsfs-3file");
+        let corrupt = |change: &dyn Fn(&mut Vec<u8>)| {
+            let mut bytes = good.clone();
+            change(&mut bytes);
+            open_bytes(bytes)
+        };
+        let is_corrupt = |result: Result<VSFS>| matches!(result, Err(Error::Corrupt(_)));
+        assert!(is_corrupt(open_bytes(vec![0; 64 * 1024])));
+        // superblock values: num_inodes at 16, num_blocks at 24, data_start at 32
+        assert!(is_corrupt(corrupt(&|b| put_u32(b, 16, 0))));
+        assert!(is_corrupt(corrupt(&|b| put_u32(b, 16, 1_000_000))));
+        assert!(is_corrupt(corrupt(&|b| put_u32(b, 24, 1_000_000))));
+        assert!(is_corrupt(corrupt(&|b| put_u32(b, 32, 0))));
+        assert!(is_corrupt(corrupt(&|b| put_u32(b, 32, 5000))));
+        // the device is smaller than the file system
+        assert!(is_corrupt(corrupt(&|b| b.truncate(1024 * 1024))));
+        // the root is not a directory
+        assert!(is_corrupt(corrupt(&|b| put_u32(b, inode_at(0), 0o100600))));
+
+        // shake-short.txt (inode 1): a direct block outside the data blocks
+        let mut vsfs = corrupt(&|b| put_u32(b, inode_at(1) + 40, 1)).unwrap();
+        let mut buf = [0; 16];
+        assert!(matches!(vsfs.read(1, 0, &mut buf), Err(Error::Corrupt(_))));
+        // a size larger than its blocks
+        let mut vsfs = corrupt(&|b| put_u32(b, inode_at(1) + 16, 1 << 30)).unwrap();
+        assert!(matches!(
+            vsfs.read(1, 50_000, &mut buf),
+            Err(Error::Corrupt(_))
+        ));
+        // shake-long.txt (inode 3): a bad indirect block number
+        let mut vsfs = corrupt(&|b| put_u32(b, inode_at(3) + 60, u32::MAX)).unwrap();
+        assert!(matches!(
+            vsfs.read(3, 6 * 4096, &mut buf),
+            Err(Error::Corrupt(_))
+        ));
+        // an unknown inode type
+        let mut vsfs = corrupt(&|b| put_u32(b, inode_at(2), 0o120777)).unwrap();
+        assert!(matches!(vsfs.readdir(0), Err(Error::Corrupt(_))));
+        // a directory entry of a free inode
+        let mut vsfs = corrupt(&|b| {
+            let root_block = u32::from_le_bytes(b[inode_at(0) + 40..][..4].try_into().unwrap());
+            put_u32(
+                b,
+                root_block as usize * VSFS_BLOCK_SIZE + 2 * DENTRY_SIZE,
+                100,
+            );
+        })
+        .unwrap();
+        assert!(matches!(vsfs.readdir(0), Err(Error::Corrupt(_))));
+    }
 }
