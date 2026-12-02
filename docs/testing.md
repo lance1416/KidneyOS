@@ -106,6 +106,8 @@ one:
      at least `N` lines with `text`.
    - `SMOKE_EXIT := pass`, so that the test passes only when the kernel ends
      QEMU with the success exit code (see below). New tests should use it.
+     A test that checks that the kernel panics uses `SMOKE_EXIT := fail`: it
+     passes only on the failure exit code with all `SMOKE_EXPECT` strings.
    - `SMOKE_FATAL`: an extended regular expression that fails the test as soon
      as the output matches it. The default is a panic, a boot error or a
      killed process.

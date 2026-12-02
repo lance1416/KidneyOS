@@ -12,8 +12,10 @@
 # device (see kernel/src/ktest): 33 when it passed, 35 when it failed (a panic
 # in a test kernel does this too). With SMOKE_EXIT=pass, the test passes only
 # when QEMU exits with 33 and the log has every EXPECTED string; seeing the
-# strings alone isn't enough. Without SMOKE_EXIT, the strings are enough, and
-# any exit of QEMU fails the test.
+# strings alone isn't enough. With SMOKE_EXIT=fail, the test passes only when
+# QEMU exits with 35 and the log has every EXPECTED string (for a test whose
+# point is that the kernel panics). Without SMOKE_EXIT, the strings are
+# enough, and any exit of QEMU fails the test.
 #
 # Usage: build-support/qemu-smoke.bash QEMU TIMEOUT_SECONDS LOG_FILE EXPECTED... -- QEMU_ARGS...
 # Run through `make smoke-test`, which supplies the arguments.
@@ -39,8 +41,8 @@ done
 shift # --
 fatal=${SMOKE_FATAL:-panicked at|boot error|Process [0-9]+ killed}
 want_exit=${SMOKE_EXIT:-}
-[[ -z $want_exit || $want_exit == pass ]] || {
-  echo "SMOKE_EXIT must be empty or 'pass', not '$want_exit'" >&2
+[[ -z $want_exit || $want_exit == pass || $want_exit == fail ]] || {
+  echo "SMOKE_EXIT must be empty, 'pass' or 'fail', not '$want_exit'" >&2
   exit 2
 }
 # QEMU exits with (value << 1) | 1 for the value the kernel writes to the
@@ -80,7 +82,13 @@ for ((i = 0; i < timeout_seconds; i++)); do
   if ! kill -0 "$qemu_pid" 2>/dev/null; then
     status=0
     wait "$qemu_pid" || status=$?
-    if ((status == exit_passed)); then
+    if [[ $want_exit == fail ]]; then
+      if ((status == exit_failed)) && ! missing >/dev/null; then
+        echo "Smoke test passed: the kernel reported the expected failure, and the log has all ${#expected[@]} expected strings (~${i}s)."
+        exit 0
+      fi
+      echo "Expected the kernel to report a failure (exit code $exit_failed) with every expected string; QEMU exited with $status." >&2
+    elif ((status == exit_passed)); then
       if ! missing >/dev/null; then
         echo "Smoke test passed: the kernel reported success, and the log has all ${#expected[@]} expected strings (~${i}s)."
         exit 0

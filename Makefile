@@ -45,7 +45,8 @@ KIDNEYOS_TRACE_SYSCALLS ?=
 # A KIDNEYOS_TEST branch can set SMOKE_QEMU_FLAGS for QEMU flags that only its
 # smoke test needs (e.g. another disk).
 # With SMOKE_EXIT=pass, a test passes only when the kernel ends QEMU with the
-# success exit code (see build-support/qemu-smoke.bash).
+# success exit code; with SMOKE_EXIT=fail, only when it ends QEMU with the
+# failure exit code (see build-support/qemu-smoke.bash).
 # A kernel built with a KIDNEYOS_TEST ends QEMU with the failure exit code when
 # it panics (see kernel/src/ktest).
 SMOKE_FATAL_USER := panicked at|boot error|exited with code [1-9]
