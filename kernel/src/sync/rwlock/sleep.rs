@@ -1,6 +1,7 @@
 //! A readers-writer lock that blocks, built on [`WaitQueue`].
 
 use crate::interrupts::mutex_irq::NotSend;
+use crate::sync::held_spinlocks;
 use crate::sync::wait_queue::WaitQueue;
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
@@ -52,6 +53,7 @@ impl<T> RwLock<T> {
 
     /// Takes the lock for reading, sleeping while a writer holds it.
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
+        held_spinlocks::debug_assert_none_held();
         if !self.try_read() {
             self.waiters.wait_until(|| self.try_read());
         }
@@ -63,6 +65,7 @@ impl<T> RwLock<T> {
 
     /// Takes the lock for writing, sleeping while anyone else holds it.
     pub fn write(&self) -> RwLockWriteGuard<'_, T> {
+        held_spinlocks::debug_assert_none_held();
         if !self.try_write() {
             self.waiters.wait_until(|| self.try_write());
         }

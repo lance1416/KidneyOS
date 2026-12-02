@@ -1,9 +1,12 @@
 pub mod sleep;
 pub mod ticket;
 pub use self::ticket::{TicketMutex, TicketMutexGuard};
+use crate::sync::held_spinlocks;
 use core::{
     fmt,
+    mem::ManuallyDrop,
     ops::{Deref, DerefMut},
+    ptr,
 };
 
 type InnerMutex<T> = TicketMutex<T>;
@@ -23,7 +26,8 @@ unsafe impl<T: ?Sized + Send> Sync for Mutex<T> {}
 // SAFETY: See above.
 unsafe impl<T: ?Sized + Send> Send for Mutex<T> {}
 
-/// A guard that provides mutable data access.
+/// A guard that provides mutable data access. While it lives, it counts as a
+/// spinlock that the running thread holds (see `sync::held_spinlocks`).
 pub struct MutexGuard<'a, T: 'a + ?Sized> {
     inner: InnerMutexGuard<'a, T>,
 }
@@ -45,9 +49,9 @@ impl<T> Mutex<T> {
 impl<T: ?Sized> Mutex<T> {
     #[inline(always)]
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        MutexGuard {
-            inner: self.inner.lock(),
-        }
+        let inner = self.inner.lock();
+        held_spinlocks::acquired();
+        MutexGuard { inner }
     }
 
     #[inline(always)]
@@ -57,9 +61,10 @@ impl<T: ?Sized> Mutex<T> {
 
     #[inline(always)]
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
-        self.inner
-            .try_lock()
-            .map(|guard| MutexGuard { inner: guard })
+        self.inner.try_lock().map(|inner| {
+            held_spinlocks::acquired();
+            MutexGuard { inner }
+        })
     }
 
     #[inline(always)]
@@ -88,8 +93,22 @@ impl<T> From<T> for Mutex<T> {
 
 impl<'a, T: ?Sized> MutexGuard<'a, T> {
     #[inline(always)]
+    /// Keeps the lock taken forever. It no longer counts as held by the
+    /// running thread.
     pub fn leak(this: Self) -> &'a mut T {
-        InnerMutexGuard::leak(this.inner)
+        held_spinlocks::released();
+        let this = ManuallyDrop::new(this);
+        // SAFETY: `this` is never dropped or used again, so the inner guard
+        // is moved out exactly once.
+        let inner = unsafe { ptr::read(&raw const this.inner) };
+        InnerMutexGuard::leak(inner)
+    }
+}
+
+impl<T: ?Sized> Drop for MutexGuard<'_, T> {
+    fn drop(&mut self) {
+        // The inner guard (a field) releases the lock after this.
+        held_spinlocks::released();
     }
 }
 

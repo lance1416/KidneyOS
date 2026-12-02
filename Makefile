@@ -88,8 +88,20 @@ else ifeq ($(KIDNEYOS_TEST),ktest)
 override KIDNEYOS_INIT := exit
 SMOKE_EXPECT := 'ktest: passed'
 SMOKE_EXIT := pass
+# sleeplock: a kernel thread sleeps while it holds a spinlock, and the debug
+# assert in the sleep path must panic (see kernel/src/sync/held_spinlocks.rs).
+# The assert is only in debug builds, so a release build can't run it.
+else ifeq ($(KIDNEYOS_TEST),sleeplock)
+ifeq ($(PROFILE),release)
+$(error KIDNEYOS_TEST=sleeplock needs a debug build: its assert is a debug assert)
+endif
+override KIDNEYOS_INIT := exit
+SMOKE_EXPECT := 'KIDNEYOS_TEST=sleeplock: sleeping with a spinlock held' \
+	'sleeping while holding a spinlock (1 held)'
+SMOKE_FATAL := boot error|KIDNEYOS_TEST=sleeplock: failed
+SMOKE_EXIT := fail
 else
-$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep, printstorm, ata or ktest))
+$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep, printstorm, ata, ktest or sleeplock))
 endif
 
 KERNEL_TARGET := x86_64-unknown-none
@@ -126,7 +138,7 @@ help: ## Show this help
 	@echo
 	@echo 'Variables: PROFILE=dev|release, QEMU_DEBUG=<qemu -d items>,'
 	@echo '           BOCHS_DISPLAY=<bochs display_library>, KIDNEYOS_INIT=<program>[,<program>...],'
-	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm|ata|ktest,'
+	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm|ata|ktest|sleeplock,'
 	@echo '           KIDNEYOS_KTEST_FILTER=<text>, KIDNEYOS_TRACE_SYSCALLS=1'
 
 .PHONY: iso

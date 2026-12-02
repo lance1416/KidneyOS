@@ -81,6 +81,26 @@ until the timer interrupt wakes it. The same rules as for sleep locks apply
 `wait_until` does, but gives up after `timeout` (in whole timer ticks) and
 returns false. The ATA driver uses it to wait for a disk interrupt.
 
+### No sleeping with a spinlock held
+
+No thread sleeps or yields while it holds a spinlock (checked in debug
+builds).
+
+Every `Mutex` guard, and so every `SpinLockIrq` guard, counts as a held
+spinlock while it lives (`sync::held_spinlocks`). Each sleep path asserts at
+its entry, before it takes its own locks, that the count is 0: `SleepMutex`,
+`RwLock` and `Semaphore` locking, `WaitQueue::wait_until` and
+`wait_until_timeout`, and `timer::sleep_until`. The panic message has the
+count and the sleep path's location.
+
+KidneyOS has one CPU, so one counter is enough. A thread that holds a `Mutex`
+can be preempted, so the timer's preemption path saves the thread's count,
+sets the counter to 0 for the threads that run next, and restores the count
+when the thread runs again. The scheduler takes its locks one at a time and
+holds none across the switch itself, so every switch happens with a count of
+0. `make KIDNEYOS_TEST=sleeplock smoke-test` checks that the assert fires
+(debug builds only).
+
 ## Choosing a lock
 
 1. Does an interrupt handler use the data? Use `SpinLockIrq`.

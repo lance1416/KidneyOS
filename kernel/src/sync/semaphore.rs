@@ -1,5 +1,6 @@
 //! A counting semaphore that blocks, built on [`WaitQueue`].
 
+use crate::sync::held_spinlocks;
 use crate::sync::wait_queue::WaitQueue;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicI32, Ordering};
@@ -59,6 +60,7 @@ impl Semaphore {
     /// Takes a permit, sleeping until one is free.
     #[must_use]
     pub fn acquire(&self) -> SemaphorePermit {
+        held_spinlocks::debug_assert_none_held();
         if !self.inner.try_take() {
             self.inner.waiters.wait_until(|| self.inner.try_take());
         }

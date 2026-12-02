@@ -26,7 +26,7 @@ git diff --exit-code   # the build changed no committed file
 make smoke-test smoke-programs
 make KIDNEYOS_TEST=pagefault smoke-test   # and the same for usergp,
                                           # protfault, badsyscall, sleep,
-                                          # printstorm and ata
+                                          # printstorm, ata and sleeplock
 make ktest
 make PROFILE=release smoke-test
 make PROFILE=release ktest

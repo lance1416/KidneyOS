@@ -9,6 +9,7 @@
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::interrupts::timer;
 use crate::interrupts::{IntrLevel, intr_get_level};
+use crate::sync::held_spinlocks;
 use crate::threading::current_tid;
 use crate::threading::process::Tid;
 use crate::threading::thread_sleep::{thread_sleep, wake_thread};
@@ -39,6 +40,7 @@ impl WaitQueue {
     /// atomically with the check. Whoever makes `condition` true must call
     /// [`wake_one`](Self::wake_one) or [`wake_all`](Self::wake_all) afterwards.
     pub fn wait_until(&self, mut condition: impl FnMut() -> bool) {
+        held_spinlocks::debug_assert_none_held();
         let me = current_tid();
         loop {
             {
@@ -72,6 +74,7 @@ impl WaitQueue {
             IntrLevel::IntrOn,
             "sleeping with interrupts masked (or in an interrupt handler)"
         );
+        held_spinlocks::debug_assert_none_held();
         let me = current_tid();
         let deadline = timer::deadline_after(timeout);
         // Lock rule: never hold the waiters lock and the timer's `SLEEPERS`

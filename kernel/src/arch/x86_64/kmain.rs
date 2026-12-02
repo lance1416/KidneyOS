@@ -99,7 +99,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         None => {}
         Some("pagefault") => page_fault_test(),
         // Their kernel threads start below.
-        Some("sleep" | "printstorm" | "ktest") => {}
+        Some("sleep" | "printstorm" | "ktest" | "sleeplock") => {}
         // The IDE driver's thread runs it, see drivers/ata/ata_core.rs.
         Some("ata") => {}
         // These only choose the init programs, see the Makefile.
@@ -134,6 +134,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         Some("sleep") => &[timer::sleep_test::long, timer::sleep_test::short],
         Some("printstorm") => &[preemption_test, preemption_test, printstorm_test],
         Some("ktest") => &[ktest::run, super::ktests::context_switch_partner],
+        Some("sleeplock") => &[crate::sync::held_spinlocks::sleep_under_lock_test],
         _ => &[preemption_test, preemption_test],
     };
     start_kernel(page_manager, INIT_PROGRAMS, kernel_threads)

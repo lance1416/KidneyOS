@@ -112,6 +112,8 @@ jobs:
         run: make KIDNEYOS_TEST=printstorm smoke-test
       - name: Check the ATA driver on a second disk
         run: make KIDNEYOS_TEST=ata smoke-test
+      - name: Check that sleeping with a spinlock held panics
+        run: make KIDNEYOS_TEST=sleeplock smoke-test
       - name: Run the kernel tests
         run: make ktest
       # Optimizations can turn undefined behaviour in the kernel into wrong

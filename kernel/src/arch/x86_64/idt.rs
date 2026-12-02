@@ -16,6 +16,7 @@ use super::gdt::{DOUBLE_FAULT_IST, KERNEL_CODE_SELECTOR, NMI_IST};
 use crate::{
     drivers::{ata::ata_interrupt, input::keyboard},
     interrupts::{handlers, pic, timer},
+    sync::held_spinlocks,
     system::system_initialized,
     threading::scheduling,
     user_program::syscall,
@@ -322,6 +323,9 @@ fn irq(irq: u8) {
     // likely makes a waiting thread runnable. Interrupts are only enabled once
     // the threads have started, so there is always a scheduler.
     if matches!(irq, 0 | 1 | 14 | 15) {
+        // The interrupted thread may hold ticket locks (they don't mask
+        // interrupts). It keeps its count while other threads run.
+        let _count = held_spinlocks::PreemptedCount::save();
         scheduling::scheduler_yield_and_continue();
     }
 }
