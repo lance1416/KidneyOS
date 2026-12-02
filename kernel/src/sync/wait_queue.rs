@@ -169,6 +169,70 @@ impl WaitList {
     }
 }
 
+/// How long the kernel tests below let `wait_until_timeout` wait, in timer
+/// ticks.
+#[cfg(target_os = "none")]
+const KTEST_TIMEOUT_TICKS: u32 = 20;
+
+kernel_test! {
+    /// A thread that `wait_until_timeout` queued is woken before the timeout
+    /// (here by the timer interrupt, through a wakeup armed for an earlier
+    /// tick) and finds the condition true. It returns true at once, not at
+    /// the timeout, and the thread is in neither queue afterwards.
+    fn wait_until_timeout_wakes_before_the_timeout() {
+        const WAKE_AFTER_TICKS: u64 = 2;
+        let queue = WaitQueue::new();
+        let me = running_thread_tid();
+        let start = timer::ticks();
+        let woken_at = start + WAKE_AFTER_TICKS;
+        let early_wakeup = timer::TimedWakeup::arm(woken_at, me);
+        let mut checks = 0_u32;
+        let became_true = queue.wait_until_timeout(
+            timer::TIMER_INTERRUPT_INTERVAL * KTEST_TIMEOUT_TICKS,
+            || {
+                checks += 1;
+                timer::ticks() >= woken_at
+            },
+        );
+        drop(early_wakeup);
+        let waited = timer::ticks() - start;
+        assert!(became_true, "the condition was true when the thread woke");
+        assert!(checks >= 2, "the thread slept, and checked again when woken");
+        assert!(
+            waited < u64::from(KTEST_TIMEOUT_TICKS),
+            "returned after {waited} ticks, at the timeout, not when woken"
+        );
+        assert!(!queue.wake_one(), "the thread left the wait queue");
+        assert!(!timer::is_sleeping(me), "the timeout's wakeup was cancelled");
+    }
+}
+
+kernel_test! {
+    /// When nothing makes the condition true, `wait_until_timeout` returns
+    /// false after the timeout, and the thread is in neither queue
+    /// afterwards.
+    fn wait_until_timeout_times_out() {
+        const TIMEOUT_TICKS: u32 = 3;
+        let queue = WaitQueue::new();
+        let me = running_thread_tid();
+        let start = timer::ticks();
+        let became_true =
+            queue.wait_until_timeout(timer::TIMER_INTERRUPT_INTERVAL * TIMEOUT_TICKS, || false);
+        let waited = timer::ticks() - start;
+        assert!(!became_true, "the condition was never true");
+        assert!(
+            waited >= u64::from(TIMEOUT_TICKS),
+            "gave up after {waited} ticks, before the {TIMEOUT_TICKS}-tick timeout"
+        );
+        assert!(
+            waited < u64::from(KTEST_TIMEOUT_TICKS),
+            "gave up after {waited} ticks, long after the {TIMEOUT_TICKS}-tick timeout"
+        );
+        assert!(!queue.wake_one(), "the thread left the wait queue");
+        assert!(!timer::is_sleeping(me), "the thread left the timer's queue");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

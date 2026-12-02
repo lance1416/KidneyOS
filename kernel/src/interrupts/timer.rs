@@ -101,6 +101,12 @@ impl Drop for TimedWakeup {
     }
 }
 
+/// Whether thread `tid` waits for a timer wakeup. For kernel tests.
+#[cfg(target_os = "none")]
+pub(crate) fn is_sleeping(tid: Tid) -> bool {
+    SLEEPERS.lock().contains_thread(tid)
+}
+
 /// The tick count at which `duration` from now is over: the ticks it
 /// covers, rounded up, plus one, since the current tick is already partly
 /// over.
@@ -152,6 +158,11 @@ impl SleepQueue {
     /// Removes `tid` sleeping until `deadline`, if it is there.
     pub fn remove(&mut self, deadline: u64, tid: Tid) {
         self.sleepers.remove(&(deadline, tid));
+    }
+
+    /// Whether `tid` is waiting for any deadline.
+    pub fn contains_thread(&self, tid: Tid) -> bool {
+        self.sleepers.iter().any(|&(_, sleeper)| sleeper == tid)
     }
 
     /// Takes the thread with the earliest deadline, if that is `now` or
@@ -225,6 +236,18 @@ mod tests {
     /// The threads that wake at `now`, in order.
     fn expire(queue: &mut SleepQueue, now: u64) -> Vec<Tid> {
         core::iter::from_fn(|| queue.pop_expired(now)).collect()
+    }
+
+    #[test]
+    fn contains_thread_finds_a_sleeper_at_any_deadline() {
+        let mut queue = SleepQueue::new();
+        queue.insert(30, 1);
+        queue.insert(10, 2);
+        assert!(queue.contains_thread(1));
+        assert!(queue.contains_thread(2));
+        queue.remove(30, 1);
+        assert!(!queue.contains_thread(1));
+        assert!(!queue.contains_thread(3));
     }
 
     #[test]
