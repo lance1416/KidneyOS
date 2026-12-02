@@ -57,6 +57,15 @@ pub fn current_tid() -> Tid {
         .tid
 }
 
+/// The address space of the running thread. The `running_thread` lock is
+/// released before this returns, so a caller that locks the address space
+/// never holds both.
+pub fn current_address_space() -> Arc<AddressSpace> {
+    let running = crate::system::threads().running_thread.lock();
+    let thread = running.as_ref().expect("no running thread");
+    Arc::clone(&thread.address_space)
+}
+
 /// Thread system must have been previously enabled.
 ///
 /// The running code becomes the first thread of the kernel process

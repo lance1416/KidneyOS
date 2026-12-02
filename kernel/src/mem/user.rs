@@ -18,15 +18,16 @@
 //! tested on the host with a fake page table; the kernel uses the running
 //! thread's ([`CurrentAddressSpace`]).
 //!
-//! Lock rule: the user copies take no lock but the running thread's own,
-//! briefly, to check its page tables. Callers must not hold any other kernel
+//! Lock rule: the user copies take no lock but `running_thread` and then the
+//! running thread's address space, one at a time and briefly, to check its
+//! page tables. Callers must not hold any other kernel
 //! lock (in particular the root file system's) while they copy: copy into a
 //! kernel buffer first, or after the lock is released.
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::mem::vma::FaultError;
-use crate::system::threads;
+use crate::threading::current_address_space;
 use crate::user_program::syscall::Errno;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
@@ -101,12 +102,7 @@ pub struct CurrentAddressSpace;
 
 impl AddressSpace for CurrentAddressSpace {
     fn user_can_access(&self, page: usize, access: Access) -> bool {
-        threads()
-            .running_thread
-            .lock()
-            .as_ref()
-            .expect("user memory is accessed without a running thread")
-            .address_space
+        current_address_space()
             .lock()
             .can_access(page, access == Access::Write, true)
     }
