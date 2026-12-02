@@ -359,6 +359,8 @@ impl ThreadControlBlock {
         // Allocate a kernel stack for this thread. In x86 stacks grow downward,
         // so we must pass in the top of this memory to the thread.
         let (kernel_stack, kernel_stack_pointer_top);
+        // SAFETY: The allocation is `KERNEL_THREAD_STACK_SIZE` bytes long and
+        // belongs to this thread only, so its end and its bytes are in bounds.
         unsafe {
             kernel_stack = kernel_allocator()
                 .frame_alloc(KERNEL_THREAD_STACK_FRAMES)

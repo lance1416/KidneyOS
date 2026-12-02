@@ -209,6 +209,11 @@ pub unsafe fn init() {
         static interrupt_stubs: u8;
     }
 
+    // SAFETY: The caller runs this once, with interrupts disabled, so nothing
+    // else uses `IDT` while it is written. `interrupt_stubs` is the start of
+    // the stubs (above), each `STUB_SIZE` bytes long, so each handler
+    // address is a stub. `IDT` is a static, so the table that `lidt` loads
+    // stays valid, and the GDT that its gates name is loaded already.
     unsafe {
         let stubs = &raw const interrupt_stubs as u64;
         let idt = &raw mut IDT;

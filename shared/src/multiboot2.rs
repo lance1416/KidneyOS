@@ -138,21 +138,28 @@ pub struct InfoIterator<'a> {
 }
 
 impl<'a> InfoIterator<'a> {
+    /// The address of the tag at `offset`.
+    ///
+    /// # Safety
+    ///
+    /// `offset` must be at most the information's `total_size`.
     const unsafe fn curr_ptr(&self) -> *const u8 {
+        // SAFETY: The caller makes sure that `offset` is in the information,
+        // so the result is in the same allocation.
         unsafe { from_ref(self.info).cast::<u8>().add(self.offset as usize) }
     }
 
     const fn curr_headers(&self) -> &Headers {
+        #[expect(
+            clippy::cast_ptr_alignment,
+            reason = "the tags are 8-byte aligned, as the SAFETY comment says"
+        )]
         // SAFETY: The return value of curr_ptr depends on Info, which is
         // guaranteed by multiboot to have an alignment of 64, as well as on
         // offset, which is guaranteed by both multiboot and by our checks to be
         // a multiple of 8, meaning the result of curr_ptr is guaranteed to have
         // an alignment of at least 64, which is greater than what is required
         // by Headers.
-        #[expect(
-            clippy::cast_ptr_alignment,
-            reason = "the tags are 8-byte aligned, as the comment above says"
-        )]
         unsafe {
             &*self.curr_ptr().cast::<Headers>()
         }
@@ -178,11 +185,11 @@ impl<'a> Iterator for InfoIterator<'a> {
         let curr = match curr_headers.r#type {
             END_TYPE => return None,
             COMMANDLINE_TYPE | BOOT_LOADER_NAME_TYPE | MEMORY_MAP_TYPE => {
-                // SAFETY: Same as curr_headers.
                 #[expect(
                     clippy::cast_ptr_alignment,
                     reason = "the tags are 8-byte aligned, as for curr_headers"
                 )]
+                // SAFETY: Same as curr_headers.
                 unsafe {
                     &*self.curr_ptr().cast::<InfoTag>()
                 }
