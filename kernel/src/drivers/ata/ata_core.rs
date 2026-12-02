@@ -147,7 +147,8 @@ unsafe fn identify_ata_device(c: &SleepMutex<AtaChannel>, dev_no: u8, block: boo
             BlockType::Raw,
             &name,
             capacity,
-            Box::new(AtaDevice(dev_no)),
+            // The channel is bit 1 of the device's number (see `AtaDevice`).
+            Box::new(AtaDevice((channel_num << 1) | dev_no)),
         );
 
         // partition_scan(block_manager.read().by_id(idx).unwrap().as_ref());
