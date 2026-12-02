@@ -51,6 +51,10 @@ pub struct FatFS {
     cluster_count: u32,
     /// In-memory file information
     file_info: BTreeMap<INodeNum, FatFileInfo>,
+    /// Inodes of files without a cluster (empty files), by the position of
+    /// their directory entry. Such a file has first cluster 0, which is
+    /// also the FAT-16 root's inode, so it gets an inode above all clusters.
+    empty_file_inodes: BTreeMap<u64, INodeNum>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,6 +281,7 @@ impl FatFS {
             fat,
             root_inode,
             file_info,
+            empty_file_inodes: BTreeMap::new(),
             disk_sectors_per_cluster,
             first_cluster_disk_sector,
             fat16_first_root_disk_sector,
@@ -305,6 +310,20 @@ impl FatFS {
     /// [`SimpleFileSystem::readdir`] read.
     fn info(&self, inode: INodeNum) -> Result<&FatFileInfo> {
         self.file_info.get(&inode).ok_or(Error::NotFound)
+    }
+    /// The inode of the file without a cluster whose directory entry is at
+    /// `position`. The same entry always gets the same inode.
+    fn empty_file_inode(&mut self, position: u64) -> Result<INodeNum> {
+        if let Some(&inode) = self.empty_file_inodes.get(&position) {
+            return Ok(inode);
+        }
+        let count = u32::try_from(self.empty_file_inodes.len()).map_err(|_| Error::NoSpace)?;
+        let inode = self
+            .cluster_count
+            .checked_add(count)
+            .ok_or(Error::NoSpace)?;
+        self.empty_file_inodes.insert(position, inode);
+        Ok(inode)
     }
     fn cluster_size(&self) -> u32 {
         self.disk_sectors_per_cluster * BLOCK_SECTOR_SIZE_U32
@@ -338,15 +357,23 @@ impl SimpleFileSystem for FatFS {
         let (fat_entries, names) = dirent::read_directory(self, dir)?;
         let mut entries = vec![];
         for entry in &fat_entries {
-            let inode = entry.info.inode;
-            if inode >= self.cluster_count {
+            let cluster = entry.info.inode;
+            if cluster >= self.cluster_count {
                 return error!("file starts at invalid cluster");
             }
+            let inode = if cluster == 0 {
+                self.empty_file_inode(entry.position)?
+            } else {
+                cluster
+            };
             self.file_info.insert(
                 inode,
                 FatFileInfo {
-                    vfs: entry.info.clone(),
-                    clusters: self.fat.clusters_for_file(inode)?,
+                    vfs: FileInfo {
+                        inode,
+                        ..entry.info.clone()
+                    },
+                    clusters: self.fat.clusters_for_file(cluster)?,
                 },
             );
             entries.push(RawDirEntry {
@@ -495,6 +522,90 @@ mod test {
     #[test]
     fn long_names_fat16() {
         read_only_test_vs_host("long_names", FatType::Fat16);
+    }
+    /// Makes every file in the root directory empty (first cluster 0), as
+    /// mkfs-made images have no empty file.
+    fn empty_root_files(fat: &mut FatFS, r#type: FatType) {
+        let root = fat.root();
+        let root_clusters = fat.info(root).unwrap().clusters.clone();
+        let sectors: Vec<u32> = match r#type {
+            // the FAT-16 root's "clusters" are its sectors
+            FatType::Fat16 => root_clusters,
+            FatType::Fat32 => root_clusters
+                .into_iter()
+                .flat_map(|c| fat.disk_sectors_in_cluster(c))
+                .collect(),
+        };
+        for sector in sectors {
+            let mut data = [0; BLOCK_SECTOR_SIZE];
+            fat.block.read(sector, &mut data).unwrap();
+            for entry in data.chunks_exact_mut(32) {
+                let attr = entry[11];
+                // a used short entry of a file (not a long name part, a
+                // volume label or a directory)
+                if entry[0] != 0 && entry[0] != 0xE5 && attr & 0x18 == 0 && attr != 0x0F {
+                    entry[20..22].fill(0);
+                    entry[26..32].fill(0);
+                }
+            }
+            fat.block.write(sector, &data).unwrap();
+        }
+    }
+
+    fn empty_files(r#type: FatType) {
+        let type_string = match r#type {
+            FatType::Fat16 => "fat16",
+            FatType::Fat32 => "fat32",
+        };
+        let mut fat = open_img_gz(&format!("tests/fat/long_names_{type_string}.img.gz"));
+        empty_root_files(&mut fat, r#type);
+        let root = fat.root();
+        fat.open(root).unwrap();
+        let entries = fat.readdir(root).unwrap().to_sorted_vec();
+        let files: Vec<INodeNum> = entries
+            .iter()
+            .filter(|e| e.r#type == INodeType::File)
+            .map(|e| e.inode)
+            .collect();
+        assert_eq!(files.len(), 3);
+        // every empty file has its own inode, which is not the root's
+        let mut distinct = files.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 3);
+        assert!(!files.contains(&root));
+        // the root keeps its info, and a second readdir gives the same inodes
+        let root_stat = fat.stat(root).unwrap();
+        assert_eq!(
+            (root_stat.inode, root_stat.r#type),
+            (root, INodeType::Directory)
+        );
+        let again = fat.readdir(root).unwrap().to_sorted_vec();
+        let inodes = |v: &[OwnedDirEntry]| v.iter().map(|e| e.inode).collect::<Vec<_>>();
+        assert_eq!(inodes(&again), inodes(&entries));
+        for file in files {
+            fat.open(file).unwrap();
+            let stat = fat.stat(file).unwrap();
+            assert_eq!(
+                (stat.inode, stat.size, stat.r#type),
+                (file, 0, INodeType::File)
+            );
+            assert_eq!(fat.read(file, 0, &mut [0; 16]).unwrap(), 0);
+        }
+        // the directory is still there and readable
+        let dir = entries
+            .iter()
+            .find(|e| e.r#type == INodeType::Directory)
+            .unwrap();
+        assert_eq!(fat.readdir(dir.inode).unwrap().to_sorted_vec().len(), 1);
+    }
+    #[test]
+    fn empty_files_fat16() {
+        empty_files(FatType::Fat16);
+    }
+    #[test]
+    fn empty_files_fat32() {
+        empty_files(FatType::Fat32);
     }
     #[test]
     fn long_names_fat32() {

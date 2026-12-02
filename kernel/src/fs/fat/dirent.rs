@@ -46,7 +46,11 @@ const ATTR_LONG_NAME: u8 = ATTR_READ_ONLY | ATTR_HIDDEN | ATTR_SYSTEM | ATTR_VOL
 
 pub struct DirEntry {
     pub name: usize,
+    /// `info.inode` is the first cluster: 0 for an empty file.
     pub info: FileInfo,
+    /// Where the entry is on the disk: its sector times 16 plus its index
+    /// in the sector. It names a file that has no cluster.
+    pub position: u64,
 }
 
 struct Directory {
@@ -56,7 +60,7 @@ struct Directory {
 }
 
 impl Directory {
-    fn read_one_entry(&mut self, bytes: &[u8]) -> Result<ControlFlow<()>> {
+    fn read_one_entry(&mut self, bytes: &[u8], position: u64) -> Result<ControlFlow<()>> {
         let entry: &FatDirEntry =
             FatDirEntry::ref_from_bytes(bytes).expect("directory entry is 32 bytes");
         let attr = entry.attr;
@@ -173,7 +177,11 @@ impl Directory {
                 nlink: 1,
             };
             self.names.push(0);
-            self.entries.push(DirEntry { name, info })
+            self.entries.push(DirEntry {
+                name,
+                info,
+                position,
+            })
         }
         Ok(ControlFlow::Continue(()))
     }
@@ -182,7 +190,11 @@ impl Directory {
         let mut data = [0; BLOCK_SECTOR_SIZE];
         fs.block.read(sector, &mut data)?;
         for i in 0..BLOCK_SECTOR_SIZE / 32 {
-            if self.read_one_entry(&data[32 * i..32 * (i + 1)])?.is_break() {
+            let position = u64::from(sector) * 16 + i as u64;
+            if self
+                .read_one_entry(&data[32 * i..32 * (i + 1)], position)?
+                .is_break()
+            {
                 // end-of-directory reached.
                 return Ok(ControlFlow::Break(()));
             }
