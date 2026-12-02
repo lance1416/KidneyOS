@@ -57,11 +57,13 @@ fn scheduler_yield(status_for_current_thread: ThreadStatus) {
 
 // Voluntarily relinquishes control of the CPU and marks current thread as ready.
 pub fn scheduler_yield_and_continue() {
+    crate::sync::held_spinlocks::debug_assert_none_held();
     scheduler_yield(ThreadStatus::Ready);
 }
 
 /// Voluntarily relinquishes control of the CPU and marks the current thread to die.
 pub fn scheduler_yield_and_die() -> ! {
+    crate::sync::held_spinlocks::debug_assert_none_held();
     scheduler_yield(ThreadStatus::Dying);
 
     panic!("A thread was rescheduled after dying.");
@@ -71,5 +73,6 @@ pub fn scheduler_yield_and_die() -> ! {
 /// as blocked, unless it has a pending wakeup. Use
 /// [`thread_sleep`](super::thread_sleep::thread_sleep), which says so.
 pub fn scheduler_yield_and_block() {
+    crate::sync::held_spinlocks::debug_assert_none_held();
     scheduler_yield(ThreadStatus::Blocked);
 }
