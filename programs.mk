@@ -36,7 +36,7 @@ PROGRAMS_CARGO_INPUTS := $(addprefix $(PROJECT_DIR)/programs/,Cargo.toml Cargo.l
 
 # C and assembly programs, built without cargo.
 NATIVE_PROGRAMS_DIR := $(PROGRAMS_TARGET_DIR)/bin
-C_PROGRAMS := example_c basic mmap
+C_PROGRAMS := example_c basic mmap lazy_copy
 ASM_PROGRAMS := exit syscall_abi
 # Static, non-PIE executables like the Rust ones. The kernel starts programs
 # with the stack 16-byte aligned (as the ABI specifies for the entry point),
@@ -74,6 +74,7 @@ endef
 $(eval $(call c-program,example_c,example_c/main.c))
 $(eval $(call c-program,basic,fs/basic.c))
 $(eval $(call c-program,mmap,fs/mmap.c))
+$(eval $(call c-program,lazy_copy,fs/lazy_copy.c))
 
 define asm-program
 $(NATIVE_PROGRAMS_DIR)/$(1): $(PROJECT_DIR)/programs/$(1)/$(1).S

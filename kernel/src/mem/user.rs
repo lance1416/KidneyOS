@@ -11,20 +11,24 @@
 //! with a null or misaligned pointer. Otherwise, a range is accessible if it
 //! is not null, is aligned for its type, does not overflow, ends at or below
 //! [`USER_TOP`], and every page it touches is mapped for user mode (and
-//! writeable, for writes). Pages that a VMA covers but that are not faulted
-//! in yet are not accessible yet (the wave 3 sweep faults them in).
+//! writeable, for writes). A page that a VMA covers but that is not mapped
+//! yet is faulted in first ([`fault_in_user_page`]), as a page fault in user
+//! mode would do. If that fails, the copy fails with the fault's error:
+//! [`Errno::EFAULT`] if no VMA covers the page, [`Errno::ENOMEM`] if there is
+//! no free frame, or [`Errno::EIO`] if a mapped file can't be read.
 //!
 //! The range checks run against an [`AddressSpace`], so that they can be
 //! tested on the host with a fake page table; the kernel uses the running
 //! thread's ([`CurrentAddressSpace`]).
 //!
-//! Lock rule: the user copies take no lock but `running_thread` and then the
-//! running thread's address space, one at a time and briefly, to check its
-//! page tables. Callers must not hold any other kernel
-//! lock (in particular the root file system's) while they copy: copy into a
+//! Lock rule: to check the page tables, the user copies take `running_thread`
+//! and then the running thread's address space, one at a time and briefly.
+//! To fault a page in, they take the locks of [`fault_in_user_page`]: the
+//! PCB, and the root file system for a memory-mapped file, so they may
+//! sleep. Callers must not hold any kernel lock while they copy: copy into a
 //! kernel buffer first, or after the lock is released.
 
-use crate::mem::vma::FaultError;
+use crate::mem::vma::{FaultError, fault_in_user_page};
 use crate::threading::current_address_space;
 use crate::user_program::syscall::Errno;
 use alloc::vec::Vec;
@@ -45,6 +49,10 @@ pub trait AddressSpace {
     /// Returns whether user mode may access the page that starts at `page`
     /// (which is page-aligned and below [`USER_TOP`]) for `access`.
     fn user_can_access(&self, page: usize, access: Access) -> bool;
+
+    /// Maps the page that starts at `page` (page-aligned and below
+    /// [`USER_TOP`]) from the VMA that covers it, if it isn't mapped yet.
+    fn fault_in(&self, page: usize) -> Result<(), FaultError>;
 
     /// Copies `dst.len()` bytes from user address `addr` into `dst`.
     ///
@@ -86,7 +94,12 @@ pub fn check_range(
     let mut page = addr - addr % PAGE_FRAME_SIZE;
     while page < end {
         if !space.user_can_access(page, access) {
-            return Err(Errno::EFAULT);
+            // Not mapped yet, or mapped without `access` (then faulting in
+            // changes nothing).
+            space.fault_in(page)?;
+            if !space.user_can_access(page, access) {
+                return Err(Errno::EFAULT);
+            }
         }
         // No overflow: page < end <= USER_TOP.
         page += PAGE_FRAME_SIZE;
@@ -103,6 +116,10 @@ impl AddressSpace for CurrentAddressSpace {
         current_address_space()
             .lock()
             .can_access(page, access == Access::Write, true)
+    }
+
+    fn fault_in(&self, page: usize) -> Result<(), FaultError> {
+        fault_in_user_page(page)
     }
 
     unsafe fn read_bytes(&self, addr: usize, dst: &mut [u8]) {
@@ -408,10 +425,13 @@ mod tests {
     }
 
     /// A fake page table: pages that exist are readable, and writeable if
-    /// they say so. Their contents live in the map.
+    /// they say so. Their contents live in the map. Lazy pages (with the
+    /// writeable flag, or the fault's error) are mapped when faulted in.
     #[derive(Default)]
     struct FakeSpace {
         pages: RefCell<BTreeMap<usize, (bool, Vec<u8>)>>,
+        lazy: BTreeMap<usize, Result<bool, FaultError>>,
+        faults: RefCell<Vec<usize>>,
     }
 
     impl FakeSpace {
@@ -420,6 +440,12 @@ mod tests {
             self.pages
                 .borrow_mut()
                 .insert(page, (writeable, vec![0; PAGE]));
+            self
+        }
+
+        fn lazy(mut self, page: usize, fault: Result<bool, FaultError>) -> Self {
+            assert!(page.is_multiple_of(PAGE));
+            self.lazy.insert(page, fault);
             self
         }
 
@@ -450,6 +476,21 @@ mod tests {
                 .is_some_and(|&(writeable, _)| access == Access::Read || writeable)
         }
 
+        fn fault_in(&self, page: usize) -> Result<(), FaultError> {
+            assert!(page.is_multiple_of(PAGE) && page < USER_TOP);
+            self.faults.borrow_mut().push(page);
+            let writeable = self
+                .lazy
+                .get(&page)
+                .copied()
+                .unwrap_or(Err(FaultError::NotMapped))?;
+            self.pages
+                .borrow_mut()
+                .entry(page)
+                .or_insert_with(|| (writeable, vec![0; PAGE]));
+            Ok(())
+        }
+
         unsafe fn read_bytes(&self, addr: usize, dst: &mut [u8]) {
             dst.copy_from_slice(&self.peek(addr, dst.len()));
         }
@@ -465,6 +506,48 @@ mod tests {
 
     fn check(space: &FakeSpace, addr: usize, len: usize, access: Access) -> Result<(), Errno> {
         check_range(space, addr, len, 1, access)
+    }
+
+    #[test]
+    fn lazy_pages_are_faulted_in() {
+        let space = FakeSpace::default()
+            .map(PAGE, true)
+            .lazy(2 * PAGE, Ok(true))
+            .lazy(3 * PAGE, Ok(false));
+        // Across a mapped and a lazy page: only the lazy one faults.
+        copy_to_user_in(&space, UserSlice::new(2 * PAGE - 2, 4), &[1u8, 2, 3, 4]).unwrap();
+        assert_eq!(space.peek(2 * PAGE - 2, 4), [1, 2, 3, 4]);
+        assert_eq!(*space.faults.borrow(), [2 * PAGE]);
+        // Mapped now: no second fault.
+        let mut read = [0u8; 2];
+        copy_from_user_in(&space, &mut read, UserSlice::new(2 * PAGE, 2)).unwrap();
+        assert_eq!(read, [3, 4]);
+        assert_eq!(space.faults.borrow().len(), 1);
+        // A read-only lazy page can be read, but not written.
+        assert_eq!(check(&space, 3 * PAGE, 1, Access::Read), Ok(()));
+        assert_eq!(
+            check(&space, 3 * PAGE, 1, Access::Write),
+            Err(Errno::EFAULT)
+        );
+        let mut string = [0u8; 1];
+        copy_from_user_in(&space, &mut string, UserSlice::new(3 * PAGE + 7, 1)).unwrap();
+        assert_eq!(read_cstr_in(&space, UserCStr::new(3 * PAGE), 8), Ok(vec![]));
+    }
+
+    #[test]
+    fn failed_faults_give_their_error() {
+        let space = FakeSpace::default()
+            .map(PAGE, true)
+            .lazy(2 * PAGE, Err(FaultError::OutOfMemory))
+            .lazy(3 * PAGE, Err(FaultError::Io));
+        assert_eq!(
+            check(&space, PAGE, PAGE + 1, Access::Read),
+            Err(Errno::ENOMEM)
+        );
+        assert_eq!(check(&space, 3 * PAGE, 1, Access::Write), Err(Errno::EIO));
+        // No VMA.
+        assert_eq!(check(&space, 4 * PAGE, 1, Access::Read), Err(Errno::EFAULT));
+        assert_eq!(*space.faults.borrow(), [2 * PAGE, 3 * PAGE, 4 * PAGE]);
     }
 
     #[test]
