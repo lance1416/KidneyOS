@@ -206,9 +206,9 @@ impl SimpleFileSystem for TempFS {
         if DEBUG_TEMPFS {
             println!("tempfs: open {inode}");
         }
-        if self.inodes.get(&inode).is_none_or(|inode| inode.nlink == 0) {
-            return Err(Error::NotFound);
-        }
+        // An unlinked inode stays until it is released, and can still be
+        // opened (e.g. for a memory mapping of the file).
+        self.get_inode(inode)?;
         Ok(())
     }
     fn create(&mut self, parent: INodeNum, name: &Path) -> Result<INodeNum> {
@@ -839,9 +839,12 @@ mod tests {
         assert_matches!(fs.link(&mut file, &mut dir, "y"), Err(Error::NotFound));
         // a removed file that is still open can't get a new link
         unlink_path(&mut fs, "/file").unwrap();
+        // but it can still be opened by inode number until it is released
+        assert!(fs.open(file.inode()).is_ok());
         let mut root = fs.open(fs.root()).unwrap();
         assert_matches!(fs.link(&mut file, &mut root, "again"), Err(Error::NotFound));
         fs.release(file.inode());
+        assert_matches!(fs.open(file.inode()), Err(Error::NotFound));
         // file handles of freed inodes give errors, not panics
         let mut buf = [0; 4];
         assert_matches!(fs.read(&mut file, 0, &mut buf), Err(Error::NotFound));
