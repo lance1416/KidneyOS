@@ -39,6 +39,10 @@ KIDNEYOS_TRACE_SYSCALLS ?=
 # In the tests where a process being killed is the point, what ends them early
 # (see build-support/qemu-smoke.bash) is a panic or a process getting away with
 # it, which exits with a nonzero code (a killed one has -1).
+# A KIDNEYOS_TEST branch can set SMOKE_QEMU_FLAGS for QEMU flags that only its
+# smoke test needs (e.g. another disk).
+# With SMOKE_EXIT=pass, a test passes only when the kernel ends QEMU with the
+# success exit code (see build-support/qemu-smoke.bash).
 SMOKE_FATAL_USER := panicked at|boot error|exited with code [1-9]
 ifeq ($(KIDNEYOS_TEST),)
 SMOKE_EXPECT := 'IDE subsystem initialized' 'Root filesystem mounted' \
@@ -182,11 +186,19 @@ reset-disk: ## Discard changes to build/disk.img by unpacking it again
 # `make run-qemu QEMU_DEBUG=int,mmu,pcall,cpu_reset,guest_errors`. See
 # `$(QEMU) -d help` for the full list.
 QEMU_DEBUG ?=
-QEMU_FLAGS := -no-reboot -no-shutdown -m 4G -cdrom $(ISO) \
+# isa-debug-exit lets a test kernel end QEMU with an exit code (see
+# build-support/qemu-smoke.bash). QEMU treats that as a shutdown, so the smoke
+# tests don't pass -no-shutdown, which would pause QEMU instead (nor do they
+# want a triple fault to leave QEMU paused).
+QEMU_FLAGS := -no-reboot -m 4G -cdrom $(ISO) \
+	-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
 	-drive format=raw,file=$(DISK),if=ide \
 	-boot d \
 	-cpu Haswell,+rdrand \
 	$(if $(QEMU_DEBUG),-d $(QEMU_DEBUG))
+# For running it yourself: QEMU stays open after a shutdown or triple fault.
+# Expanded when used, so that it has what blocks below add to QEMU_FLAGS.
+QEMU_RUN_FLAGS = -no-shutdown $(QEMU_FLAGS)
 
 # KIDNEYOS_TEST=ata attaches a second disk as the slave of the secondary
 # channel (the CD-ROM is its master), made by a script.
@@ -201,26 +213,27 @@ endif
 
 .PHONY: run-qemu
 run-qemu: $(ISO) $(DISK) ## Run KidneyOS in QEMU
-	$(QEMU) $(QEMU_FLAGS)
+	$(QEMU) $(QEMU_RUN_FLAGS)
 
 .PHONY: run-qemu-gdb
 run-qemu-gdb: $(ISO) $(DISK) $(KERNEL_SYM) ## Run in QEMU, paused until GDB attaches on :1234
-	$(QEMU) -s -S $(QEMU_FLAGS)
+	$(QEMU) -s -S $(QEMU_RUN_FLAGS)
 
 .PHONY: run-qemu-ng
 run-qemu-ng: $(ISO) $(DISK) ## Run in QEMU without a display (serial on the terminal)
 	# NOTE: You can quit with Ctrl-A X
-	$(QEMU) -nographic $(QEMU_FLAGS)
+	$(QEMU) -nographic $(QEMU_RUN_FLAGS)
 
 .PHONY: run-qemu-ng-gdb
 run-qemu-ng-gdb: $(ISO) $(DISK) $(KERNEL_SYM) ## run-qemu-ng, paused until GDB attaches on :1234
 	# NOTE: You can quit with Ctrl-A X
-	$(QEMU) -nographic -s -S $(QEMU_FLAGS)
+	$(QEMU) -nographic -s -S $(QEMU_RUN_FLAGS)
 
 SMOKE_TIMEOUT ?= 120
 
-SMOKE_TEST := $(if $(SMOKE_FATAL),SMOKE_FATAL='$(SMOKE_FATAL)') build-support/qemu-smoke.bash $(QEMU) $(SMOKE_TIMEOUT) build/smoke-test.log \
-	$(SMOKE_EXPECT) -- $(QEMU_FLAGS)
+SMOKE_TEST := $(if $(SMOKE_FATAL),SMOKE_FATAL='$(SMOKE_FATAL)') \
+	$(if $(SMOKE_EXIT),SMOKE_EXIT='$(SMOKE_EXIT)') build-support/qemu-smoke.bash $(QEMU) $(SMOKE_TIMEOUT) build/smoke-test.log \
+	$(SMOKE_EXPECT) -- $(QEMU_FLAGS) $(SMOKE_QEMU_FLAGS)
 
 .PHONY: smoke-test
 smoke-test: $(ISO) $(DISK) ## Boot in QEMU, and wait for init to succeed and the shell prompt
