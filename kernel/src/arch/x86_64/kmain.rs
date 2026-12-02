@@ -5,6 +5,7 @@ use super::{
     cpu, gdt,
     idt::{self, TrapFrame},
     paging::{self, phys_to_virt},
+    syscall_entry,
 };
 use crate::{
     INIT_PROGRAMS,
@@ -61,8 +62,9 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     unsafe {
         gdt::init();
         idt::init();
+        syscall_entry::init();
     }
-    println!("GDT, TSS and IDT loaded");
+    println!("GDT, TSS, IDT and syscall loaded");
 
     // SAFETY: Only changes how x87/SSE instructions behave, which the kernel
     // doesn't use.

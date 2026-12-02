@@ -349,6 +349,12 @@ PROGRAM_TEST_INIT_process_model := process_model
 PROGRAM_TEST_EXPECT_process_model := 'Process 2 exited with code 0'
 PROGRAM_TEST_QEMU_FLAGS_process_model := -m 64M
 
+# syscall_insn makes system calls with the `syscall` instruction, and checks
+# that they keep every register but rax, rcx and r11 (WS-X).
+PROGRAM_TESTS += syscall_insn
+PROGRAM_TEST_INIT_syscall_insn := syscall_insn
+PROGRAM_TEST_EXPECT_syscall_insn := 'Process 2 exited with code 0'
+
 .PHONY: smoke-programs
 smoke-programs: $(DISK) $(RUST_PROGRAMS_DIR)/sse ## Boot with each user program test as init, and check its result
 	@# The sse test only tests something if the compiler used SSE.

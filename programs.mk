@@ -16,6 +16,9 @@ endif
 
 include $(PROJECT_DIR)/syscalls.mk
 
+# SYSCALL_INSN=syscall (see syscalls.mk) for the Rust programs too.
+PROGRAMS_FEATURES := $(if $(filter syscall,$(SYSCALL_INSN)),--features kidneyos-syscalls/syscall-insn)
+
 # $(call cargo-deps,FILE.d): the prerequisites listed in the cargo dep-info file
 # FILE.d that still exist. Cargo's .d files keep listing source files that have
 # since been deleted or moved, which would make make fail with "No rule to make
@@ -58,7 +61,7 @@ define rust-program
 $(RUST_PROGRAMS_DIR)/$(1): $(PROGRAMS_CARGO_INPUTS) $(PROJECT_DIR)/programs/$(1)/Cargo.toml \
 		$(wildcard $(PROJECT_DIR)/programs/$(1)/build.rs $(PROJECT_DIR)/programs/$(1)/src/*.rs) \
 		$(call cargo-deps,$(RUST_PROGRAMS_DIR)/$(1).d)
-	$$(PROGRAMS_CARGO) build --release --package $(1)
+	$$(PROGRAMS_CARGO) build --release --package $(1) $$(PROGRAMS_FEATURES)
 endef
 $(foreach p,$(RUST_PROGRAMS),$(eval $(call rust-program,$(p))))
 
@@ -122,3 +125,11 @@ PROGRAMS += $(addprefix $(RUST_PROGRAMS_DIR)/,syscall_preempt_child syscall_pree
 $(foreach p,syscall_preempt_child syscall_preempt,$(eval $(call rust-program,$(p))))
 programs: $(addprefix $(RUST_PROGRAMS_DIR)/,syscall_preempt_child syscall_preempt)
 $(RUST_PROGRAMS_DIR)/syscall_preempt: $(RUST_PROGRAMS_DIR)/syscall_preempt_child
+
+# syscall_insn (WS-X) enters the kernel with the `syscall` instruction, and
+# embeds example_rust's binary to start as its child.
+RUST_PROGRAMS += syscall_insn
+PROGRAMS += $(RUST_PROGRAMS_DIR)/syscall_insn
+$(eval $(call rust-program,syscall_insn))
+programs: $(RUST_PROGRAMS_DIR)/syscall_insn
+$(RUST_PROGRAMS_DIR)/syscall_insn: $(RUST_PROGRAMS_DIR)/example_rust

@@ -26,7 +26,8 @@ short:
    (`arch/x86_64/boot.s`).
 2. The boot stub makes temporary page tables, turns on long mode, and calls
    `kmain`.
-3. `kmain` (`arch/x86_64/kmain.rs`) sets up the GDT, TSS and IDT, SSE, the
+3. `kmain` (`arch/x86_64/kmain.rs`) sets up the GDT, TSS and IDT, the
+   `syscall` entry, SSE, the
    frame allocator, the kernel's page tables, the kernel heap, the PIC and the
    timer.
 4. `start_kernel` (`main.rs`) mounts the root file system, makes the kernel
@@ -61,12 +62,20 @@ All paths are in `kernel/src/`.
 | Memory | `mem/`, `paging.rs` | The frame allocator, the kernel heap (`kernel_allocator.rs`, `subblock_allocator.rs`), memory mappings (`vma.rs`), and the user-copy functions (`user.rs`). |
 | Locks | `sync/` | `Mutex`, `SleepMutex`, `RwLock`, `Semaphore` and `WaitQueue`. See [Kernel Locking](./kernel-locking.md). |
 | Threads and processes | `threading/` | Thread control blocks, the scheduler, the context switch, sleeping, and processes (pids, the process tree, `spawn`, `execve`, `exit` and `waitpid`). `threading/Readme.md` gives the details. |
-| System calls | `user_program/` | The system call dispatcher (the `int 0x80` entry is in `arch/x86_64/idt.rs`), the ELF loader, and the time and random calls. |
+| System calls | `user_program/` | The system call dispatcher (the `int 0x80` entry is in `arch/x86_64/idt.rs`, the `syscall` entry in `arch/x86_64/syscall_entry.rs`), the ELF loader, and the time and random calls. See [System Calls](./syscalls.md). |
 | Files | `fs/`, `vfs/` | The file descriptor table, pipes, the mount table and path resolution, the file system interface, and the file systems (TempFS, FAT, VSFS). See [The File System Layer](./file-system.md). |
 | Block devices | `block/`, `drivers/ata/` | Disks, partitions and the IDE (ATA) driver. See [Block Devices and the ATA Driver](./block-devices.md). |
 | Input | `drivers/input/` | The keyboard driver and the input buffer. |
 | Shell | `rush/` | The kernel shell, with `ls`, `cd`, `pwd` and `clear`. |
 | Kernel tests | `ktest/` | The runner for tests that run in the kernel. See [Testing](./testing.md). |
+
+## GS
+
+The kernel uses no GS or FS base, with one exception, the GS rule: only the
+`syscall` entry stub (`arch/x86_64/syscall_entry.rs`) uses GS, between its
+two `swapgs` instructions, to find the kernel stack. No Rust code and no
+interrupt handler runs with the kernel's GS base, so they need no `swapgs`.
+User programs can't change their GS base.
 
 ## The kernel state
 

@@ -13,6 +13,9 @@ default = ["stubs"]
 # The system call stubs (exported as C functions); without them, only the
 # definitions in `defs` (which the kernel uses).
 stubs = []
+# The stubs enter the kernel with `syscall` in place of `int 0x80` (see
+# docs/syscalls.md). `make SYSCALL_INSN=syscall` builds the programs with it.
+syscall-insn = []
 # zerocopy derives on the structs that the kernel copies to user memory
 # (only the kernel turns this on; user programs don't need it).
 zerocopy = ["dep:zerocopy"]

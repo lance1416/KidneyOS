@@ -30,6 +30,7 @@ make KIDNEYOS_TEST=pagefault smoke-test   # and the same for usergp,
                                           # smep and smap
 make PROFILE=release KIDNEYOS_TEST=smep smoke-test
 make PROFILE=release KIDNEYOS_TEST=smap smoke-test
+make SYSCALL_INSN=syscall smoke-programs  # the programs with `syscall`
 make ktest
 make PROFILE=release smoke-test
 make PROFILE=release ktest

@@ -22,6 +22,8 @@ mod kmain;
 mod ktests;
 #[cfg(target_os = "none")]
 mod paging;
+#[cfg(any(test, target_os = "none"))]
+mod syscall_entry;
 
 pub use context::{
     FpuState, PrepareThreadContext, SwitchThreadsContext, context_switch, switch_fpu,

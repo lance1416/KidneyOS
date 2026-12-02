@@ -11,8 +11,8 @@ use core::{cell::UnsafeCell, mem::size_of, ptr::NonNull, sync::atomic::AtomicBoo
 
 pub const KERNEL_CODE_SELECTOR: u16 = 0x08;
 pub const KERNEL_DATA_SELECTOR: u16 = 0x10;
-// User data before user code, in the order `sysret` expects them in, should
-// KidneyOS ever use it.
+// User data before user code, in the order `sysret` expects them in (see
+// syscall_entry.rs).
 pub const USER_DATA_SELECTOR: u16 = 0x18 | 3;
 pub const USER_CODE_SELECTOR: u16 = 0x20 | 3;
 pub const TSS_SELECTOR: u16 = 0x28;
@@ -265,6 +265,9 @@ pub unsafe fn set_kernel_stack(top: NonNull<u8>) {
     // SAFETY: In the static TSS, written in place without a reference (the
     // struct is packed). With interrupts disabled (checked above), the CPU does not read it meanwhile.
     unsafe { (*tss).rsp[0] = top.as_ptr() as u64 };
+    // The same stack for `syscall`, which doesn't use the TSS.
+    #[cfg(target_os = "none")]
+    super::syscall_entry::set_kernel_stack(top.as_ptr() as u64);
 }
 
 #[cfg(test)]

@@ -326,6 +326,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "syscall_insn"
+version = "0.1.0"
+dependencies = [
+ "kidneyos-syscalls",
+]
+
+[[package]]
 name = "syscall_preempt"
 version = "0.1.0"
 dependencies = [

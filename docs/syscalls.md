@@ -7,7 +7,8 @@ rules for pointers to user memory.
 ## Calling convention
 
 A system call is the instruction `int 0x80` (vector `0x80`, the only gate
-that user mode may use):
+that user mode may use) or the instruction `syscall`. Both take the same
+registers:
 
 | Register | Content |
 |----------|---------|
@@ -16,8 +17,35 @@ that user mode may use):
 
 The argument registers are those of Linux's `syscall` instruction. The
 kernel keeps every other register: it saves all of them on entry and
-restores all but `rax` on return. An argument of type `int` is passed
-sign-extended to 64 bits.
+restores all but `rax` on return. With `syscall`, the CPU also overwrites
+`rcx` (with the return address) and `r11` (with `rflags`), so a program must
+expect both to change. An argument of type `int` is passed sign-extended to
+64 bits.
+
+### Choosing the instruction
+
+`int 0x80` is the default, and the simpler one to follow. The stubs in
+`syscalls/src/lib.rs` use `syscall` with the `syscall-insn` feature:
+`make SYSCALL_INSN=syscall` builds the C stub library and the Rust programs
+with it (`make SYSCALL_INSN=syscall smoke-programs` runs the program tests
+that way). The assembly programs always use `int 0x80`, and the
+`syscall_insn` program always uses `syscall`.
+
+### The two entries in the kernel
+
+- `int 0x80` goes through the IDT: the CPU switches to the kernel stack in
+  the TSS and pushes the user frame, and `interrupt_common`
+  (`arch/x86_64/idt.rs`) saves the registers and returns with `iretq`.
+- `syscall` goes to `syscall_entry` (`arch/x86_64/syscall_entry.rs`). The
+  CPU switches neither stacks nor frames: it puts the user `rip` in `rcx`
+  and `rflags` in `r11`, and clears the `rflags` bits in the FMASK MSR (IF,
+  TF, DF, AC and NT). The stub uses `swapgs` to reach a per-CPU area with
+  the kernel stack, builds the same frame as `int 0x80`, and swaps GS back
+  before it calls Rust code (the GS rule, see the file's documentation).
+- Both call the same `system_call`. A `syscall` returns with `sysretq` when
+  the frame is an ordinary user frame (`can_sysret`: the user selectors, a
+  canonical `rip` below the top of user memory, IF set, and no RF, TF or
+  VM), and with `iretq` otherwise.
 
 The kernel runs the system call with interrupts enabled, so the timer can
 preempt it, and the call can sleep (for example `read` on an empty pipe, or
@@ -93,7 +121,8 @@ The AC rule:
   guard: `stac` before the copy, and `clac` when the guard is dropped,
   right after it. `read_cstr` goes through `read_bytes`.
 - Interrupts and exceptions clear AC at entry (`interrupt_common`), and
-  `iretq` restores the interrupted code's AC.
+  `iretq` restores the interrupted code's AC. The `syscall` entry clears it
+  with FMASK.
 - A thread switch doesn't save RFLAGS, so AC must be clear there; a debug
   assertion checks this.
 

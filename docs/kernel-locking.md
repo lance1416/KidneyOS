@@ -9,9 +9,10 @@ you which lock to use, where you can take it, and in which order.
 ## What runs with interrupts enabled
 
 - User mode.
-- System calls. The `int 0x80` gate masks interrupts, and the system call
-  entry (`system_call` in `arch/x86_64/idt.rs`) enables them again before it
-  runs the system call, and masks them before it returns to user mode. So
+- System calls. The `int 0x80` gate masks interrupts, and so does the
+  `syscall` instruction (FMASK). The system call entry (`system_call` in
+  `arch/x86_64/idt.rs`, for both) enables them again before it runs the
+  system call, and masks them before it returns to user mode. So
   the timer can preempt a thread in the middle of a system call, and a
   system call can sleep.
 - Kernel threads.

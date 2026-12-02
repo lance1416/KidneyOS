@@ -129,6 +129,9 @@ interrupt_common:
     and $-16, %rsp
     call {dispatch}
     mov %rbx, %rsp
+    // The return through iretq, which `syscall_entry` uses too.
+    .global interrupt_return
+interrupt_return:
     pop %r15
     pop %r14
     pop %r13
@@ -325,7 +328,7 @@ fn to_usize(value: u64) -> usize {
 /// The interrupt enable flag in rflags.
 const RFLAGS_IF: u64 = 1 << 9;
 
-/// `int 0x80`: the system call number is in rax, up to six arguments in rdi,
+/// `int 0x80` and `syscall` (see `syscall_entry.rs`): the system call number is in rax, up to six arguments in rdi,
 /// rsi, rdx, r10, r8 and r9 (as for Linux's `syscall`), and the result goes
 /// in rax. Every other register is restored from `frame` when returning.
 ///
@@ -333,7 +336,7 @@ const RFLAGS_IF: u64 = 1 << 9;
 /// enabled (user mode always has), so the timer can preempt a long system
 /// call, and interrupts aren't held back while it runs. They are disabled
 /// again before the frame is restored, as `interrupt_common` expects.
-fn system_call(frame: &mut TrapFrame) {
+pub(super) fn system_call(frame: &mut TrapFrame) {
     let call = syscall::SyscallArgs {
         number: to_usize(frame.rax),
         args: [

@@ -20,6 +20,7 @@ members = [
     "sse",
     "syscall_preempt",
     "syscall_preempt_child",
+    "syscall_insn",
     "user_gp",
     "waitpid",
 ]

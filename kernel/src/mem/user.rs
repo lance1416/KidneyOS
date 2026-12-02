@@ -149,9 +149,9 @@ impl AddressSpace for CurrentAddressSpace {
 /// While it lives, the kernel may access user pages with SMAP on: it sets AC
 /// (`stac`), and its drop clears it (`clac`). Only the two copies above use
 /// it, around nothing but the copy, as the AC rule requires (see
-/// [`arch::allow_user_access`]). The copy doesn't fault, call other code or
-/// switch threads; an interrupt in it runs with AC clear, and `iretq` sets it
-/// again.
+/// [`arch::allow_user_access`]). The copy doesn't fault or switch threads,
+/// and calls only `memcpy` (which `copy_nonoverlapping` may become); an
+/// interrupt in it runs with AC clear, and `iretq` sets it again.
 ///
 /// It isn't `Send`: AC belongs to the CPU that runs the copy.
 struct UserAccess(PhantomData<*mut ()>);

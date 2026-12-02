@@ -29,14 +29,31 @@ macro_rules! entry_point {
     };
 }
 
-/// The `int 0x80` system call instruction.
+/// The system call instruction: `int 0x80`, or `syscall` with the
+/// `syscall-insn` feature.
 ///
 /// The system call number goes in rax, up to six arguments in rdi, rsi, rdx,
 /// r10, r8 and r9 (as for Linux's `syscall`), and the result comes back in
-/// rax: a value, or `-errno`. The kernel preserves every other register.
+/// rax: a value, or `-errno`. With `int 0x80`, the kernel preserves every
+/// other register; `syscall` also overwrites rcx and r11 (the CPU puts the
+/// return address and rflags there).
 #[cfg(feature = "stubs")]
 mod raw {
     use core::arch::asm;
+
+    /// The instruction, for `asm!`.
+    #[cfg(not(feature = "syscall-insn"))]
+    macro_rules! syscall_insn {
+        () => {
+            "int 0x80"
+        };
+    }
+    #[cfg(feature = "syscall-insn")]
+    macro_rules! syscall_insn {
+        () => {
+            "syscall"
+        };
+    }
 
     /// Makes system call `number` with `args`.
     ///
@@ -47,12 +64,14 @@ mod raw {
     /// that memory, which must not be in use as something else.
     pub unsafe fn syscall6(number: usize, args: [usize; 6]) -> isize {
         let result;
-        // SAFETY: `int 0x80` enters the kernel, which reads only the registers
-        // named here, writes only rax, and keeps every other register. The
-        // caller's contract covers what the system call does with its arguments.
+        // SAFETY: The instruction enters the kernel, which reads only the
+        // registers named here, writes only rax (and, for `syscall`, rcx and
+        // r11, marked as clobbered for both), and keeps every other register.
+        // The caller's contract covers what the system call does with its
+        // arguments.
         unsafe {
             asm!(
-                "int 0x80",
+                syscall_insn!(),
                 inlateout("rax") number => result,
                 in("rdi") args[0],
                 in("rsi") args[1],
@@ -60,6 +79,8 @@ mod raw {
                 in("r10") args[3],
                 in("r8") args[4],
                 in("r9") args[5],
+                lateout("rcx") _,
+                lateout("r11") _,
             );
         }
         result
@@ -120,7 +141,7 @@ mod raw {
         // `noreturn` says. It reads only rax and rdi.
         unsafe {
             asm!(
-                "int 0x80",
+                syscall_insn!(),
                 in("rax") super::SYS_EXIT,
                 // Sign-extended, like every other argument.
                 in("rdi") i64::from(code),
