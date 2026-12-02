@@ -95,10 +95,11 @@ mod stubs {
     use super::raw::{self, syscall0, syscall1, syscall2, syscall3, syscall6};
     use super::{
         Dirent, Pid, SYS_CHDIR, SYS_CLOCK_GETTIME, SYS_CLOSE, SYS_DUP, SYS_DUP2, SYS_EXECVE,
-        SYS_FORK, SYS_FSTAT, SYS_FTRUNCATE, SYS_GETCWD, SYS_GETDENTS, SYS_GETPID, SYS_GETPPID,
-        SYS_GETRANDOM, SYS_LINK, SYS_LSEEK, SYS_MKDIR, SYS_MMAP, SYS_MOUNT, SYS_NANOSLEEP,
-        SYS_OPEN, SYS_PIPE, SYS_READ, SYS_RENAME, SYS_RMDIR, SYS_SCHED_YIELD, SYS_SYMLINK,
-        SYS_SYNC, SYS_UNLINK, SYS_UNMOUNT, SYS_WAITPID, SYS_WRITE, Stat, Timespec,
+        SYS_FORK, SYS_FRAMES_IN_USE, SYS_FSTAT, SYS_FTRUNCATE, SYS_GETCWD, SYS_GETDENTS,
+        SYS_GETPID, SYS_GETPPID, SYS_GETRANDOM, SYS_LINK, SYS_LSEEK, SYS_MKDIR, SYS_MMAP,
+        SYS_MOUNT, SYS_NANOSLEEP, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_RENAME, SYS_RMDIR,
+        SYS_SCHED_YIELD, SYS_SPAWN, SYS_SYMLINK, SYS_SYNC, SYS_UNLINK, SYS_UNMOUNT, SYS_WAITPID,
+        SYS_WRITE, Stat, Timespec,
     };
     use core::ffi::{c_char, c_void};
 
@@ -265,6 +266,25 @@ mod stubs {
     #[unsafe(no_mangle)]
     pub extern "C" fn waitpid(pid: i32, stat: *mut i32, options: i32) -> i32 {
         result_i32(unsafe { syscall3(SYS_WAITPID, arg_i32(pid), stat as usize, arg_i32(options)) })
+    }
+
+    /// Starts the program at `path` as a child process (see `SYS_SPAWN`).
+    /// Returns its pid, or `-errno`. `argv` and `envp` are not passed on
+    /// yet (as in `execve`).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn spawn(
+        path: *const c_char,
+        argv: *const *const c_char,
+        envp: *const *const c_char,
+    ) -> i32 {
+        result_i32(unsafe { syscall3(SYS_SPAWN, path as usize, argv as usize, envp as usize) })
+    }
+
+    /// The number of physical frames that the kernel has in use (see
+    /// `SYS_FRAMES_IN_USE`).
+    #[unsafe(no_mangle)]
+    pub extern "C" fn frames_in_use() -> i64 {
+        unsafe { syscall0(SYS_FRAMES_IN_USE) as i64 }
     }
 
     #[unsafe(no_mangle)]

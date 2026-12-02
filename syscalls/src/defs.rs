@@ -94,6 +94,8 @@ pub enum Errno {
     EBADF = 9,
     /// No child process (to wait for).
     ECHILD = 10,
+    /// Resource temporarily unavailable (no free pid, for example).
+    EAGAIN = 11,
     /// Out of memory.
     ENOMEM = 12,
     /// Bad address.
@@ -146,6 +148,7 @@ impl Errno {
             Self::ENOEXEC,
             Self::EBADF,
             Self::ECHILD,
+            Self::EAGAIN,
             Self::ENOMEM,
             Self::EFAULT,
             Self::EBUSY,
@@ -178,6 +181,7 @@ impl Errno {
             8 => Self::ENOEXEC,
             9 => Self::EBADF,
             10 => Self::ECHILD,
+            11 => Self::EAGAIN,
             12 => Self::ENOMEM,
             14 => Self::EFAULT,
             16 => Self::EBUSY,
@@ -275,6 +279,14 @@ pub const SYS_SCHED_YIELD: usize = 0x9e;
 pub const SYS_GETCWD: usize = 0xb7;
 pub const SYS_CLOCK_GETTIME: usize = 0x109;
 pub const SYS_GETRANDOM: usize = 0x163;
+/// `spawn(path, argv, envp)`: starts the program at `path` as a new child
+/// process, which shares the caller's open files and working directory, and
+/// returns its pid. KidneyOS's own call (there is no fork); its number is
+/// above i386 Linux's.
+pub const SYS_SPAWN: usize = 0x200;
+/// `frames_in_use()`: the number of physical frames that the kernel has in
+/// use, for the leak tests; the kernel also logs it. KidneyOS's own call.
+pub const SYS_FRAMES_IN_USE: usize = 0x201;
 
 pub const S_REGULAR_FILE: u8 = 1;
 pub const S_SYMLINK: u8 = 2;

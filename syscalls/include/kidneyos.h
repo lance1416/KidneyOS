@@ -88,6 +88,13 @@
 
 #define SYS_GETRANDOM 355
 
+/**
+ * `spawn(path)`: starts the program at `path` as a new child process, which
+ * shares the caller's open files and working directory, and returns its
+ * pid. KidneyOS's own call (there is no fork): the number is above Linux's.
+ */
+#define SYS_SPAWN 4096
+
 #define S_REGULAR_FILE 1
 
 #define S_SYMLINK 2
@@ -133,6 +140,10 @@ enum Errno
    * No child process (to wait for).
    */
   ECHILD = 10,
+  /**
+   * Resource temporarily unavailable (no free pid, for example).
+   */
+  EAGAIN = 11,
   /**
    * Out of memory.
    */
@@ -312,6 +323,12 @@ int32_t mount(const char *device, const char *target, const char *filesystem_typ
  * `-errno`.
  */
 int32_t waitpid(int32_t pid, int32_t *stat, int32_t options);
+
+/**
+ * Starts the program at `path` as a child process (see `SYS_SPAWN`).
+ * Returns its pid, or `-errno`.
+ */
+int32_t spawn(const char *path);
 
 int32_t dup(int32_t fd);
 
