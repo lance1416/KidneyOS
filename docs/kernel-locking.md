@@ -6,6 +6,23 @@ handler (it runs on top of the interrupted thread, with interrupts masked).
 Every lock in the kernel guards against one or both of these. This page tells
 you which lock to use, where you can take it, and in which order.
 
+## What runs with interrupts enabled
+
+- User mode.
+- System calls. The `int 0x80` gate masks interrupts, and the system call
+  entry (`system_call` in `arch/x86_64/idt.rs`) enables them again before it
+  runs the system call, and masks them before it returns to user mode. So
+  the timer can preempt a thread in the middle of a system call, and a
+  system call can sleep.
+- Kernel threads, and the page fault handler for user pages
+  (`interrupts::handlers::page_fault`), which enables interrupts before it
+  takes a lock.
+
+Interrupts are masked in interrupt handlers (until they return), in the
+other exception handlers, while a `SpinLockIrq` is held, and in a
+`hold_interrupts(IntrLevel::IntrOff)` scope. Code that runs with interrupts
+enabled may be preempted at any point, also while it holds a `Mutex`.
+
 ## Lock kinds
 
 | Lock | Where | Blocks? | Takes it in an IRQ handler? |

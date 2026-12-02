@@ -114,3 +114,11 @@ $(foreach p,process_child process_model,$(eval $(call rust-program,$(p))))
 programs: $(addprefix $(RUST_PROGRAMS_DIR)/,process_child process_model)
 $(RUST_PROGRAMS_DIR)/process_model: $(RUST_PROGRAMS_DIR)/process_child
 $(RUST_PROGRAMS_DIR)/waitpid: $(RUST_PROGRAMS_DIR)/example_rust
+
+# syscall_preempt (WS-S2) embeds syscall_preempt_child's binary, so it has to
+# be built after it.
+RUST_PROGRAMS += syscall_preempt_child syscall_preempt
+PROGRAMS += $(addprefix $(RUST_PROGRAMS_DIR)/,syscall_preempt_child syscall_preempt)
+$(foreach p,syscall_preempt_child syscall_preempt,$(eval $(call rust-program,$(p))))
+programs: $(addprefix $(RUST_PROGRAMS_DIR)/,syscall_preempt_child syscall_preempt)
+$(RUST_PROGRAMS_DIR)/syscall_preempt: $(RUST_PROGRAMS_DIR)/syscall_preempt_child

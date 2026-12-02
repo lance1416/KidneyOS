@@ -1,0 +1,10 @@
+[package]
+name = "syscall_preempt"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+kidneyos-syscalls.workspace = true
+
+[lints]
+workspace = true

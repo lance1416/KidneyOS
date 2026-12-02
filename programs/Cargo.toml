@@ -18,6 +18,8 @@ members = [
     "process_model",
     "prot_fault",
     "sse",
+    "syscall_preempt",
+    "syscall_preempt_child",
     "user_gp",
     "waitpid",
 ]

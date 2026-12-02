@@ -15,7 +15,7 @@
 use super::gdt::{DOUBLE_FAULT_IST, KERNEL_CODE_SELECTOR, NMI_IST};
 use crate::{
     drivers::{ata::ata_interrupt, input::keyboard},
-    interrupts::{handlers, pic, timer},
+    interrupts::{handlers, intr_disable, intr_enable, pic, timer},
     sync::held_spinlocks,
     system::system_initialized,
     threading::scheduling,
@@ -314,9 +314,17 @@ fn to_usize(value: u64) -> usize {
     usize::try_from(value).expect("usize is 64 bits wide")
 }
 
+/// The interrupt enable flag in rflags.
+const RFLAGS_IF: u64 = 1 << 9;
+
 /// `int 0x80`: the system call number is in rax, up to six arguments in rdi,
 /// rsi, rdx, r10, r8 and r9 (as for Linux's `syscall`), and the result goes
 /// in rax. Every other register is restored from `frame` when returning.
+///
+/// The system call runs with interrupts enabled if the caller had them
+/// enabled (user mode always has), so the timer can preempt a long system
+/// call, and interrupts aren't held back while it runs. They are disabled
+/// again before the frame is restored, as `interrupt_common` expects.
 fn system_call(frame: &mut TrapFrame) {
     let call = syscall::SyscallArgs {
         number: to_usize(frame.rax),
@@ -325,7 +333,12 @@ fn system_call(frame: &mut TrapFrame) {
         ]
         .map(to_usize),
     };
-    frame.rax = syscall::handler(&call).cast_unsigned() as u64;
+    if frame.rflags & RFLAGS_IF != 0 {
+        intr_enable();
+    }
+    let result = syscall::handler(&call);
+    intr_disable();
+    frame.rax = result.cast_unsigned() as u64;
 }
 
 /// Handles IRQ `irq`: the timer, the keyboard and the disks.

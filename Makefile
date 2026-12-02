@@ -312,6 +312,10 @@ PROGRAM_TEST_EXPECT_mmap := 'exited with code 0'
 PROGRAM_TESTS += lazy_copy
 PROGRAM_TEST_INIT_lazy_copy := lazy_copy
 PROGRAM_TEST_EXPECT_lazy_copy := 'exited with code 0'
+# syscall_preempt checks that the timer preempts a long system call (WS-S2).
+PROGRAM_TESTS += syscall_preempt
+PROGRAM_TEST_INIT_syscall_preempt := syscall_preempt
+PROGRAM_TEST_EXPECT_syscall_preempt := 'Process 2 exited with code 0'
 # A read from a pipe with no write end returns end of file (WS-F).
 PROGRAM_TESTS += pipe_eof
 PROGRAM_TEST_INIT_pipe_eof := pipe_eof
