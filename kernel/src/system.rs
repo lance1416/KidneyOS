@@ -48,22 +48,40 @@ pub fn init_system(state: SystemState) {
     assert!(first, "System initialized twice");
 }
 
-/// Whether [`init_system`] has finished, so that [`unwrap_system`] can be used.
+/// Whether [`init_system`] has finished, so that the accessors below can be
+/// used.
 pub fn system_initialized() -> bool {
     SYSTEM.is_completed()
 }
 
-/// Returns the kernel state. Panics if [`init_system`] has not finished.
-pub fn unwrap_system() -> &'static SystemState {
+/// The kernel state. Panics if [`init_system`] has not finished.
+fn system() -> &'static SystemState {
     SYSTEM.get().expect("System not initialized.")
 }
 
+/// The root file system. Panics if [`init_system`] has not finished.
 pub fn root_filesystem() -> &'static SleepMutex<RootFileSystem> {
-    &unwrap_system().root_filesystem
+    &system().root_filesystem
 }
 
 /// The scheduler and the running thread. Panics if [`init_system`] has not
 /// finished.
 pub fn threads() -> &'static ThreadState {
-    &unwrap_system().threads
+    &system().threads
+}
+
+/// The process tree and the tid allocator. Panics if [`init_system`] has not
+/// finished.
+pub fn processes() -> &'static ProcessState {
+    &system().process
+}
+
+/// The block devices. Panics if [`init_system`] has not finished.
+pub fn block_manager() -> &'static RwLock<BlockManager> {
+    &system().block_manager
+}
+
+/// The keyboard input. Panics if [`init_system`] has not finished.
+pub fn input_buffer() -> &'static SpinLockIrq<InputBuffer> {
+    &system().input_buffer
 }

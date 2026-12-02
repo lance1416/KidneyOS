@@ -25,7 +25,7 @@ use crate::mem::vma::VMAList;
 use crate::paging::PageManager;
 use crate::sync::mutex::Mutex;
 use crate::sync::wait_queue::WaitQueue;
-use crate::system::{root_filesystem, unwrap_system};
+use crate::system::{root_filesystem, threads};
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -365,8 +365,7 @@ impl<P> Default for ProcessTree<P> {
 
 /// The process of the running thread.
 pub fn current() -> Arc<Process> {
-    unwrap_system()
-        .threads
+    threads()
         .running_thread
         .lock()
         .as_ref()

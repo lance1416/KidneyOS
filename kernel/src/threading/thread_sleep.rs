@@ -2,7 +2,7 @@
 
 use super::scheduling::{scheduler_yield_and_block, thread_queues};
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
-use crate::system::unwrap_system;
+use crate::system::threads;
 use crate::threading::process::Tid;
 
 /// Blocks the running thread until [`thread_wakeup`] is called for it, or
@@ -23,7 +23,7 @@ pub fn thread_wakeup(tid: Tid) {
 /// Like [`thread_wakeup`], but returns whether the thread exists.
 pub fn wake_thread(tid: Tid) -> bool {
     let _guard = hold_interrupts(IntrLevel::IntrOff);
-    let threads = &unwrap_system().threads;
+    let threads = threads();
 
     // An interrupt handler may be waking the thread it interrupted. Lock
     // order: the running thread, then the scheduler.
@@ -34,7 +34,7 @@ pub fn wake_thread(tid: Tid) -> bool {
 
 /// Returns whether a wakeup is pending for the running thread, and clears it.
 pub fn take_wakeup() -> bool {
-    let mut running_thread = unwrap_system().threads.running_thread.lock();
+    let mut running_thread = threads().running_thread.lock();
     let tcb = running_thread.as_mut().expect("no running thread");
     thread_queues::take_pending_wakeup(tcb)
 }

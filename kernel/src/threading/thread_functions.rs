@@ -2,7 +2,7 @@
 
 use super::context_switch::requeue;
 use super::thread_control_block::ThreadControlBlock;
-use crate::system::unwrap_system;
+use crate::system::processes;
 use crate::{
     arch,
     interrupts::{intr_disable, intr_enable},
@@ -45,7 +45,7 @@ pub unsafe fn clean_up_thread(mut dying_thread: Box<ThreadControlBlock>) {
     // freed (dropping loaded page tables panics) if this was the last thread
     // in them.
     drop(dying_thread);
-    unwrap_system().process.release_tid(tid);
+    processes().release_tid(tid);
 }
 
 /// A wrapper function to execute a thread's true function.

@@ -1,7 +1,7 @@
 use crate::drivers::input::INPUT_WAITERS;
 use crate::rush::env::{CURR_DIR, HOST_NAME};
 use crate::rush::parser::parse_input;
-use crate::system::unwrap_system;
+use crate::system::input_buffer;
 use crate::threading::scheduling::scheduler_yield_and_continue;
 use alloc::string::String;
 use core::sync::atomic::AtomicBool;
@@ -27,7 +27,7 @@ pub extern "C" fn rush_loop() -> ! {
         // before the input is handled.
         let mut input = None;
         INPUT_WAITERS.wait_until(|| {
-            input = unwrap_system().input_buffer.lock().getc();
+            input = input_buffer().lock().getc();
             input.is_some()
         });
         match input {

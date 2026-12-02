@@ -5,7 +5,7 @@
 
 use super::process::{self, INIT_PID, WaitFor};
 use super::process_functions::{parent_pid, wait_for_child};
-use crate::system::unwrap_system;
+use crate::system::threads;
 use alloc::sync::Arc;
 use kidneyos_syscalls::defs::Errno;
 
@@ -27,7 +27,7 @@ kernel_test! {
             .address_space
             .clone()
             .expect("the kernel process has an address space");
-        let running = unwrap_system().threads.running_thread.lock();
+        let running = threads().running_thread.lock();
         let thread = running.as_ref().expect("a thread runs");
         assert!(Arc::ptr_eq(&thread.address_space, &space));
     }

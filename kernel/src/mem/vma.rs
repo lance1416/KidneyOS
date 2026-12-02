@@ -18,7 +18,7 @@
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
 use crate::fs::fs_manager::FileSystemID;
-use crate::system::unwrap_system;
+use crate::system::{root_filesystem, threads};
 use crate::threading::process;
 use crate::vfs::INodeNum;
 use alloc::alloc::Global;
@@ -210,7 +210,7 @@ impl NewFrame {
             data.fill(0);
             return Ok(());
         };
-        let mut root = unwrap_system().root_filesystem.lock();
+        let mut root = root_filesystem().lock();
         let mut bytes_read = 0;
         while bytes_read < data.len() {
             match root.read_direct(
@@ -253,8 +253,7 @@ pub fn fault_in_user_page(vaddr: usize) -> Result<(), FaultError> {
     let process = process::current();
     let pcb = &process.pcb;
     // The address space the running thread runs in (its process's).
-    let address_space = unwrap_system()
-        .threads
+    let address_space = threads()
         .running_thread
         .lock()
         .as_ref()

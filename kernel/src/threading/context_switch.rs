@@ -7,7 +7,7 @@ use crate::{
 };
 
 use super::thread_control_block::{ThreadControlBlock, ThreadStatus};
-use crate::system::unwrap_system;
+use crate::system::threads;
 use alloc::boxed::Box;
 
 /// Switches from the running thread to `switch_to`, leaving the running one
@@ -27,7 +27,7 @@ pub unsafe fn switch_threads(
     switch_to: Box<ThreadControlBlock>,
 ) {
     assert_eq!(intr_get_level(), IntrLevel::IntrOff);
-    let threads = &unwrap_system().threads;
+    let threads = threads();
 
     // The TCBs are handed to the assembly as raw pointers, since the thread
     // switched to takes ownership of the one switched from.
@@ -94,7 +94,7 @@ pub unsafe fn switch_threads(
 /// the running thread, and puts `previous` (the thread switched from) back in
 /// the scheduler, or frees it if it is dying. Interrupts must be disabled.
 pub(super) fn requeue(mut this: Box<ThreadControlBlock>, previous: Box<ThreadControlBlock>) {
-    let threads = &unwrap_system().threads;
+    let threads = threads();
 
     this.status = ThreadStatus::Running;
     *threads.running_thread.lock() = Some(this);

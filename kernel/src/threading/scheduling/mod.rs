@@ -15,7 +15,7 @@ use super::{
 };
 use crate::arch;
 use crate::interrupts::{IntrLevel, intr_get_level, mutex_irq::hold_interrupts};
-use crate::system::unwrap_system;
+use crate::system::threads;
 
 /// The scheduler the kernel keeps (in `ThreadState::scheduler`): the FIFO
 /// policy for the ready threads, plus the blocked ones.
@@ -42,7 +42,7 @@ fn scheduler_yield(status_for_current_thread: ThreadStatus) {
             return;
         }
 
-        let switch_to = unwrap_system().threads.scheduler.lock().pop();
+        let switch_to = threads().scheduler.lock().pop();
         if let Some(switch_to) = switch_to {
             // SAFETY: Threads and Scheduler must be initialized and active.
             // Interrupts must be disabled.

@@ -11,7 +11,7 @@ use super::thread_control_block::{
 use super::thread_functions;
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::{Cwd, OpenFile};
-use crate::system::{root_filesystem, unwrap_system};
+use crate::system::{processes, root_filesystem, threads};
 use crate::user_program::elf::Elf;
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -47,7 +47,6 @@ pub fn start_user_process(
     cwd: Cwd,
     fds: FdTable<OpenFile>,
 ) -> Result<Pid, Errno> {
-    let system = unwrap_system();
     let address_space = Arc::new(AddressSpace::new(image.page_manager));
     let pcb = ProcessControlBlock {
         cwd,
@@ -56,7 +55,7 @@ pub fn start_user_process(
         address_space: Some(address_space.clone()),
     };
     let mut pcb = Some(pcb);
-    let added = system.process.tree.lock().add(parent, |pid| {
+    let added = processes().tree.lock().add(parent, |pid| {
         Arc::new(Process::new(pid, pcb.take().expect("made once")))
     });
     let Some(pid) = added else {
@@ -66,8 +65,7 @@ pub fn start_user_process(
         release_unused(pcb);
         return Err(Errno::EAGAIN);
     };
-    let process = system
-        .process
+    let process = processes()
         .tree
         .lock()
         .get(pid)
@@ -75,13 +73,13 @@ pub fn start_user_process(
         .expect("just added");
 
     let Some(thread) =
-        ThreadControlBlock::new_user(image.entry, process.clone(), address_space, &system.process)
+        ThreadControlBlock::new_user(image.entry, process.clone(), address_space, processes())
     else {
         // Every tid is in use: the process exits before it starts.
         finish_exit(&process, -1);
         return Err(Errno::EAGAIN);
     };
-    system.threads.scheduler.lock().push(Box::new(thread));
+    threads().scheduler.lock().push(Box::new(thread));
     Ok(pid)
 }
 
@@ -130,7 +128,6 @@ pub fn execve(path: String) -> Errno {
 /// Loads the program at `path` in place of the running process's, and
 /// returns its entry point.
 fn replace_image(path: &str) -> Result<NonNull<u8>, Errno> {
-    let system = unwrap_system();
     let me = process::current();
     let cwd = me.pcb.lock().cwd.dir;
     let data = crate::fs::read_file(cwd, path)?;
@@ -144,7 +141,7 @@ fn replace_image(path: &str) -> Result<NonNull<u8>, Errno> {
         (old_vmas, pcb.address_space.replace(space.clone()))
     };
     let old_thread_space = {
-        let mut running = system.threads.running_thread.lock();
+        let mut running = threads().running_thread.lock();
         let thread = running.as_mut().expect("no running thread");
         // SAFETY: Every address space maps the kernel half (where this code
         // and its stack are) the same way. With the running thread's lock
@@ -181,7 +178,7 @@ pub fn exit_process(exit_code: i32) -> ! {
 fn finish_exit(process: &Process, exit_code: i32) {
     process.take_resources().release();
     let (reaped, parent) = {
-        let mut tree = unwrap_system().process.tree.lock();
+        let mut tree = processes().tree.lock();
         let parent = tree.parent(process.pid);
         let reaped = tree.exit(process.pid, exit_code);
         let parent = parent
@@ -207,7 +204,7 @@ pub fn kill_process(reason: Arguments) -> ! {
 /// exit, reaps it, and returns its pid and exit code.
 pub fn wait_for_child(wait_for: WaitFor) -> Result<(Pid, i32), Errno> {
     let me = process::current();
-    let tree = &unwrap_system().process.tree;
+    let tree = &processes().tree;
     let mut result = Ok(None);
     me.child_exited.wait_until(|| {
         result = tree.lock().try_reap(me.pid, wait_for);
@@ -228,5 +225,5 @@ pub fn wait_for_child(wait_for: WaitFor) -> Result<(Pid, i32), Errno> {
 /// The parent of the running process (0 for the kernel process).
 pub fn parent_pid() -> Pid {
     let pid = process::current().pid;
-    unwrap_system().process.tree.lock().parent(pid).unwrap_or(0)
+    processes().tree.lock().parent(pid).unwrap_or(0)
 }

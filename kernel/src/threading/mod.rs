@@ -11,7 +11,7 @@ pub mod thread_sleep;
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::OpenFile;
 use crate::rush::rush_core::rush_loop;
-use crate::system::unwrap_system;
+use crate::system::{processes, root_filesystem, threads};
 use crate::threading::process::{AddressSpace, INIT_PID, Process, Tid};
 use crate::threading::process_functions::start_user_process;
 use crate::threading::scheduling::Scheduler;
@@ -48,8 +48,7 @@ pub fn create_thread_state() -> ThreadState {
 
 /// The tid of the running thread.
 pub fn current_tid() -> Tid {
-    unwrap_system()
-        .threads
+    threads()
         .running_thread
         .lock()
         .as_ref()
@@ -61,7 +60,7 @@ pub fn current_tid() -> Tid {
 /// released before this returns, so a caller that locks the address space
 /// never holds both.
 pub fn current_address_space() -> Arc<AddressSpace> {
-    let running = crate::system::threads().running_thread.lock();
+    let running = threads().running_thread.lock();
     let thread = running.as_ref().expect("no running thread");
     Arc::clone(&thread.address_space)
 }
@@ -78,23 +77,21 @@ pub fn thread_system_start(
     init_elfs: &[&[u8]],
 ) -> ! {
     assert_eq!(intr_get_level(), IntrLevel::IntrOff);
-    let system = unwrap_system();
     // We must 'turn the kernel thread into a thread'.
     // This amounts to just making a TCB that will be in control of the kernel stack and will
     // never exit.
     // This thread also does not need to enter the `run_thread` function.
     // SAFETY: The kernel thread's stack will be set up by the context switch following.
-    let kernel_tcb = ThreadControlBlock::new_kernel_thread(kernel, kernel_space, &system.process);
+    let kernel_tcb = ThreadControlBlock::new_kernel_thread(kernel, kernel_space, processes());
 
     // SAFETY: Interrupts must be disabled.
-    *system.threads.running_thread.lock() = Some(Box::new(kernel_tcb));
+    *threads().running_thread.lock() = Some(Box::new(kernel_tcb));
 
     for init_elf in init_elfs {
         let elf = Elf::parse_bytes(init_elf).expect("failed to parse provided elf file");
         let image = ThreadControlBlock::load_program(&elf)
             .expect("Failed to parse Elf for initial program.");
-        let cwd = system
-            .root_filesystem
+        let cwd = root_filesystem()
             .lock()
             .root_cwd()
             .expect("root filesystem is mounted");

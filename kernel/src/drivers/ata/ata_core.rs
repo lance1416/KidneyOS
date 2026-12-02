@@ -14,7 +14,7 @@ use crate::block::partitions::partition_register::register_partitions;
 use crate::interrupts::{IntrLevel, intr_get_level};
 use crate::rush::rush_core::IS_SYSTEM_FULLY_INITIALIZED;
 use crate::sync::mutex::sleep::SleepMutex;
-use crate::system::unwrap_system;
+use crate::system::block_manager;
 use alloc::boxed::Box;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
@@ -106,7 +106,7 @@ fn register_disk(device: AtaDevice) {
 
     // The block manager's lock is a sleep lock, so it may be held while the
     // partition table is read.
-    let mut manager = unwrap_system().block_manager.write();
+    let mut manager = block_manager().write();
     let disk = manager.register_block(BlockType::Raw, name, identity.capacity, Box::new(device));
     register_partitions(&mut manager, &disk);
 }
@@ -122,7 +122,7 @@ mod ata_test {
     use super::CHANNELS;
     use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block};
     use crate::block::block_error::BlockError;
-    use crate::system::unwrap_system;
+    use crate::system::block_manager;
     use alloc::format;
     use alloc::string::String;
     use alloc::sync::Arc;
@@ -135,8 +135,7 @@ mod ata_test {
     }
 
     fn find(name: &str) -> Result<Arc<Block>, String> {
-        unwrap_system()
-            .block_manager
+        block_manager()
             .read()
             .by_name(name)
             .ok_or_else(|| format!("no block device {name}"))
