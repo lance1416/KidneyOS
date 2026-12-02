@@ -58,10 +58,6 @@ pub struct SpinLockIrq<T: ?Sized> {
     lock: Mutex<T>,
 }
 
-/// The old name of [`SpinLockIrq`]; the callers move to the new name in a
-/// later sweep.
-pub type MutexIrq<T> = SpinLockIrq<T>;
-
 /// A guard of a [`SpinLockIrq`]: the data, with interrupts masked. It is
 /// `!Send` (through its [`InterruptsGuard`]).
 pub struct SpinLockIrqGuard<'a, T: ?Sized + 'a> {

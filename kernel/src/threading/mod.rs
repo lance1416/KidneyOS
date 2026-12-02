@@ -17,7 +17,7 @@ use crate::threading::process_functions::start_user_process;
 use crate::threading::scheduling::Scheduler;
 use crate::user_program::elf::Elf;
 use crate::{
-    interrupts::{IntrLevel, intr_enable, intr_get_level, mutex_irq::MutexIrq},
+    interrupts::{IntrLevel, intr_enable, intr_get_level, mutex_irq::SpinLockIrq},
     threading::scheduling::create_scheduler,
 };
 use alloc::boxed::Box;
@@ -28,20 +28,20 @@ use thread_control_block::ThreadControlBlock;
 /// Both are used by every context switch, including from the timer interrupt,
 /// so holding one with interrupts enabled would deadlock.
 pub struct ThreadState {
-    pub running_thread: MutexIrq<Option<Box<ThreadControlBlock>>>,
-    pub scheduler: MutexIrq<Box<dyn Send + Scheduler>>,
+    pub running_thread: SpinLockIrq<Option<Box<ThreadControlBlock>>>,
+    pub scheduler: SpinLockIrq<Box<dyn Send + Scheduler>>,
 }
 
 pub fn create_thread_state() -> ThreadState {
     assert_eq!(intr_get_level(), IntrLevel::IntrOff);
 
     // Initialize the scheduler.
-    let scheduler = MutexIrq::new(create_scheduler());
+    let scheduler = SpinLockIrq::new(create_scheduler());
 
     // SAFETY: Interrupts must be disabled.
 
     ThreadState {
-        running_thread: MutexIrq::new(None), // Drop Option<> and set this to the IDLE thread?
+        running_thread: SpinLockIrq::new(None), // Drop Option<> and set this to the IDLE thread?
         scheduler,
     }
 }

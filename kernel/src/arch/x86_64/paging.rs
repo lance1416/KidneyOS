@@ -12,7 +12,7 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::interrupts::mutex_irq::MutexIrq;
+use crate::interrupts::mutex_irq::SpinLockIrq;
 use core::{
     alloc::{AllocError, Allocator, Layout},
     ptr::NonNull,
@@ -40,13 +40,13 @@ const BOOT_DIRECT_MAP_END: u64 = GB as u64;
 // Both locks mask interrupts: the page-fault test's fixup (see kmain.rs) takes
 // them in an exception handler, and nothing may interrupt a holder and then
 // wait for them. Lock order: KERNEL_PAGES, then FRAMES.
-static FRAMES: MutexIrq<RegionFrameAllocator<MAX_REGIONS>> =
-    MutexIrq::new(RegionFrameAllocator::new());
+static FRAMES: SpinLockIrq<RegionFrameAllocator<MAX_REGIONS>> =
+    SpinLockIrq::new(RegionFrameAllocator::new());
 /// Frames handed out must end below this, so that they are in the direct map.
 static FRAME_LIMIT: AtomicU64 = AtomicU64::new(BOOT_DIRECT_MAP_END);
 
 /// The kernel's page tables, once loaded.
-static KERNEL_PAGES: MutexIrq<Option<KernelPages>> = MutexIrq::new(None);
+static KERNEL_PAGES: SpinLockIrq<Option<KernelPages>> = SpinLockIrq::new(None);
 
 struct KernelPages(PageManager<FrameAllocator>);
 
