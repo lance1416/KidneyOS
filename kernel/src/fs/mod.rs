@@ -5,9 +5,9 @@ pub mod pipe;
 pub mod syscalls;
 pub mod vsfs;
 
-use crate::fs::fs_manager::{FsLocation, Mode, OpenFile, RootFileSystem};
+use crate::fs::fs_manager::{FsLocation, Mode, OpenFile};
 use crate::system::root_filesystem;
-use crate::vfs::{Path, Result};
+use crate::vfs::{Error, Path, Result};
 use alloc::sync::Arc;
 use alloc::{vec, vec::Vec};
 
@@ -31,7 +31,7 @@ fn read_all(file: &OpenFile) -> Result<Vec<u8>> {
     loop {
         let bytes_read = data.len();
         data.resize(bytes_read + 4096, 0);
-        let n = RootFileSystem::read(root_filesystem(), file, &mut data[bytes_read..])?;
+        let n = read(file, &mut data[bytes_read..])?;
         data.truncate(bytes_read + n);
         if n == 0 {
             break;
@@ -52,5 +52,36 @@ pub fn put_file(file: Arc<OpenFile>) -> Result<()> {
         Some(file @ OpenFile::Regular { .. }) => root_filesystem().lock().close(file),
         // Pipe ends are released when they are dropped.
         Some(_) | None => Ok(()),
+    }
+}
+
+/// Reads from `file` at its offset. A regular file is read with the root file
+/// system lock held; a pipe blocks without it.
+pub fn read(file: &OpenFile, buf: &mut [u8]) -> Result<usize> {
+    match file {
+        OpenFile::Regular { .. } => root_filesystem().lock().read(file, buf),
+        OpenFile::PipeRead(pipe) => pipe.read(buf),
+        OpenFile::Null => Ok(0),
+        OpenFile::StdOut | OpenFile::PipeWrite(_) => Err(Error::BadFd),
+    }
+}
+
+/// Writes to `file` at its offset. A regular file is written with the root
+/// file system lock held; a pipe blocks without it.
+pub fn write(file: &OpenFile, buf: &[u8]) -> Result<usize> {
+    match file {
+        OpenFile::Regular { .. } => root_filesystem().lock().write(file, buf),
+        OpenFile::PipeWrite(pipe) => pipe.write(buf),
+        OpenFile::StdOut => {
+            use core::fmt::Write;
+            let string = alloc::string::String::from_utf8_lossy(buf);
+            // SAFETY: Nothing else holds a reference to the video memory
+            // writer here.
+            unsafe { kidneyos_shared::video_memory::video_memory_writer().write_str(&string) }
+                .map_err(|_| Error::Io)?;
+            Ok(buf.len())
+        }
+        OpenFile::Null => Ok(buf.len()),
+        OpenFile::PipeRead(_) => Err(Error::BadFd),
     }
 }

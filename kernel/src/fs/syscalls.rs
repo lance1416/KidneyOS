@@ -13,8 +13,8 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
-use crate::fs::fs_manager::{FsLocation, Mode, OpenFile, RootFileSystem, SeekFrom};
-use crate::fs::{FileDescriptor, put_file};
+use crate::fs::fs_manager::{FsLocation, Mode, OpenFile, SeekFrom};
+use crate::fs::{self, FileDescriptor, put_file};
 use crate::mem::user::{
     Access, UserCStr, UserPtr, UserSlice, copy_from_user, copy_to_user, read_cstr,
 };
@@ -103,9 +103,7 @@ pub fn read(fd: usize, buf: usize, count: usize) -> Result<usize, Errno> {
     // What a pipe gives can't be put back, so fail before the read.
     buf.check(Access::Write)?;
     let mut data = vec![0; buf.len()];
-    let n = with_file(fd, |file| {
-        Ok(RootFileSystem::read(root_filesystem(), file, &mut data)?)
-    })?;
+    let n = with_file(fd, |file| Ok(fs::read(file, &mut data)?))?;
     copy_to_user(buf, &data[..n])?;
     Ok(n)
 }
@@ -114,9 +112,7 @@ pub fn write(fd: usize, buf: usize, count: usize) -> Result<usize, Errno> {
     let buf = UserSlice::<u8>::new(buf, count).truncate(MAX_TRANSFER);
     let mut data = vec![0; buf.len()];
     copy_from_user(&mut data, buf)?;
-    with_file(fd, |file| {
-        Ok(RootFileSystem::write(root_filesystem(), file, &data)?)
-    })
+    with_file(fd, |file| Ok(fs::write(file, &data)?))
 }
 
 /// Returns the new offset.

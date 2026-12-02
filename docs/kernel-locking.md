@@ -145,6 +145,11 @@ Notes:
   `fs::put_file`, which takes the `root_filesystem` lock. So drop a file's
   `Arc` with no lock held, unless another reference (the descriptor table)
   is sure to outlive it. Pipe ends close when they are dropped.
+- A pipe (`fs/pipe.rs`) keeps its contents and its count of open ends under
+  a `SpinLockIrq` leaf lock. Readers and writers check it in the condition of
+  the pipe's `readable` and `writable` wait queues, so it comes after the
+  waiters' lock. Code that changes the pipe releases the pipe lock and then
+  wakes the other side. Pipe I/O takes no file system lock.
 - `waitpid` checks the process tree in the condition of
   `Process::child_exited.wait_until`, so the tree lock comes after the
   waiters' lock. A process that exits updates the tree, releases the tree

@@ -1,6 +1,5 @@
-use crate::fs::pipe::{PipeInner, PipeReadEnd, PipeWriteEnd};
+use crate::fs::pipe::{self, PipeReadEnd, PipeWriteEnd};
 use crate::mem::vma::{VMA, VMAInfo, VMAList};
-use crate::sync::mutex::Mutex;
 use crate::user_program::abi::{DIRENT_NAME_OFFSET, UserDirentHeader};
 use crate::user_program::syscall::Dirent;
 use crate::vfs::{
@@ -12,11 +11,9 @@ use alloc::sync::Arc;
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, btree_map::Entry as BTreeMapEntry},
-    format,
     string::String,
     vec,
 };
-use core::cmp::min;
 use core::fmt::Debug;
 use core::mem::{align_of, size_of};
 use core::num::NonZeroUsize;
@@ -694,11 +691,8 @@ pub enum OpenFile {
 impl OpenFile {
     /// A new pipe: its read end and its write end.
     pub fn pipe() -> (Self, Self) {
-        let pipe_inner = Arc::new(PipeInner::default());
-        (
-            Self::PipeRead(PipeInner::read_end(pipe_inner.clone())),
-            Self::PipeWrite(PipeInner::write_end(pipe_inner)),
-        )
+        let (read_end, write_end) = pipe::pipe();
+        (Self::PipeRead(read_end), Self::PipeWrite(write_end))
     }
 
     /// The standard input, output and error of a new process with nothing
@@ -964,127 +958,50 @@ impl RootFileSystem {
         fs.mkdir(parent, name)
     }
 
-    // Why take a Mutex<Self> instead of just &mut self?
-    // Reads/Writes can be asynchronous, for example:
-    //   waiting on disc, waiting on another process to write, waiting on socket...
-    // So we need to unlock the file system so other processes can write to it.
-    pub fn read(fs: &Mutex<Self>, file: &OpenFile, buf: &mut [u8]) -> Result<usize> {
-        match file {
-            OpenFile::Regular {
-                fs: fs_id,
-                id,
-                offset,
-                is_dir,
-            } => {
-                if *is_dir {
-                    return Err(Error::IsDirectory);
-                }
-                let mut file_system = fs.lock();
-                let fs = file_system.file_systems.get_mut(*fs_id);
-                let read_count = fs.read(*id, offset.load(Ordering::Relaxed), buf)?;
-                offset.fetch_add(read_count as u64, Ordering::Relaxed);
-                Ok(read_count)
-            }
-            OpenFile::StdOut => {
-                // shouldn't read from stdout
-                Err(Error::BadFd)
-            }
-            OpenFile::PipeRead(pipe) => {
-                let inner = &pipe.0;
-
-                loop {
-                    // forget = use the write
-                    inner.semaphore.acquire().forget();
-
-                    {
-                        let mut contents = inner.contents.lock();
-
-                        if !contents.is_empty() {
-                            let bytes_read = min(contents.len(), buf.len());
-
-                            // No easy way here to memcpy out of VecDeque. Might be the wrong type.
-                            for (i, byte) in contents.drain(0..bytes_read).enumerate() {
-                                buf[i] = byte
-                            }
-
-                            if !contents.is_empty() {
-                                // let another process know that the pipe is not empty
-                                inner.semaphore.post();
-                            }
-
-                            return Ok(bytes_read);
-                        }
-                    }
-
-                    if inner.write_ends.load(Ordering::SeqCst) == 0 {
-                        // keep spreading the signal, we don't have a broadcast
-                        inner.semaphore.post();
-
-                        return Ok(0); // no bytes left to read
-                    }
-                }
-            }
-            OpenFile::PipeWrite(_) => {
-                // Not open for writing.
-                Err(Error::BadFd)
-            }
-            OpenFile::Null => Ok(0),
+    /// Reads from a regular file at its offset, and moves the offset. Other
+    /// kinds of open files are read with [`crate::fs::read`], without this
+    /// lock.
+    pub fn read(&mut self, file: &OpenFile, buf: &mut [u8]) -> Result<usize> {
+        let OpenFile::Regular {
+            fs,
+            id,
+            offset,
+            is_dir,
+        } = file
+        else {
+            return Err(Error::BadFd);
+        };
+        if *is_dir {
+            return Err(Error::IsDirectory);
         }
+        let fs = self.file_systems.get_mut(*fs);
+        let read_count = fs.read(*id, offset.load(Ordering::Relaxed), buf)?;
+        offset.fetch_add(read_count as u64, Ordering::Relaxed);
+        Ok(read_count)
     }
-    pub fn write(fs: &Mutex<Self>, file: &OpenFile, buf: &[u8]) -> Result<usize> {
-        match file {
-            OpenFile::Regular {
-                fs: fs_id,
-                id,
-                offset,
-                is_dir,
-            } => {
-                if *is_dir {
-                    return Err(Error::IsDirectory);
-                }
-                let mut file_system = fs.lock();
-                let fs = file_system.file_systems.get_mut(*fs_id);
-                let write_count = fs.write(*id, offset.load(Ordering::Relaxed), buf)?;
-                offset.fetch_add(write_count as u64, Ordering::Relaxed);
-                Ok(write_count)
-            }
-            OpenFile::StdOut => {
-                use core::fmt::Write;
-                let string = String::from_utf8_lossy(buf);
-                // SAFETY: no other mut references to the video memory writer here
-                let result = unsafe {
-                    kidneyos_shared::video_memory::video_memory_writer().write_str(&string)
-                };
-                if let Err(e) = result {
-                    Err(Error::IO(format!("{e}")))
-                } else {
-                    Ok(buf.len())
-                }
-            }
-            OpenFile::PipeRead(_) => {
-                // Not open for writing
-                Err(Error::BadFd)
-            }
-            OpenFile::PipeWrite(pipe) => {
-                let inner = &pipe.0;
 
-                {
-                    let mut contents = inner.contents.lock();
-
-                    contents.extend(buf.iter());
-                }
-
-                if inner.read_ends.load(Ordering::SeqCst) == 0 {
-                    return Err(Error::PipeClosed);
-                }
-
-                inner.semaphore.post();
-
-                Ok(buf.len())
-            }
-            OpenFile::Null => Ok(buf.len()),
+    /// Writes to a regular file at its offset, and moves the offset. Other
+    /// kinds of open files are written with [`crate::fs::write`], without
+    /// this lock.
+    pub fn write(&mut self, file: &OpenFile, buf: &[u8]) -> Result<usize> {
+        let OpenFile::Regular {
+            fs,
+            id,
+            offset,
+            is_dir,
+        } = file
+        else {
+            return Err(Error::BadFd);
+        };
+        if *is_dir {
+            return Err(Error::IsDirectory);
         }
+        let fs = self.file_systems.get_mut(*fs);
+        let write_count = fs.write(*id, offset.load(Ordering::Relaxed), buf)?;
+        offset.fetch_add(write_count as u64, Ordering::Relaxed);
+        Ok(write_count)
     }
+
     pub fn lseek(&mut self, file: &OpenFile, whence: SeekFrom, offset: i64) -> Result<i64> {
         let OpenFile::Regular {
             fs,
@@ -1348,6 +1265,7 @@ impl Default for RootFileSystem {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::sync::mutex::Mutex;
     use crate::user_program::syscall;
     use crate::vfs::tempfs::TempFS;
     use std::ffi::CStr;
@@ -1368,7 +1286,7 @@ mod test {
     ) -> Result<OpenFile> {
         let file = open(&mut root_mutex.lock(), name, Mode::CreateReadWrite)?;
         while !contents.is_empty() {
-            let n = RootFileSystem::write(root_mutex, &file, contents)?;
+            let n = root_mutex.lock().write(&file, contents)?;
             assert!(n > 0);
             contents = &contents[n..];
         }
@@ -1380,17 +1298,11 @@ mod test {
         let fs = TempFS::new();
         root_mutex.lock().mount_root(fs).unwrap();
         let file = open(&mut root_mutex.lock(), "/foo", Mode::CreateReadWrite).unwrap();
-        assert_eq!(
-            RootFileSystem::write(&root_mutex, &file, b"test data").unwrap(),
-            9
-        );
+        assert_eq!(root_mutex.lock().write(&file, b"test data").unwrap(), 9);
         root_mutex.lock().close(file).unwrap();
         let file = open(&mut root_mutex.lock(), "/foo", Mode::ReadWrite).unwrap();
         let mut buf = [0; 10];
-        assert_eq!(
-            RootFileSystem::read(&root_mutex, &file, &mut buf).unwrap(),
-            9
-        );
+        assert_eq!(root_mutex.lock().read(&file, &mut buf).unwrap(), 9);
         assert_eq!(&buf, b"test data\0");
         root_mutex.lock().close(file).unwrap();
     }
@@ -1414,17 +1326,11 @@ mod test {
                 root_mutex.lock().unmount(cwd, dirname_and_filename(path).0),
                 Err(Error::FileSystemInUse)
             ));
-            assert_eq!(
-                RootFileSystem::write(&root_mutex, &file, b"test data").unwrap(),
-                9
-            );
+            assert_eq!(root_mutex.lock().write(&file, b"test data").unwrap(), 9);
             root_mutex.lock().close(file).unwrap();
             let file = open(&mut root_mutex.lock(), path, Mode::ReadWrite).unwrap();
             let mut buf = [0; 10];
-            assert_eq!(
-                RootFileSystem::read(&root_mutex, &file, &mut buf).unwrap(),
-                9
-            );
+            assert_eq!(root_mutex.lock().read(&file, &mut buf).unwrap(), 9);
             assert_eq!(&buf, b"test data\0");
             root_mutex.lock().close(file).unwrap();
         }
@@ -1448,7 +1354,7 @@ mod test {
         let root_mutex = Mutex::new(root);
 
         // should still be able to write to file...
-        RootFileSystem::write(&root_mutex, &fd, b"hello").unwrap();
+        root_mutex.lock().write(&fd, b"hello").unwrap();
 
         let mut root = root_mutex.lock();
         // but not open it
@@ -1500,7 +1406,7 @@ mod test {
         root_mutex.lock().close(fd).unwrap();
         let fd = open(&mut root_mutex.lock(), "/file2", Mode::ReadWrite).unwrap();
         let mut buf = [0; 6];
-        assert_eq!(RootFileSystem::read(&root_mutex, &fd, &mut buf).unwrap(), 5);
+        assert_eq!(root_mutex.lock().read(&fd, &mut buf).unwrap(), 5);
         assert_eq!(&buf, b"hello\0");
     }
     #[test]
@@ -1597,7 +1503,7 @@ mod test {
         assert_eq!(stat.size, 10);
         root_mutex.lock().lseek(&fd, SeekFrom::Start, 0).unwrap();
         let mut buf = [0; 10];
-        RootFileSystem::read(&root_mutex, &fd, &mut buf).unwrap();
+        root_mutex.lock().read(&fd, &mut buf).unwrap();
         assert_eq!(&buf, b"test\0\0\0\0\0\0");
         root_mutex.lock().close(fd).unwrap();
     }
