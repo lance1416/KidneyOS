@@ -33,7 +33,7 @@ pub const USER_STACK_BOTTOM_VIRT: usize = 0x7FFF_FFFF_F000 - USER_THREAD_STACK_S
 /// Where the user stack pointer starts: the top of the stack, which is
 /// 16-byte aligned as the System V ABI requires at the entry point.
 pub const USER_STACK_TOP_VIRT: usize = USER_STACK_BOTTOM_VIRT + USER_THREAD_STACK_SIZE;
-const _: () = assert!(USER_STACK_TOP_VIRT % 16 == 0);
+const _: () = assert!(USER_STACK_TOP_VIRT.is_multiple_of(16));
 
 /// Where a thread is in its life. Every thread has one of these from when it
 /// is created until it is freed.

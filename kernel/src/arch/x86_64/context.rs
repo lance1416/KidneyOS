@@ -101,7 +101,7 @@ impl PrepareThreadContext {
 }
 
 const _: () = assert!(
-    (size_of::<SwitchThreadsContext>() + size_of::<PrepareThreadContext>()) % 16 == 0,
+    (size_of::<SwitchThreadsContext>() + size_of::<PrepareThreadContext>()).is_multiple_of(16),
     "a new thread's stack pointer must stay 16-byte aligned"
 );
 
