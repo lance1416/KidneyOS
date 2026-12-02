@@ -429,7 +429,10 @@ pub trait FileSystem: Sized + Sync + Send {
 ///
 /// This trait also has default stub implementations for all the filesystem functions except for [`FileSystem::root`],
 /// so you can implement and test them one at a time
-#[allow(unused_variables)] // default implementations don't always use their parameters
+#[expect(
+    unused_variables,
+    reason = "the default implementations do not use their parameters"
+)]
 pub trait SimpleFileSystem: Sized + Send + Sync {
     /// Get root inode number.
     fn root(&self) -> INodeNum;

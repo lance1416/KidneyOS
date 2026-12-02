@@ -70,8 +70,6 @@ pub const fn is_canonical(addr: u64) -> bool {
 }
 
 /// The PML4, PDPT, PD and PT indices of `virt`.
-// Intentional: each index is masked to 9 bits.
-#[allow(clippy::cast_possible_truncation)]
 const fn indices(virt: u64) -> [usize; 4] {
     [
         ((virt >> 39) & 0x1FF) as usize,

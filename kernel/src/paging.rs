@@ -11,7 +11,10 @@ pub trait PageManagerDefault {
 impl PageManagerDefault for PageManager<Global> {
     fn default() -> Self {
         // The kernel heap is in the direct map.
-        #[allow(unused_mut)]
+        #[cfg_attr(
+            not(target_os = "none"),
+            expect(unused_mut, reason = "only the kernel build changes the page manager")
+        )]
         let mut page_manager = PageManager::new_in(Global, PHYS_MAP_OFFSET);
         // The kernel's half is shared with the kernel's page tables, which
         // the host tests don't have.

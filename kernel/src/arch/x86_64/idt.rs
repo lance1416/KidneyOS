@@ -171,8 +171,10 @@ impl GateDescriptor {
     };
 
     /// An interrupt gate (which clears IF on entry) to `handler`.
-    // Intentional: the handler address is split into its fields.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the handler address is split into its fields"
+    )]
     const fn interrupt_gate(handler: u64, dpl: u8, ist: u8) -> Self {
         const PRESENT: u8 = 0x80;
         const INTERRUPT_GATE: u8 = 0xE;
@@ -225,7 +227,10 @@ pub unsafe fn init() {
             *gate = GateDescriptor::interrupt_gate(handler, dpl, ist);
         }
 
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the IDT limit is 4095, which fits in a u16"
+        )]
         let pointer = DescriptorTablePointer {
             limit: size_of::<[GateDescriptor; 256]>() as u16 - 1,
             base: idt as u64,
@@ -339,8 +344,10 @@ fn page_fault(frame: &TrapFrame) {
     // behalf, install a page from the process's VMAs (like the stack's), or
     // kill the process.
     if (from_user_mode(frame) || cr2 < USER_TOP as u64) && system_initialized() {
-        // The error code's flags are in the low bits.
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the error code's flags are in the low 32 bits"
+        )]
         handlers::page_fault(to_usize(cr2), frame.error_code as u32, to_usize(frame.rip));
         return;
     }

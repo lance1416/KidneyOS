@@ -74,8 +74,7 @@ impl ElfClass {
 }
 
 // 32- and 64-bit ELFs; addresses and offsets are u64 for both.
-// Not every parsed field is used (yet).
-#[allow(dead_code)]
+#[expect(dead_code, reason = "not every parsed field is used yet")]
 #[derive(Copy, Clone, Debug)]
 pub struct ElfHeader {
     pub class: ElfClass,
@@ -200,8 +199,7 @@ pub enum ElfProgramType {
     OsSpecific(u32),
 }
 
-// Not every parsed field is used (yet).
-#[allow(dead_code)]
+#[expect(dead_code, reason = "not every parsed field is used yet")]
 #[derive(Copy, Clone, Debug)]
 pub struct ElfProgramHeader<'a> {
     pub program_type: ElfProgramType,

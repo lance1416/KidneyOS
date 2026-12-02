@@ -317,7 +317,6 @@ impl<P> ProcessTree<P> {
     /// Reaps a zombie child of `parent` that `wait_for` asks for, and
     /// returns its pid, exit status and value. `Ok(None)` means that there
     /// is such a child, but it hasn't exited yet.
-    #[allow(clippy::type_complexity)]
     pub fn try_reap(
         &mut self,
         parent: Pid,

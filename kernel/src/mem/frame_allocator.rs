@@ -21,7 +21,6 @@ bitfield!(
     }
 );
 
-#[allow(clippy::type_complexity)]
 pub struct FrameAllocatorSolution<A: PlacementAlgorithm> {
     start: NonNull<[u8]>,
     core_map: Box<[CoreMapEntry]>,

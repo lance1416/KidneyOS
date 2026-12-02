@@ -4,7 +4,6 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt::Display;
 
-#[allow(dead_code)]
 pub enum Format {
     /// Default
     Columns,
@@ -42,7 +41,6 @@ impl Display for Format {
     }
 }
 
-#[allow(dead_code)]
 pub enum Files {
     /// Default
     Normal,
@@ -68,7 +66,6 @@ impl Display for Files {
     }
 }
 
-#[allow(dead_code)]
 pub struct LsConfig {
     pub format: Format,
     files: Files,
@@ -84,7 +81,7 @@ impl Display for LsConfig {
     }
 }
 
-#[allow(dead_code)] // ??? WHY???
+#[expect(dead_code, reason = "ls does not parse its options yet")]
 impl LsConfig {
     pub fn new() -> LsConfig {
         LsConfig {

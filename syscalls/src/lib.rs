@@ -103,20 +103,27 @@ mod stubs {
     };
     use core::ffi::{c_char, c_void};
 
-    // The results are i32 in the C API; the kernel's results are errors
-    // (-errno) or values that fit.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the results are i32 in the C API, and the kernel's results are -errno or values that fit"
+    )]
     fn result_i32(result: isize) -> i32 {
         result as i32
     }
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "getpid and getppid cannot fail, so the result is a pid"
+    )]
     fn result_pid(result: isize) -> Pid {
         result as Pid
     }
 
-    // Signed arguments are passed sign-extended to the register width.
-    #[allow(clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "signed arguments are passed sign-extended to the register width"
+    )]
     fn arg_i32(value: i32) -> usize {
         value as isize as usize
     }

@@ -105,8 +105,10 @@ impl Fat {
         match self.r#type {
             FatType::Fat16 => {
                 let first_half = if cfg!(target_endian = "little") { 0 } else { 1 };
-                // Intentional: a FAT16 entry is one 16-bit half of a u32.
-                #[allow(clippy::cast_possible_truncation)]
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "a FAT16 entry is one 16-bit half of a u32"
+                )]
                 let raw_entry = if i % 2 == first_half {
                     self.data[i as usize / 2] as u16
                 } else {

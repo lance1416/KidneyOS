@@ -1,5 +1,8 @@
 mod dirent;
-#[allow(clippy::module_inception)]
+#[expect(
+    clippy::module_inception,
+    reason = "fat::fat holds the file allocation table"
+)]
 mod fat;
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block};
 use crate::vfs::{
@@ -13,8 +16,11 @@ use fat::Fat;
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
-/// `BLOCK_SECTOR_SIZE` (512) as a `u32`; `try_from` isn't const.
-#[allow(clippy::cast_possible_truncation)]
+/// `BLOCK_SECTOR_SIZE` (512) as a `u32`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "512 fits in a u32, and try_from is not const"
+)]
 const BLOCK_SECTOR_SIZE_U32: u32 = BLOCK_SECTOR_SIZE as u32;
 
 #[derive(Debug)]
@@ -65,7 +71,6 @@ enum FatType {
 
 // Base BPB (BIOS Parameter Block) for a FAT 16/32 filesystem
 #[repr(C)]
-#[allow(dead_code)]
 #[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
 struct FatBaseHeader {
     jmp_boot: [u8; 3],
@@ -123,7 +128,6 @@ impl FatBaseHeader {
 }
 
 #[repr(C)]
-#[allow(dead_code)]
 #[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
 struct Fat16Header {
     base: FatBaseHeader,
@@ -138,7 +142,6 @@ struct Fat16Header {
 }
 
 #[repr(C)]
-#[allow(dead_code)]
 #[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
 struct Fat32Header {
     base: FatBaseHeader,

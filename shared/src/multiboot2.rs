@@ -23,7 +23,6 @@ const COMMANDLINE_TYPE: u32 = 1;
 const BOOT_LOADER_NAME_TYPE: u32 = 2;
 const MEMORY_MAP_TYPE: u32 = 6;
 
-#[allow(dead_code)]
 #[repr(u32)]
 #[repr(C)]
 pub enum InfoTag {
@@ -121,8 +120,10 @@ struct Headers {
 }
 
 impl Info {
-    // Small compile-time constant; `try_from` isn't const.
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a small constant, and try_from is not const"
+    )]
     pub const fn iter(&self) -> InfoIterator<'_> {
         InfoIterator {
             info: self,
@@ -148,7 +149,10 @@ impl<'a> InfoIterator<'a> {
         // a multiple of 8, meaning the result of curr_ptr is guaranteed to have
         // an alignment of at least 64, which is greater than what is required
         // by Headers.
-        #[allow(clippy::cast_ptr_alignment)]
+        #[expect(
+            clippy::cast_ptr_alignment,
+            reason = "the tags are 8-byte aligned, as the comment above says"
+        )]
         unsafe {
             &*self.curr_ptr().cast::<Headers>()
         }
@@ -175,7 +179,10 @@ impl<'a> Iterator for InfoIterator<'a> {
             END_TYPE => return None,
             COMMANDLINE_TYPE | BOOT_LOADER_NAME_TYPE | MEMORY_MAP_TYPE => {
                 // SAFETY: Same as curr_headers.
-                #[allow(clippy::cast_ptr_alignment)]
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "the tags are 8-byte aligned, as for curr_headers"
+                )]
                 unsafe {
                     &*self.curr_ptr().cast::<InfoTag>()
                 }
