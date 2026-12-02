@@ -28,6 +28,7 @@
 //! sleep. Callers must not hold any kernel lock while they copy: copy into a
 //! kernel buffer first, or after the lock is released.
 
+use crate::arch;
 use crate::mem::vma::{FaultError, fault_in_user_page};
 use crate::threading::current_address_space;
 use crate::user_program::syscall::Errno;
@@ -123,22 +124,50 @@ impl AddressSpace for CurrentAddressSpace {
     }
 
     unsafe fn read_bytes(&self, addr: usize, dst: &mut [u8]) {
+        let _access = UserAccess::begin();
         // SAFETY: The caller checked that the range is mapped and readable
         // for user mode in the running thread's page tables, which are the
-        // active ones, so it can't fault (there is no SMAP). Mappings are
-        // only removed when an address space is dropped, which the
-        // running thread's isn't (the thread holds it). User memory is never a Rust object of the
-        // kernel's, so the copy can't alias one; `dst` is kernel memory.
+        // active ones, and `_access` lets the kernel access user pages with
+        // SMAP; so it can't fault. Mappings are only removed when an address
+        // space is dropped, which the running thread's isn't (the thread
+        // holds it). User memory is never a Rust object of the kernel's, so
+        // the copy can't alias one; `dst` is kernel memory.
         unsafe {
             core::ptr::copy_nonoverlapping(addr as *const u8, dst.as_mut_ptr(), dst.len());
         }
     }
 
     unsafe fn write_bytes(&self, addr: usize, src: &[u8]) {
+        let _access = UserAccess::begin();
         // SAFETY: As in `read_bytes`, with the range checked to be writeable.
         unsafe {
             core::ptr::copy_nonoverlapping(src.as_ptr(), addr as *mut u8, src.len());
         }
+    }
+}
+
+/// While it lives, the kernel may access user pages with SMAP on: it sets AC
+/// (`stac`), and its drop clears it (`clac`). Only the two copies above use
+/// it, around nothing but the copy, as the AC rule requires (see
+/// [`arch::allow_user_access`]). The copy doesn't fault, call other code or
+/// switch threads; an interrupt in it runs with AC clear, and `iretq` sets it
+/// again.
+///
+/// It isn't `Send`: AC belongs to the CPU that runs the copy.
+struct UserAccess(PhantomData<*mut ()>);
+
+impl UserAccess {
+    fn begin() -> Self {
+        // SAFETY: The AC rule: the guard clears AC when it is dropped, at the
+        // end of the copy that it was created for.
+        unsafe { arch::allow_user_access() };
+        Self(PhantomData)
+    }
+}
+
+impl Drop for UserAccess {
+    fn drop(&mut self) {
+        arch::forbid_user_access();
     }
 }
 

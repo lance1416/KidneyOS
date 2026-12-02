@@ -74,6 +74,9 @@ pub unsafe fn switch_threads(
         unsafe { arch::switch_fpu(&mut from.fpu, &to.fpu) };
     }
 
+    // RFLAGS isn't switched, so AC would go on to the next thread. Per the AC
+    // rule (see `arch::allow_user_access`), it is never set here.
+    debug_assert!(!arch::user_access_allowed(), "a thread switch with AC set");
     // SAFETY: Both are valid threads (the running one, and a ready one whose
     // stack holds a `SwitchThreadsContext`), and interrupts are disabled.
     let previous = unsafe { arch::context_switch(switch_from, switch_to) };

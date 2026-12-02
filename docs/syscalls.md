@@ -82,6 +82,35 @@ data is lost. A transfer is at most 128 KiB per call (`read`, `write` and
 A string argument (a path) ends with a NUL byte. A path that is too long
 gives `-ENAMETOOLONG`.
 
+### SMAP and the AC rule
+
+If the CPU has SMAP, the kernel turns it on at boot. Then a kernel access to
+a user page is a page fault (and a kernel panic), unless the AC flag is set.
+The AC rule:
+
+- Only the two raw copies in `kernel/src/mem/user.rs` (`read_bytes` and
+  `write_bytes` of `CurrentAddressSpace`) set AC, with the `UserAccess`
+  guard: `stac` before the copy, and `clac` when the guard is dropped,
+  right after it. `read_cstr` goes through `read_bytes`.
+- Interrupts and exceptions clear AC at entry (`interrupt_common`), and
+  `iretq` restores the interrupted code's AC.
+- A thread switch doesn't save RFLAGS, so AC must be clear there; a debug
+  assertion checks this.
+
+The other places where the kernel writes the memory of a user program
+don't use user addresses, so SMAP doesn't apply to them:
+
+- The ELF loader (`ThreadControlBlock::load_segment`) fills each segment
+  page through the direct map of its frame.
+- A page faulted in from a VMA (`fault_in_user_page`) is zeroed, or read
+  from its file, in a new frame through the direct map, before it is mapped.
+- The user stack is a VMA, so it is faulted in the same way. The kernel
+  doesn't put `argv` or `envp` on it (`spawn` and `execve` only load the
+  program, as above).
+- The kernel tests use kernel addresses only, except `KIDNEYOS_TEST=smep`
+  and `KIDNEYOS_TEST=smap`, which write their user page through the direct
+  map and then touch it from the kernel on purpose.
+
 ## The C header
 
 C programs include `kidneyos.h` (`syscalls/include/kidneyos.h`). The build of

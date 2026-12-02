@@ -114,6 +114,13 @@ interrupt_common:
     push %r14
     push %r15
     cld
+    // The AC rule (see `allow_user_access`): the handler runs with AC clear,
+    // even if the interrupted code had it set (a user copy, or user mode).
+    // iretq restores it. `clac` is only valid with SMAP.
+    cmpb $0, {smap_on}(%rip)
+    je 1f
+    clac
+1:
     mov %rsp, %rdi // &mut TrapFrame
     // rbx is callee-saved, so it survives the call. The stack has to be
     // 16-byte aligned at the call; the CPU only aligns it when it switches
@@ -142,6 +149,7 @@ interrupt_common:
     ",
     stub_size = const STUB_SIZE,
     dispatch = sym interrupt_dispatch,
+    smap_on = sym super::SMAP_ON,
     options(att_syntax),
 );
 

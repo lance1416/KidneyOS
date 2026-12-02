@@ -32,8 +32,63 @@ pub use paging::share_kernel_half;
 
 use core::{
     arch::asm,
-    sync::atomic::{Ordering, compiler_fence},
+    sync::atomic::{AtomicBool, Ordering, compiler_fence},
 };
+
+/// Whether SMAP is on (set once at boot, see `cpu::enable_protections`).
+/// Without SMAP, the CPU doesn't have `stac` and `clac` either: they are
+/// invalid instructions. `interrupt_common` reads it too.
+static SMAP_ON: AtomicBool = AtomicBool::new(false);
+
+/// RFLAGS.AC, the alignment check flag. With SMAP on, the kernel can access
+/// user pages only while it is set.
+const RFLAGS_AC: u64 = 1 << 18;
+
+/// Sets AC, so that the kernel can access user pages, if SMAP is on.
+///
+/// The AC rule: the kernel sets AC (`stac`) only in the user copies
+/// (`mem::user`), for one copy, and clears it (`clac`) right after.
+/// `interrupt_common` clears it at entry, and `iretq` restores the
+/// interrupted code's AC; so an interrupt handler, and a thread that one
+/// switches to, never runs with it set.
+///
+/// # Safety
+///
+/// Per the AC rule, the caller must call [`forbid_user_access`] right after
+/// its access to user memory, before it calls code that doesn't expect to
+/// touch user memory.
+#[inline(always)]
+#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+pub unsafe fn allow_user_access() {
+    if SMAP_ON.load(Ordering::Relaxed) {
+        // SAFETY: The CPU has `stac` (SMAP is on). Per the caller, AC is set
+        // only for a user copy. The asm is a compiler barrier for memory, so
+        // the copy isn't moved out of the AC window.
+        unsafe { asm!("stac", options(nostack)) };
+    }
+}
+
+/// Clears AC (see [`allow_user_access`]), if SMAP is on.
+#[inline(always)]
+#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+pub fn forbid_user_access() {
+    if SMAP_ON.load(Ordering::Relaxed) {
+        // SAFETY: The CPU has `clac` (SMAP is on), and clearing AC only takes
+        // a permission away. The asm is a compiler barrier for memory, so the
+        // copy isn't moved out of the AC window.
+        unsafe { asm!("clac", options(nostack)) };
+    }
+}
+
+/// Returns whether AC is set: whether the kernel may access user pages now
+/// (with SMAP on).
+#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+pub fn user_access_allowed() -> bool {
+    let flags: u64;
+    // SAFETY: Only reads the flags, through the stack.
+    unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(nomem, preserves_flags)) };
+    flags & RFLAGS_AC != 0
+}
 
 /// Returns whether maskable interrupts are enabled.
 #[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]

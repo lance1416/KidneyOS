@@ -109,8 +109,18 @@ SMOKE_EXPECT := 'KIDNEYOS_TEST=smep: calling user code' \
 	'unhandled page fault'
 SMOKE_FATAL := boot error|KIDNEYOS_TEST=smep: failed
 SMOKE_EXIT := fail
+# smap: the kernel reads a user page without the user copies, and with SMAP
+# the read must be a page fault that panics (see
+# kernel/src/arch/x86_64/kmain.rs).
+else ifeq ($(KIDNEYOS_TEST),smap)
+override KIDNEYOS_INIT := exit
+SMOKE_EXPECT := 'KIDNEYOS_TEST=smap: reading user memory' \
+	'page fault: cr2=0x0000000005AA0000 error code=0x1 (protection violation, read, kernel mode)' \
+	'unhandled page fault'
+SMOKE_FATAL := boot error|KIDNEYOS_TEST=smap: failed
+SMOKE_EXIT := fail
 else
-$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep, printstorm, ata, ktest, sleeplock or smep))
+$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep, printstorm, ata, ktest, sleeplock, smep or smap))
 endif
 
 KERNEL_TARGET := x86_64-unknown-none
@@ -147,7 +157,7 @@ help: ## Show this help
 	@echo
 	@echo 'Variables: PROFILE=dev|release, QEMU_DEBUG=<qemu -d items>,'
 	@echo '           BOCHS_DISPLAY=<bochs display_library>, KIDNEYOS_INIT=<program>[,<program>...],'
-	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm|ata|ktest|sleeplock|smep,'
+	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm|ata|ktest|sleeplock|smep|smap,'
 	@echo '           KIDNEYOS_KTEST_FILTER=<text>, KIDNEYOS_TRACE_SYSCALLS=1'
 
 .PHONY: iso
@@ -230,7 +240,7 @@ QEMU_FLAGS := -no-reboot -m 4G -cdrom $(ISO) \
 	-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
 	-drive format=raw,file=$(DISK),if=ide \
 	-boot d \
-	-cpu Haswell,+rdrand \
+	-cpu Haswell,+rdrand,+smap \
 	$(if $(QEMU_DEBUG),-d $(QEMU_DEBUG))
 # For running it yourself: QEMU stays open after a shutdown or triple fault.
 # Expanded when used, so that it has what blocks below add to QEMU_FLAGS.

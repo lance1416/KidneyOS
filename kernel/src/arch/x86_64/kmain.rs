@@ -41,6 +41,9 @@ const PAGE_FAULT_TEST_ADDRESS: u64 = 0x0000_0BAD_BEEF_0128;
 /// The user address where `KIDNEYOS_TEST=smep` puts a `ret` instruction.
 const SMEP_TEST_ADDRESS: usize = 0x0000_05EE_0000;
 
+/// The user address that `KIDNEYOS_TEST=smap` reads without the user copies.
+const SMAP_TEST_ADDRESS: usize = 0x0000_05AA_0000;
+
 /// Called by `_start` in boot.s, in long mode, with the multiboot2 magic and
 /// the physical address of the multiboot2 boot information.
 #[unsafe(no_mangle)]
@@ -97,14 +100,15 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     // else in use are in the kernel image.
     unsafe { paging::init_kernel_page_tables(&memory) };
 
-    // SAFETY: The kernel page tables are loaded, and they map no kernel code
-    // in a user page.
+    // SAFETY: The kernel page tables are loaded, they map no kernel code in a
+    // user page, and no user page yet.
     unsafe { cpu::enable_protections() };
 
     match TEST {
         None => {}
         Some("pagefault") => page_fault_test(),
         Some("smep") => smep_test(),
+        Some("smap") => smap_test(),
         // Their kernel threads start below.
         Some("sleep" | "printstorm" | "ktest" | "sleeplock") => {}
         // The IDE driver's thread runs it, see drivers/ata/ata_core.rs.
@@ -245,6 +249,38 @@ fn smep_test() {
     let user_code = unsafe { core::mem::transmute::<usize, extern "C" fn()>(SMEP_TEST_ADDRESS) };
     user_code();
     println!("KIDNEYOS_TEST=smep: failed: the kernel ran code from a user page");
+    crate::ktest::exit_qemu(crate::ktest::QemuExitCode::Failure);
+}
+
+/// `KIDNEYOS_TEST=smap`: maps a user page and reads it directly, as a bug
+/// that skips the user copies would. With SMAP on (and AC clear), the read is
+/// a page fault (a protection violation, error code bit 0) that nothing
+/// handles, so the kernel panics: that is the pass. If the read gives the
+/// byte, the kernel read user memory, and the test fails.
+fn smap_test() {
+    // A CPU without SMAP can't pass, even by accident.
+    assert!(
+        cpu::cr4() & cpu::CR4_SMAP != 0,
+        "KIDNEYOS_TEST=smap: failed: SMAP is off"
+    );
+    let flags = PageFlags {
+        write: false,
+        user: true,
+        exec: false,
+    };
+    // SAFETY: Nothing uses this address.
+    let frame = unsafe { paging::map_fresh_frame(SMAP_TEST_ADDRESS as u64, flags) }
+        .expect("KIDNEYOS_TEST=smap: no memory for the test page");
+    // SAFETY: The frame is fresh, only this page maps it, and the direct map
+    // maps it writable.
+    unsafe { (phys_to_virt(frame) as *mut u8).write(0x5A) };
+    println!("KIDNEYOS_TEST=smap: reading user memory at {SMAP_TEST_ADDRESS:#X}");
+
+    // SAFETY: The page is mapped and readable (without SMAP), and nothing
+    // else uses it. Volatile, so that the read really happens. This is the
+    // access that the AC rule forbids: it must fault.
+    let value = unsafe { (SMAP_TEST_ADDRESS as *const u8).read_volatile() };
+    println!("KIDNEYOS_TEST=smap: failed: the kernel read {value:#X} from a user page");
     crate::ktest::exit_qemu(crate::ktest::QemuExitCode::Failure);
 }
 

@@ -45,6 +45,8 @@ There are two things to note here:
 
 `make KIDNEYOS_TEST=smep smoke-test` checks SMEP: the kernel turns it on at boot if the CPU has it, and then the kernel must not be able to run code from a user page. The test calls a `ret` in a user page, and passes only if that is a page fault (an instruction fetch) that panics.
 
+`make KIDNEYOS_TEST=smap smoke-test` checks SMAP the same way: with it on, the kernel can read and write user pages only in the user copies (`kernel/src/mem/user.rs`). The test reads a user page directly, and passes only if that is a page fault (a protection violation) that panics. QEMU runs with `-cpu Haswell,+rdrand,+smap`, since Haswell has SMEP but not SMAP.
+
 Three more tests boot with user programs that misbehave, and check that only they suffer: a program started after them must still run, and a kernel panic fails the test. `make KIDNEYOS_TEST=usergp smoke-test` raises general protection faults from user mode (`cli`, `hlt`, `int3` and a non-canonical address), `make KIDNEYOS_TEST=protfault smoke-test` makes protection faults on present pages (executing the stack and writing to a read-only mapping), and `make KIDNEYOS_TEST=badsyscall smoke-test` makes system calls with bad arguments and checks their results.
 
 One difference from Linux remains: `read`, `getdents` and `getrandom` check the whole buffer (up to 128 KiB) before they transfer anything, so a large count into a short buffer gives `EFAULT` instead of a short result. Pages of a mapping that are not faulted in yet also give `EFAULT` in system calls. Both change when the kernel faults in user pages during copies.
