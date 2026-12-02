@@ -105,6 +105,8 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     // SAFETY: The kernel page tables are loaded, they map no kernel code in a
     // user page, and no user page yet.
     unsafe { cpu::enable_protections() };
+    // SAFETY: The kernel page tables are loaded.
+    unsafe { cpu::enable_global_pages() };
 
     match TEST {
         None => {}

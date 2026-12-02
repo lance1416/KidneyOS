@@ -46,6 +46,11 @@ half (the user program's). The constants are in `shared/src/mem/mod.rs` and
 | `PHYS_MAP_OFFSET` (`0xFFFF_8000_0000_0000`) | The direct map of all physical memory: physical address `p` is at `p + PHYS_MAP_OFFSET`. The frame allocator and the kernel heap give out memory here. |
 | `KERNEL_BASE` (`0xFFFF_FFFF_8000_0000`) | The kernel image (code, data and BSS), in the top 2 GiB. |
 
+The kernel's pages in the higher half are global (CR4.PGE): a CR3 load
+doesn't flush them from the TLB. So every change to a kernel mapping after
+boot flushes the page with `invlpg` (`map_fresh_frame` and `unmap_kernel_page`
+in `arch/x86_64/paging.rs`). User pages are never global.
+
 Kernel threads run in the kernel process's address space, which has no user
 half. A system call runs in the calling process's address space, and it
 reaches user memory only through the user-copy functions in `mem/user.rs`

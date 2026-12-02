@@ -16,6 +16,9 @@
 //!   and non-canonical addresses before looking at the page tables.
 //! - Address spaces share the kernel's half (PML4 entries 256..512) with the
 //!   kernel's page tables, see [`PageManager::share_kernel_half`].
+//! - Pages in the kernel's half that aren't user pages are global (the G
+//!   bit): with CR4.PGE on, a CR3 load doesn't flush them from the TLB, so a
+//!   change to one needs an `invlpg`. User pages are never global.
 //!
 //! - A page can own its frame ([`PageManager::map_owned`]): [`PageManager::unmap`]
 //!   and dropping the PageManager then free the frame with its allocator.
@@ -39,6 +42,8 @@ pub const USER_TOP: u64 = 0x0000_8000_0000_0000;
 const ENTRIES: usize = 512;
 /// The PML4 entries of the kernel's half of the address space.
 const KERNEL_HALF: core::ops::Range<usize> = 256..512;
+/// The first address of the kernel's half (PML4 entry 256).
+const KERNEL_HALF_START: u64 = 0xFFFF_8000_0000_0000;
 
 /// An address: `u64`, or `usize` (which is at most 64 bits wide).
 pub trait Address: Copy {
@@ -107,6 +112,9 @@ impl PageTableEntry {
     const USER: u64 = 1 << 2;
     /// In a PDPT or PD entry: maps a huge page instead of pointing to a table.
     const HUGE: u64 = 1 << 7;
+    /// In an entry that maps a page: the page is global (see the module
+    /// documentation).
+    const GLOBAL: u64 = 1 << 8;
     /// Ignored by the MMU (available to software): the frame of this page
     /// belongs to the PageManager, which frees it.
     const OWNED: u64 = 1 << 9;
@@ -130,6 +138,17 @@ impl PageTableEntry {
         Self(bits)
     }
 
+    /// The entry that maps the page at `virt` to `addr`: global if it is a
+    /// kernel page in the kernel's half.
+    const fn leaf(addr: u64, flags: PageFlags, huge: bool, virt: u64) -> Self {
+        let entry = Self::new(addr, flags, huge);
+        if virt >= KERNEL_HALF_START && !flags.user {
+            Self(entry.0 | Self::GLOBAL)
+        } else {
+            entry
+        }
+    }
+
     pub const fn bits(self) -> u64 {
         self.0
     }
@@ -148,6 +167,12 @@ impl PageTableEntry {
 
     pub const fn huge(self) -> bool {
         self.0 & Self::HUGE != 0
+    }
+
+    /// Whether the page is global (only meaningful in an entry that maps a
+    /// page).
+    pub const fn global(self) -> bool {
+        self.0 & Self::GLOBAL != 0
     }
 
     /// Whether the frame of this page belongs to the PageManager (see
@@ -178,6 +203,8 @@ pub struct Translation {
     pub flags: PageFlags,
     /// Whether it is mapped by a huge page.
     pub huge: bool,
+    /// Whether the page is global (see the module documentation).
+    pub global: bool,
 }
 
 /// Wraps the four levels of page tables of one address space.
@@ -295,7 +322,7 @@ impl<A: Allocator> PageManager<A> {
             !entry.present(),
             "virtual address {virt_addr:#X} was already mapped"
         );
-        *entry = PageTableEntry::new(phys_addr, flags, false);
+        *entry = PageTableEntry::leaf(phys_addr, flags, false, virt_addr);
     }
 
     /// Allocates a frame for [`map_owned`](Self::map_owned) with this
@@ -392,7 +419,7 @@ impl<A: Allocator> PageManager<A> {
             return false;
         }
         let owned = entry.0 & PageTableEntry::OWNED;
-        *entry = PageTableEntry::new(entry.addr(), flags, false);
+        *entry = PageTableEntry::leaf(entry.addr(), flags, false, virt_addr);
         entry.0 |= owned;
         true
     }
@@ -447,7 +474,7 @@ impl<A: Allocator> PageManager<A> {
             !entry.present(),
             "virtual address {virt_addr:#X} was already mapped"
         );
-        *entry = PageTableEntry::new(phys_addr, flags, true);
+        *entry = PageTableEntry::leaf(phys_addr, flags, true, virt_addr);
     }
 
     /// Maps `virt_start..virt_start + len` to `phys_start..phys_start + len`,
@@ -604,6 +631,7 @@ impl<A: Allocator> PageManager<A> {
                     phys: entry.addr() + virt % page_size,
                     flags,
                     huge: page_size == HUGE_PAGE_SIZE,
+                    global: entry.global(),
                 });
             }
             table = self.table_at(entry.addr());
@@ -895,6 +923,41 @@ mod tests {
 
         assert_eq!(pm.translate(0x40_1000_u64), None);
         assert_eq!(pm.translate(KERNEL_HALF), None);
+    }
+
+    #[test]
+    fn kernel_pages_are_global() {
+        let mut pm = page_manager();
+        let kernel_page = KERNEL_HALF + 0x1000;
+        let kernel_huge_page = KERNEL_HALF + 2 * MB;
+        let user_page = 0x40_0000_u64;
+        // SAFETY: Not loaded.
+        unsafe {
+            pm.map_flags(0x1000_u64, kernel_page, rw(false));
+            pm.huge_map_flags(2 * MB, kernel_huge_page, rw(false));
+            pm.map_flags(0x2000_u64, user_page, rw(true));
+            // A kernel page in the user half (as the page fault test maps)
+            // isn't global: a CR3 load must flush it.
+            pm.map_flags(0x3000_u64, 0x50_0000_u64, rw(false));
+        }
+        let global =
+            |pm: &PageManager<Global>, virt: u64| pm.translate(virt).expect("mapped").global;
+        assert!(global(&pm, kernel_page));
+        assert!(global(&pm, kernel_huge_page));
+        assert!(!global(&pm, user_page));
+        assert!(!global(&pm, 0x50_0000));
+
+        // protect keeps it, also when a page becomes a user page.
+        // SAFETY: Not loaded.
+        unsafe {
+            assert!(pm.protect(kernel_page, PageFlags::default()));
+        }
+        assert!(global(&pm, kernel_page));
+        // SAFETY: Not loaded.
+        unsafe {
+            assert!(pm.protect(kernel_page, rw(true)));
+        }
+        assert!(!global(&pm, kernel_page));
     }
 
     #[test]

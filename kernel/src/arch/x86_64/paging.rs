@@ -9,6 +9,16 @@
 //!   read-only and the rest writable.
 //!
 //! Nothing else: unlike the boot stub's page tables, there is no identity map.
+//! Pages mapped later at run time (see [`map_fresh_frame`]) are the
+//! exception.
+//!
+//! The kernel's pages in the kernel half are global (see
+//! `kidneyos_shared::paging`): a CR3 load doesn't flush them from the TLB.
+//! So every change to a mapping of the kernel's page tables flushes the page
+//! with `invlpg` (one CPU, so no shootdown): [`map_fresh_frame`] and
+//! [`unmap_kernel_page`] are the only such changes after boot. The kernel
+//! heap is in the direct map, which never changes, and user address spaces
+//! can't change the shared kernel half.
 
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use core::{
@@ -306,7 +316,40 @@ pub unsafe fn map_fresh_frame(virt: u64, flags: PageFlags) -> Option<u64> {
     unsafe {
         (phys_to_virt(frame) as *mut u8).write_bytes(0, PAGE_FRAME_SIZE);
         pages.map_flags(frame, page, flags);
-        core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack, preserves_flags));
+        invlpg(page);
     }
     Some(frame)
+}
+
+/// Removes the mapping of the page containing `virt` from the kernel's page
+/// tables, and flushes it from the TLB. Its frame isn't freed. Returns false
+/// if it wasn't mapped.
+///
+/// # Safety
+///
+/// Nothing may use the page afterwards.
+pub unsafe fn unmap_kernel_page(virt: u64) -> bool {
+    let page = virt - virt % PAGE_SIZE;
+    let mut kernel_pages = KERNEL_PAGES.lock();
+    let Some(KernelPages(pages)) = kernel_pages.as_mut() else {
+        return false;
+    };
+    // SAFETY: Per the caller, nothing uses the page. The frame isn't owned
+    // (`map_fresh_frame` maps it with `map_flags`), so it isn't freed; it is
+    // flushed before the lock is released.
+    unsafe {
+        let unmapped = pages.unmap(page);
+        invlpg(page);
+        unmapped
+    }
+}
+
+/// Flushes the page at `page` from the TLB, also if it is global.
+///
+/// # Safety
+///
+/// Only removes a TLB entry; the CPU reads the page tables again.
+unsafe fn invlpg(page: u64) {
+    // SAFETY: Per the function's documentation.
+    unsafe { core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack, preserves_flags)) };
 }
