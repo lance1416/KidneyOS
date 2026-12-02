@@ -77,6 +77,10 @@ Rules:
 until the timer interrupt wakes it. The same rules as for sleep locks apply
 (a debug build asserts that interrupts are enabled).
 
+`WaitQueue::wait_until_timeout(timeout, condition)` waits for a condition, as
+`wait_until` does, but gives up after `timeout` (in whole timer ticks) and
+returns false. The ATA driver uses it to wait for a disk interrupt.
+
 ## Choosing a lock
 
 1. Does an interrupt handler use the data? Use `SpinLockIrq`.
@@ -88,13 +92,16 @@ until the timer interrupt wakes it. The same rules as for sleep locks apply
 Take locks in this order (top first). Never take a lock above one you hold.
 
 1. `root_filesystem` (`Mutex`)
-2. The process table (`RwLock`), then a process's `ProcessControlBlock`
+2. The block manager (`RwLock`), then an ATA channel (`SleepMutex`, held for
+   a whole disk command; see [Block Devices](./block-devices.md))
+3. The process table (`RwLock`), then a process's `ProcessControlBlock`
    (`Mutex`)
-3. The waiters of a `WaitQueue`, or the timer's `SLEEPERS` (`SpinLockIrq`)
-4. `running_thread` (`SpinLockIrq`; the running TCB, which holds its
+4. The waiters of a `WaitQueue`, or the timer's `SLEEPERS` (`SpinLockIrq`;
+   never both: a timed wait arms the timer before it joins the queue)
+5. `running_thread` (`SpinLockIrq`; the running TCB, which holds its
    `PageManager`)
-5. `scheduler` (`SpinLockIrq`)
-6. The memory allocators: the kernel heap (interrupts off), then
+6. `scheduler` (`SpinLockIrq`)
+7. The memory allocators: the kernel heap (interrupts off), then
    `KERNEL_PAGES` and then `FRAMES` (both `SpinLockIrq` leaf locks, in
    `arch/x86_64/paging.rs`). Anything may allocate, so they are always last.
 
@@ -155,8 +162,8 @@ These do not follow the rules yet. Other workstreams of the
 
 - `root_filesystem` and the `ProcessControlBlock` locks are plain `Mutex`es
   (ticket spinlocks), but code holds them across work that blocks: for
-  example, ATA I/O waits on a semaphore while the `root_filesystem` lock is
-  held. This breaks the rule "can wait: use a sleep lock". WS-F
+  example, ATA I/O sleeps on a wait queue while the `root_filesystem` lock
+  is held. This breaks the rule "can wait: use a sleep lock". WS-F
   (`root_filesystem`) and WS-E (the PCB) must make them sleep locks. Until
   then, do not add new blocking work under them.
 - The keyboard interrupt takes `input_buffer`, a `Mutex`, which the shell

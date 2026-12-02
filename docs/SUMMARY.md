@@ -12,6 +12,7 @@
 - [Useful Tools](./useful-tools.md)
 - [From Bootloader to `main`](./bootloader-to-main.md)
 - [Kernel Locking](./kernel-locking.md)
+- [Block Devices and the ATA Driver](./block-devices.md)
 - [Modernization Plan](./modernization-plan.md)
 
 # Assignments
