@@ -187,11 +187,7 @@ impl DerefMut for VideoGuard {
 }
 
 /// Takes the console, and returns its screen. Panics if the console is held.
-///
-/// # Safety
-///
-/// None: it is safe to call.
-pub unsafe fn video_memory_writer() -> VideoGuard {
+pub fn video_memory_writer() -> VideoGuard {
     VideoGuard(lock())
 }
 

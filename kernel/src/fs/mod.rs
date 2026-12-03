@@ -75,8 +75,8 @@ pub fn write(file: &OpenFile, buf: &[u8]) -> Result<usize> {
         OpenFile::StdOut => {
             use core::fmt::Write;
             let string = alloc::string::String::from_utf8_lossy(buf);
-            // SAFETY: This call has no safety condition: it locks the console.
-            unsafe { kidneyos_shared::video_memory::video_memory_writer().write_str(&string) }
+            kidneyos_shared::video_memory::video_memory_writer()
+                .write_str(&string)
                 .map_err(|_| Error::Io)?;
             Ok(buf.len())
         }
