@@ -1,7 +1,7 @@
 //! The 8259 programmable interrupt controllers (PICs) and the 8253/8254
 //! programmable interval timer (PIT).
 
-use kidneyos_shared::serial::outb;
+use kidneyos_shared::serial::{inb, outb};
 
 pub const PIC1_OFFSET: u8 = 0x20;
 pub const PIC2_OFFSET: u8 = PIC1_OFFSET + 8;
@@ -63,6 +63,9 @@ pub unsafe fn pic_remap(offset1: u8, offset2: u8) {
     }
 }
 
+/// How many cycles the PIT counts down between two interrupts.
+pub const PIT_RELOAD: u16 = 0xffff;
+
 /// Programs the PIT to interrupt at its slowest rate, about 18.2Hz (see
 /// `timer::TIMER_INTERRUPT_INTERVAL`), and unmasks all IRQs.
 ///
@@ -75,13 +78,25 @@ pub unsafe fn init_pit() {
         // Channel 0, low byte then high byte, mode 2 (rate generator).
         out(0x43, 0b00110100);
 
-        // Reload value 0xffff, low byte first.
-        out(0x40, 0xff);
-        out(0x40, 0xff);
+        // The reload value, low byte first.
+        let [low, high] = PIT_RELOAD.to_le_bytes();
+        out(0x40, low);
+        out(0x40, high);
 
         // Unmask all IRQs.
         out(PIC1_DATA, 0x0);
         out(PIC2_DATA, 0x0);
+    }
+}
+
+/// The cycles that the PIT has left until its next interrupt.
+///
+/// Call it with interrupts masked, so that no other read comes in between.
+pub fn pit_count() -> u16 {
+    // SAFETY: Latches the count of channel 0, and reads it, low byte first.
+    unsafe {
+        out(0x43, 0);
+        u16::from_le_bytes([inb(0x40), inb(0x40)])
     }
 }
 

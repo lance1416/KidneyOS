@@ -15,6 +15,7 @@ use crate::{
     paging::{PageManager, PageManagerDefault},
     start_kernel,
     threading::thread_functions::ThreadFunction,
+    user_program::time,
 };
 use core::{
     fmt,
@@ -137,6 +138,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         pic::init_pit();
     }
     println!("PIT set up!");
+    time::measure_tsc_rate();
 
     let kernel_threads: &[ThreadFunction] = match TEST {
         Some("sleep") => &[timer::sleep_test::long, timer::sleep_test::short],

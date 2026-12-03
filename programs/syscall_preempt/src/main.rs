@@ -47,7 +47,7 @@ fn check(number: i32, ok: bool) {
     }
 }
 
-/// The `CLOCK_MONOTONIC` time in nanoseconds, which can wrap.
+/// The `CLOCK_MONOTONIC` time in nanoseconds.
 fn now() -> i64 {
     let mut time = Timespec {
         tv_sec: 0,
@@ -56,9 +56,7 @@ fn now() -> i64 {
     let monotonic = i32::try_from(CLOCK_MONOTONIC).unwrap_or(-1);
     let result = kidneyos_syscalls::clock_gettime(monotonic, &raw mut time);
     check(10, result == 0);
-    time.tv_sec
-        .wrapping_mul(1_000_000_000)
-        .wrapping_add(time.tv_nsec)
+    time.tv_sec * 1_000_000_000 + time.tv_nsec
 }
 
 /// Fills `RANDOM` with one `getrandom` call.
@@ -94,7 +92,7 @@ extern "C" fn main() -> ! {
     for _ in 0..5 {
         let start = now();
         fill();
-        alone = alone.min(now().wrapping_sub(start));
+        alone = alone.min(now() - start);
     }
 
     let argv = [CHILD_PATH, core::ptr::null()];
@@ -129,7 +127,7 @@ extern "C" fn main() -> ! {
             break;
         }
         preempted |= starts.iter().any(|&start| {
-            let after = ran.wrapping_sub(start);
+            let after = ran - start;
             0 < after && after < alone / 2
         });
     }

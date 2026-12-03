@@ -1,13 +1,38 @@
 //! The clocks of `clock_gettime`.
 
-use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
-use core::arch::asm;
+use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts, pic, timer};
+use core::{
+    arch::asm,
+    sync::atomic::{AtomicU64, Ordering},
+};
+use kidneyos_shared::println;
 use kidneyos_syscalls::Timespec;
 
-/// The assumed rate of the time stamp counter.
+/// The rate of the time stamp counter (TSC) in Hz. [`measure_tsc_rate`] sets it.
+static TSC_RATE: AtomicU64 = AtomicU64::new(0);
+
+/// Measures the rate of the TSC against the PIT, which takes about 30 ms.
 ///
-/// TODO: Measure it. The counter runs at the CPU's clock rate.
-pub const TICKS_PER_SECOND: u64 = 100;
+/// Call it once at boot, after `pic::init_pit`, with interrupts masked.
+pub fn measure_tsc_rate() {
+    let period = u64::from(pic::PIT_RELOAD);
+    let start_count = u64::from(pic::pit_count());
+    let start = read_tsc();
+    // Stop in the same period, or the count doesn't show the time.
+    let (cycles, elapsed) = loop {
+        // The PIT counts down.
+        let cycles = (start_count + period - u64::from(pic::pit_count())) % period;
+        let elapsed = read_tsc() - start;
+        if cycles > period / 2 {
+            break (cycles, elapsed);
+        }
+    };
+    let interval = timer::TIMER_INTERRUPT_INTERVAL.as_micros();
+    let rate = u128::from(elapsed * period / cycles) * 1_000_000 / interval;
+    let rate = u64::try_from(rate).expect("the TSC rate fits in 64 bits");
+    println!("TSC: {} MHz", rate / 1_000_000);
+    TSC_RATE.store(rate, Ordering::Relaxed);
+}
 
 /// Converts a UTC date and time to seconds since 1970-01-01 00:00:00 UTC.
 fn rtc_to_unix_timestamp(
@@ -43,8 +68,7 @@ fn is_leap_year(year: i32) -> bool {
     (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
 }
 
-/// The time since boot, from the time stamp counter.
-pub fn get_tsc() -> Timespec {
+fn read_tsc() -> u64 {
     let mut tsc_high: u32;
     let mut tsc_low: u32;
 
@@ -58,14 +82,17 @@ pub fn get_tsc() -> Timespec {
         );
     }
 
-    let tsc = (u64::from(tsc_high) << 32) | u64::from(tsc_low);
+    (u64::from(tsc_high) << 32) | u64::from(tsc_low)
+}
 
-    let seconds = tsc / TICKS_PER_SECOND;
-    let nanoseconds = (tsc % TICKS_PER_SECOND) * (1_000_000_000 / TICKS_PER_SECOND);
-
+/// The time since boot, from the TSC.
+pub fn get_tsc() -> Timespec {
+    let tsc = read_tsc();
+    let rate = TSC_RATE.load(Ordering::Relaxed);
+    let nanoseconds = u128::from(tsc % rate) * 1_000_000_000 / u128::from(rate);
     Timespec {
-        tv_sec: seconds.cast_signed(),
-        tv_nsec: nanoseconds.cast_signed(),
+        tv_sec: (tsc / rate).cast_signed(),
+        tv_nsec: i64::try_from(nanoseconds).expect("less than a second"),
     }
 }
 
@@ -151,5 +178,38 @@ pub fn get_rtc() -> Timespec {
     Timespec {
         tv_sec: unix_time,
         tv_nsec: 0,
+    }
+}
+
+#[cfg(target_os = "none")]
+mod ktests {
+    use super::get_tsc;
+    use crate::interrupts::timer;
+    use core::time::Duration;
+
+    /// Waits for tick `tick`, and returns the `CLOCK_MONOTONIC` time.
+    fn time_at_tick(tick: u64) -> Duration {
+        while timer::ticks() < tick {
+            core::hint::spin_loop();
+        }
+        let now = get_tsc();
+        Duration::from_secs(now.tv_sec.cast_unsigned())
+            + Duration::from_nanos(now.tv_nsec.cast_unsigned())
+    }
+
+    kernel_test! {
+        /// The monotonic clock runs at the speed of the timer.
+        fn monotonic_clock_matches_the_timer() {
+            const TICKS: u32 = 10;
+            let first = timer::ticks() + 1;
+            let start = time_at_tick(first);
+            let elapsed = time_at_tick(first + u64::from(TICKS)) - start;
+            let expected = timer::TIMER_INTERRUPT_INTERVAL * TICKS;
+            // An emulator can delay timer interrupts.
+            assert!(
+                expected / 2 < elapsed && elapsed < expected * 2,
+                "{TICKS} ticks took {elapsed:?} instead of {expected:?}"
+            );
+        }
     }
 }

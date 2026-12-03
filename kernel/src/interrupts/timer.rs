@@ -9,10 +9,10 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
 /// The time between timer interrupts. The PIT's clock runs at 3579545 / 3 Hz,
-/// and it interrupts every 0xffff cycles (see
+/// and it interrupts every `pic::PIT_RELOAD` cycles (see
 /// <https://wiki.osdev.org/Programmable_Interval_Timer>).
 pub const TIMER_INTERRUPT_INTERVAL: Duration =
-    Duration::from_micros((10u64).pow(6) * 0xffff * 3 / 3579545);
+    Duration::from_micros((10u64).pow(6) * super::pic::PIT_RELOAD as u64 * 3 / 3579545);
 
 /// The number of timer interrupts since boot.
 static TICKS: AtomicU64 = AtomicU64::new(0);

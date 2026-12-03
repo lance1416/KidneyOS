@@ -22,19 +22,15 @@ const GAP_STEPS: i64 = 50;
 
 kidneyos_syscalls::entry_point!(main);
 
-/// The `CLOCK_MONOTONIC` time in nanoseconds, which can wrap, or `None` if the
-/// call fails.
+/// The `CLOCK_MONOTONIC` time in nanoseconds, or `None` if the call fails.
 fn now() -> Option<i64> {
     let mut time = Timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     let monotonic = i32::try_from(CLOCK_MONOTONIC).unwrap_or(-1);
-    (kidneyos_syscalls::clock_gettime(monotonic, &raw mut time) == 0).then(|| {
-        time.tv_sec
-            .wrapping_mul(1_000_000_000)
-            .wrapping_add(time.tv_nsec)
-    })
+    (kidneyos_syscalls::clock_gettime(monotonic, &raw mut time) == 0)
+        .then(|| time.tv_sec * 1_000_000_000 + time.tv_nsec)
 }
 
 fn send(time: i64) -> bool {
@@ -48,7 +44,7 @@ fn run() -> Option<()> {
     let mut step = i64::MAX;
     for _ in 0..100 {
         let time = now()?;
-        step = step.min(time.wrapping_sub(last));
+        step = step.min(time - last);
         last = time;
     }
     let gap = step.max(1).saturating_mul(GAP_STEPS);
@@ -56,7 +52,7 @@ fn run() -> Option<()> {
     let mut resumes = 0;
     while resumes < RESUMES && kidneyos_syscalls::lseek(STOP_FD, 0, SEEK_CUR) == 0 {
         let time = now()?;
-        if time.wrapping_sub(last) > gap {
+        if time - last > gap {
             send(time).then_some(())?;
             resumes += 1;
         }
