@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Starts a shell in the builder image. Set KIDNEYOS_PLATFORM (e.g. linux/amd64)
+# to select a platform other than the host's.
+
 set -euo pipefail
 
 usage() {
@@ -29,15 +32,12 @@ esac
 # shellcheck source=scripts/container-image.bash
 source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/container-image.bash"
 
-# Docker picks the image matching the host's architecture (arm64 on Apple
-# Silicon). Set KIDNEYOS_PLATFORM (e.g. linux/amd64) to force a specific one.
 platform_flags=()
 if [ -n "${KIDNEYOS_PLATFORM:-}" ]; then
   platform_flags=(--platform "$KIDNEYOS_PLATFORM")
 fi
 
-# The ${a[@]+...} form avoids an "unbound variable" error for an empty array
-# under `set -u` in bash 3.2, which is what macOS ships as /bin/bash.
+# In bash 3.2 (macOS), an empty array is an unbound variable without ${a[@]+...}.
 # shellcheck disable=SC2086 # extra_flags is intentionally word-split.
 docker run $extra_flags ${platform_flags[@]+"${platform_flags[@]}"} --rm -it \
   -v "$project_root:/KidneyOS" \

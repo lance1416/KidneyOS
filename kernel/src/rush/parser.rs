@@ -16,21 +16,18 @@ pub(crate) fn parse_input(input: &str) {
 
     match command {
         "cat" => {
-            // print the contents of a file
+            // TODO: Print a file.
         }
         "cd" => {
-            // change directory
             cd(args);
         }
         "clear" => {
-            // clear the screen
             clear();
         }
         "echo" => {
-            // print the arguments
+            // TODO: Print the arguments.
         }
         "exit" => {
-            // What the exit system call does.
             exit_process(0);
         }
         "ls" => {
@@ -39,11 +36,9 @@ pub(crate) fn parse_input(input: &str) {
             list(curr_dir.as_ref(), config);
         }
         "pwd" => {
-            // print working directory
             pwd();
         }
         _ => {
-            // command not found
             eprintln!("rush: {}: command not found", command);
         }
     }

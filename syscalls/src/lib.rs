@@ -1,3 +1,7 @@
+//! The system call interface of KidneyOS (see `docs/syscalls.md`): the
+//! definitions that the kernel and the user programs share, and the stubs that
+//! make the calls.
+
 #![no_std]
 
 pub type Pid = u16;
@@ -8,11 +12,9 @@ pub use defs::*;
 /// Defines a Rust program's entry point, `_start`, which calls `$main` (an
 /// `extern "C" fn() -> !`).
 ///
-/// `_start` isn't called but jumped to, with no return address on the stack:
-/// on x86_64 the kernel starts programs with the stack pointer 16-byte
-/// aligned, as the System V ABI specifies for the entry point, whereas a
-/// function expects the stack pointer to be 8 bytes off that (because of its
-/// return address). Calling `$main` from `_start` gets that right.
+/// The kernel starts a program with the stack pointer aligned to 16 bytes, but
+/// a function expects a return address below that. The call of `$main` from
+/// `_start` pushes one.
 #[macro_export]
 macro_rules! entry_point {
     ($main:path) => {
@@ -30,18 +32,12 @@ macro_rules! entry_point {
 }
 
 /// The system call instruction: `int 0x80`, or `syscall` with the
-/// `syscall-insn` feature.
-///
-/// The system call number goes in rax, up to six arguments in rdi, rsi, rdx,
-/// r10, r8 and r9 (as for Linux's `syscall`), and the result comes back in
-/// rax: a value, or `-errno`. With `int 0x80`, the kernel preserves every
-/// other register; `syscall` also overwrites rcx and r11 (the CPU puts the
-/// return address and rflags there).
+/// `syscall-insn` feature. `docs/syscalls.md` has the calling convention.
 #[cfg(feature = "stubs")]
 mod raw {
     use core::arch::asm;
 
-    /// The instruction, for `asm!`.
+    /// The system call instruction, for `asm!`.
     #[cfg(not(feature = "syscall-insn"))]
     macro_rules! syscall_insn {
         () => {
@@ -59,16 +55,13 @@ mod raw {
     ///
     /// # Safety
     ///
-    /// The arguments must be valid for the system call: the kernel checks
-    /// that pointer arguments are in the process's memory, but it writes to
-    /// that memory, which must not be in use as something else.
+    /// The memory that the system call writes to must not be in use as something
+    /// else.
     pub unsafe fn syscall6(number: usize, args: [usize; 6]) -> isize {
         let result;
-        // SAFETY: The instruction enters the kernel, which reads only the
-        // registers named here, writes only rax (and, for `syscall`, rcx and
-        // r11, marked as clobbered for both), and keeps every other register.
-        // The caller's contract covers what the system call does with its
-        // arguments.
+        // SAFETY: The system call reads only the registers named here, and
+        // writes only rax (and, with `syscall`, rcx and r11). The caller makes
+        // sure that it can write to its memory.
         unsafe {
             asm!(
                 syscall_insn!(),
@@ -134,11 +127,9 @@ mod raw {
     ///
     /// # Safety
     ///
-    /// Nothing in the process runs after this, and no destructor runs: the
-    /// caller must not need one to run.
+    /// No destructor runs: the caller must not need one to run.
     pub unsafe fn exit(code: i32) -> ! {
-        // SAFETY: `SYS_EXIT` ends the process and does not return, as
-        // `noreturn` says. It reads only rax and rdi.
+        // SAFETY: `SYS_EXIT` reads only rax and rdi, and does not return.
         unsafe {
             asm!(
                 syscall_insn!(),
@@ -151,12 +142,8 @@ mod raw {
     }
 }
 
-// The stubs are a C library of sorts for KidneyOS's user programs, and are
-// exported under the names of the C functions. The kernel only uses the
-// definitions above, and disables the `stubs` feature: otherwise these
-// symbols would replace the C library's functions of the same names in the
-// kernel's host tests. (cbindgen expands this crate with its default
-// features, so include/kidneyos.h always has them.)
+/// The stubs: C functions that each make one system call and return its result,
+/// which is `-errno` if the call failed. `include/kidneyos.h` declares them.
 #[cfg(feature = "stubs")]
 mod stubs {
     use super::raw::{self, syscall0, syscall1, syscall2, syscall3, syscall6};
@@ -195,8 +182,8 @@ mod stubs {
         value as isize as usize
     }
 
-    // The 64-bit values fill a register. These are casts and not `try_from`
-    // because the C programs link this crate without core's panic code.
+    // The C programs link this crate without `core`, so the conversions below
+    // must not panic.
     const _: () = assert!(usize::BITS == 64);
 
     #[expect(
@@ -218,174 +205,141 @@ mod stubs {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn exit(code: i32) {
-        // SAFETY: Exiting is sound at any point: the process ends.
+        // SAFETY: The process ends, so it needs no destructors.
         unsafe { raw::exit(code) }
     }
 
-    /// Returns the child's pid (a `pid_t`), or `-errno`.
+    /// Not implemented: fails with `ENOSYS`.
     #[unsafe(no_mangle)]
     pub extern "C" fn fork() -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The call has no pointer arguments.
         result_i32(unsafe { syscall0(SYS_FORK) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn read(fd: i32, buffer: *mut u8, count: usize) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall3(SYS_READ, arg_i32(fd), buffer as usize, count) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn write(fd: i32, buffer: *const u8, count: usize) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall3(SYS_WRITE, arg_i32(fd), buffer as usize, count) })
     }
 
+    /// Opens a file for reading and writing. `flags` is 0 or `O_CREATE`.
     #[unsafe(no_mangle)]
     pub extern "C" fn open(name: *const c_char, flags: usize) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall2(SYS_OPEN, name as usize, flags) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn close(fd: i32) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The call has no pointer arguments.
         result_i32(unsafe { syscall1(SYS_CLOSE, arg_i32(fd)) })
     }
 
-    /// Returns the new offset, or `-errno`.
+    /// Returns the new offset.
     #[unsafe(no_mangle)]
     pub extern "C" fn lseek(fd: i32, offset: i64, whence: i32) -> i64 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The call has no pointer arguments.
         let result = unsafe { syscall3(SYS_LSEEK, arg_i32(fd), arg_i64(offset), arg_i32(whence)) };
         result as i64
     }
 
+    /// Writes the path of the working directory to `buf`. Fails with `ERANGE` if
+    /// it doesn't fit.
     #[unsafe(no_mangle)]
     pub extern "C" fn getcwd(buf: *mut i8, size: usize) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall2(SYS_GETCWD, buf as usize, size) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn chdir(path: *const c_char) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall1(SYS_CHDIR, path as usize) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn mkdir(path: *const c_char) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall1(SYS_MKDIR, path as usize) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn fstat(fd: i32, statbuf: *mut Stat) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall2(SYS_FSTAT, arg_i32(fd), statbuf as usize) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn unlink(path: *const c_char) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall1(SYS_UNLINK, path as usize) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn link(source: *const c_char, dest: *const c_char) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall2(SYS_LINK, source as usize, dest as usize) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn symlink(source: *const c_char, dest: *const c_char) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall2(SYS_SYMLINK, source as usize, dest as usize) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn rename(source: *const c_char, dest: *const c_char) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall2(SYS_RENAME, source as usize, dest as usize) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn rmdir(path: *const c_char) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall1(SYS_RMDIR, path as usize) })
     }
 
+    /// Fills `output` with the next entries of a directory, and returns the
+    /// number of bytes used (0 at the end).
     #[unsafe(no_mangle)]
     pub extern "C" fn getdents(fd: i32, output: *mut Dirent, size: usize) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall3(SYS_GETDENTS, arg_i32(fd), output as usize, size) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn ftruncate(fd: i32, size: u64) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The call has no pointer arguments.
         result_i32(unsafe { syscall2(SYS_FTRUNCATE, arg_i32(fd), arg_u64(size)) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sync() -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The call has no pointer arguments.
         result_i32(unsafe { syscall0(SYS_SYNC) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn unmount(path: *const c_char) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall1(SYS_UNMOUNT, path as usize) })
     }
 
+    /// Mounts a file system at `target`. The only type is `"tmpfs"`, whose
+    /// `device` is the empty string.
     #[unsafe(no_mangle)]
     pub extern "C" fn mount(
         device: *const c_char,
         target: *const c_char,
         filesystem_type: *const c_char,
     ) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe {
             syscall3(
                 SYS_MOUNT,
@@ -396,131 +350,111 @@ mod stubs {
         })
     }
 
-    /// Takes and returns a `pid_t`, as in POSIX: the pid that exited, or
-    /// `-errno`.
+    /// Waits for the child `pid` (any child, if it is -1 or 0) to exit, and
+    /// returns its pid. Writes its status to `stat`, unless that is null.
+    /// `options` is ignored.
     #[unsafe(no_mangle)]
     pub extern "C" fn waitpid(pid: i32, stat: *mut i32, options: i32) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall3(SYS_WAITPID, arg_i32(pid), stat as usize, arg_i32(options)) })
     }
 
-    /// Starts the program at `path` as a child process (see `SYS_SPAWN`).
-    /// Returns its pid, or `-errno`. `argv` and `envp` are not passed on
-    /// yet (as in `execve`).
+    /// Starts the program at `path` as a child process, and returns its pid.
+    /// `argv` and `envp` are ignored.
     #[unsafe(no_mangle)]
     pub extern "C" fn spawn(
         path: *const c_char,
         argv: *const *const c_char,
         envp: *const *const c_char,
     ) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall3(SYS_SPAWN, path as usize, argv as usize, envp as usize) })
     }
 
-    /// The number of physical frames that the kernel has in use (see
-    /// `SYS_FRAMES_IN_USE`).
+    /// Returns the number of physical frames in use.
     #[unsafe(no_mangle)]
     pub extern "C" fn frames_in_use() -> i64 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The call has no pointer arguments.
         unsafe { syscall0(SYS_FRAMES_IN_USE) as i64 }
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn dup(fd: i32) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The call has no pointer arguments.
         result_i32(unsafe { syscall1(SYS_DUP, arg_i32(fd)) })
     }
 
-    /// Makes `new_fd` refer to the file of `old_fd`, and closes the file that
-    /// `new_fd` referred to (unless it is the same). Returns `new_fd`, or
-    /// `-errno`.
+    /// Makes `new_fd` refer to the file of `old_fd`, and returns `new_fd`. Closes
+    /// the file that `new_fd` referred to, unless it is the same.
     #[unsafe(no_mangle)]
     pub extern "C" fn dup2(old_fd: i32, new_fd: i32) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The call has no pointer arguments.
         result_i32(unsafe { syscall2(SYS_DUP2, arg_i32(old_fd), arg_i32(new_fd)) })
     }
 
+    /// Makes a pipe, and writes its read end to `fds[0]` and its write end to
+    /// `fds[1]`.
     #[unsafe(no_mangle)]
     pub extern "C" fn pipe(fds: *mut i32) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall1(SYS_PIPE, fds as usize) })
     }
 
+    /// Replaces the program of the process. Returns only if it fails. `argv` and
+    /// `envp` are ignored.
     #[unsafe(no_mangle)]
     pub extern "C" fn execve(
         filename: *const c_char,
         argv: *const *const c_char,
         envp: *const *const c_char,
     ) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall3(SYS_EXECVE, filename as usize, argv as usize, envp as usize) })
     }
 
-    // Seems to reference __kernel_timespec as the inputs for this syscall.
-    // Not sure if we have this implemented.
+    /// Not implemented: fails with `ENOSYS`.
     #[unsafe(no_mangle)]
     pub extern "C" fn nanosleep(duration: *const Timespec, remainder: *mut Timespec) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall2(SYS_NANOSLEEP, duration as usize, remainder as usize) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn getpid() -> Pid {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The call has no pointer arguments.
         result_pid(unsafe { syscall0(SYS_GETPID) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn getppid() -> Pid {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The call has no pointer arguments.
         result_pid(unsafe { syscall0(SYS_GETPPID) })
     }
 
     #[unsafe(no_mangle)]
     pub extern "C" fn scheduler_yield() -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The call has no pointer arguments.
         result_i32(unsafe { syscall0(SYS_SCHED_YIELD) })
     }
 
+    /// Writes the time of the clock `clock_id` (`CLOCK_*`) to `timespec`.
     #[unsafe(no_mangle)]
     pub extern "C" fn clock_gettime(clock_id: i32, timespec: *mut Timespec) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall2(SYS_CLOCK_GETTIME, arg_i32(clock_id), timespec as usize) })
     }
 
+    /// Fills `buf` with random bytes, and returns their number, which can be less
+    /// than `size`. `flags` is ignored.
     #[unsafe(no_mangle)]
     pub extern "C" fn getrandom(buf: *mut i8, size: usize, flags: usize) -> i32 {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall3(SYS_GETRANDOM, buf as usize, size, flags) })
     }
 
-    /// Returns the address of the mapping, or `-errno`.
+    /// Maps `length` bytes of the file `fd` at `addr` (rounded down to a page),
+    /// and returns the address. `offset` is a multiple of the page size. `flags`
+    /// is ignored.
     #[unsafe(no_mangle)]
     pub extern "C" fn mmap(
         addr: *mut c_void,
@@ -530,9 +464,7 @@ mod stubs {
         fd: i32,
         offset: i64,
     ) -> *mut c_void {
-        // SAFETY: The kernel checks each pointer argument against the
-        // process's memory, and writes only to the memory that the arguments
-        // name, as the C API says.
+        // SAFETY: The kernel maps only addresses that are not in use.
         let result = unsafe {
             syscall6(
                 SYS_MMAP,

@@ -1,21 +1,19 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! The child that `process_model` starts. What it does depends on the mode
-//! byte in `/child_mode`, which the parent writes before it starts the child
-//! (there are no program arguments):
+//! The child of `process_model`. Its parent writes a mode byte to
+//! `/child_mode`:
 //!
-//! - `w`: exits with 0 if `waitpid` on its parent, and on any child (it has
-//!   none), fail with ECHILD.
-//! - `p`: writes "hi" to fd 9 (a pipe's write end, from its parent) and opens
-//!   a file, then exits with 7 without closing either.
+//! - `w`: exits with 0 if `waitpid` on its parent and on any child fails with
+//!   `ECHILD`.
+//! - `p`: writes "hi" to fd 9 (the write end of a pipe) and opens a file, then
+//!   exits with 7 and closes neither.
 //! - `e`: writes its pid to `/exec_pid`, sets the mode to `c` and runs itself
-//!   again with execve.
-//! - `c`: exits with 0 if its pid is the one in `/exec_pid` (so execve kept
-//!   the pid).
-//! - `q`: exits with 0 at once.
+//!   again with `execve`.
+//! - `c`: exits with 0 if its pid is the one in `/exec_pid`.
+//! - `q`: exits with 0.
 //!
-//! An unknown mode, or a failed step, exits with 100 or more.
+//! Exits with 100 or more if the mode is unknown or a step fails.
 
 use core::ffi::c_char;
 use kidneyos_syscalls::{Errno, O_CREATE};
@@ -27,7 +25,7 @@ const FILE_PATH: *const c_char = c"/child_file".as_ptr();
 
 kidneyos_syscalls::entry_point!(main);
 
-/// Opens `path`, creating it if it doesn't exist.
+/// Opens the file `path`, and creates it if it doesn't exist.
 fn open_or_create(path: *const c_char) -> i32 {
     let fd = kidneyos_syscalls::open(path, 0);
     if fd >= 0 {

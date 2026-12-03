@@ -1,10 +1,11 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! For `make KIDNEYOS_TEST=usergp smoke-test`: raises a general protection
-//! fault in user mode, which must kill this process and nothing else. Started
-//! once per way of doing so; processes started together get consecutive pids,
-//! so the pid picks a different one for each. Exits with 1 if it survives.
+//! Causes a general protection fault in user mode, which must kill only this
+//! process (`make KIDNEYOS_TEST=usergp smoke-test`).
+//!
+//! The pid selects the fault: processes that start together have consecutive
+//! pids. Exits with 1 if it survives.
 
 use core::arch::asm;
 use core::ptr::read_volatile;
@@ -16,13 +17,12 @@ const NON_CANONICAL: usize = 0x0000_8000_0000_0000;
 kidneyos_syscalls::entry_point!(main);
 
 extern "C" fn main() -> ! {
-    // SAFETY: Each of these faults, and that is the point.
+    // SAFETY: Each of these faults.
     unsafe {
         match getpid() % 4 {
             0 => asm!("cli"),
             1 => asm!("hlt"),
-            // The breakpoint gate can't be used from ring 3, so this is a
-            // general protection fault too.
+            // Ring 3 can't use the breakpoint gate.
             2 => asm!("int3"),
             _ => {
                 read_volatile(NON_CANONICAL as *const u8);

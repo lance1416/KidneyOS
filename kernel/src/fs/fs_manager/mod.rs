@@ -1,16 +1,7 @@
-//! The tree of mounted file systems, and the file system calls on it.
+//! The tree of mounted file systems, and the operations on it.
 //!
-//! - [`mount`]: the mount table (the mounted file systems, by id).
-//! - [`manager`]: one mounted file system: its open files, the references to
-//!   its inodes, and the checks before each VFS call.
-//! - [`dcache`]: the dentry cache, the directory entries that the kernel has
-//!   read.
-//! - [`resolve`]: path resolution, with the iterative resolver of
-//!   [`crate::vfs::path`].
-//! - [`open_file`]: open files and the operations on them.
-//!
-//! [`RootFileSystem`] ties them together. It sits behind the root file system
-//! lock (see `docs/kernel-locking.md`).
+//! [`RootFileSystem`] is behind the root file system lock (see
+//! `docs/kernel-locking.md`).
 
 mod dcache;
 mod manager;
@@ -32,7 +23,6 @@ use core::sync::atomic::AtomicU64;
 /// All mounted file systems, as one tree.
 pub struct RootFileSystem {
     file_systems: MountTable,
-    /// The id of the next regular file opened.
     next_open_file_id: u64,
 }
 
@@ -50,8 +40,7 @@ impl RootFileSystem {
         Ok((fs, self.file_systems.get(fs).root()))
     }
 
-    /// The working directory of the first process: `/`, with a reference
-    /// (see [`Self::release_cwd`]).
+    /// The working directory `/`, with a reference (see [`Self::release_cwd`]).
     pub fn root_cwd(&mut self) -> Result<Cwd> {
         let dir = self.get_root()?;
         self.increment_inode_ref_count(dir.0, dir.1);
@@ -61,13 +50,13 @@ impl RootFileSystem {
         })
     }
 
-    /// A copy of `cwd`, for a new process, with its own reference.
+    /// A copy of `cwd`, with its own reference.
     pub fn share_cwd(&mut self, cwd: &Cwd) -> Cwd {
         self.increment_inode_ref_count(cwd.dir.0, cwd.dir.1);
         cwd.clone()
     }
 
-    /// Gives up the reference a process holds on its working directory.
+    /// Drops `cwd` and its reference.
     pub fn release_cwd(&mut self, cwd: Cwd) {
         self.decrement_inode_ref_count(cwd.dir.0, cwd.dir.1);
     }
@@ -102,8 +91,8 @@ impl RootFileSystem {
         result
     }
 
-    /// Unmounts the file system mounted at `path`. Fails with
-    /// [`Error::FileSystemInUse`] while anything refers to it.
+    /// Unmounts the file system at `path`. Returns [`Error::FileSystemInUse`] if
+    /// anything refers to it.
     pub fn unmount(&mut self, cwd: FsLocation, path: &Path) -> Result<()> {
         let (fs_id, inode) = self.resolve(cwd, path, FollowLast::Yes)?;
         let fs = self.file_systems.get(fs_id);
@@ -111,7 +100,7 @@ impl RootFileSystem {
             return Err(Error::NotMounted);
         }
         let Some((parent_fs, mount_point)) = fs.mount_point() else {
-            // `/` stays.
+            // `/` can't be unmounted.
             return Err(Error::FileSystemInUse);
         };
         let fs = self.file_systems.get_mut(fs_id);
@@ -124,12 +113,11 @@ impl RootFileSystem {
         Ok(())
     }
 
-    /// Opens the file at `path` (relative to `cwd`). Give it to
-    /// [`Self::close`] when it isn't needed any more.
+    /// Opens the file at `path`, relative to `cwd`. The caller must give it to
+    /// [`Self::close`].
     ///
-    /// [`Mode::CreateReadWrite`] creates a regular file if `path` names
-    /// nothing. It fails with [`Error::IsDirectory`] for a directory, and
-    /// with [`Error::Exists`] for a symbolic link that leads nowhere.
+    /// [`Mode::CreateReadWrite`] returns [`Error::IsDirectory`] for a directory,
+    /// and [`Error::Exists`] for a symbolic link whose target does not exist.
     pub fn open(&mut self, cwd: FsLocation, path: &Path, mode: Mode) -> Result<OpenFile> {
         let (fs, inode) = match self.resolve(cwd, path, FollowLast::Yes) {
             Err(Error::NotFound) if mode == Mode::CreateReadWrite => {
@@ -159,7 +147,7 @@ impl RootFileSystem {
                 name,
                 dir_only: false,
             } => name,
-            // As on Linux: `open("new/", O_CREAT)` is EISDIR.
+            // As on Linux, `open("new/", O_CREAT)` gives `EISDIR`.
             _ => return Err(Error::IsDirectory),
         };
         let id = self.new_open_file_id();
@@ -172,14 +160,13 @@ impl RootFileSystem {
         })
     }
 
-    /// Changes the working directory `cwd` to `path`. On an error, `cwd`
-    /// doesn't change.
+    /// Changes the working directory `cwd` to `path`. An error leaves `cwd`
+    /// unchanged.
     pub fn chdir(&mut self, cwd: &mut Cwd, path: &Path) -> Result<()> {
         let (fs_id, inode) = self.resolve(cwd.dir, path, FollowLast::Yes)?;
         if !self.file_systems.get(fs_id).is_directory(inode) {
             return Err(Error::NotDirectory);
         }
-        // The working directory holds a reference (e.g. this prevents it from being unmounted).
         self.increment_inode_ref_count(fs_id, inode);
         let (prev_fs, prev_inode) = core::mem::replace(&mut cwd.dir, (fs_id, inode));
         self.decrement_inode_ref_count(prev_fs, prev_inode);
@@ -224,7 +211,7 @@ impl RootFileSystem {
                 dir_only: false,
             } => name,
             LastName::Entry { dir_only: true, .. } => {
-                // `unlink("x/")`: EISDIR for a directory, as for "x".
+                // `path` ends with `/`: an error if it is not a directory.
                 self.resolve(cwd, path, FollowLast::No)?;
                 return Err(Error::IsDirectory);
             }
@@ -244,8 +231,8 @@ impl RootFileSystem {
         self.file_systems.get_mut(fs).rmdir(parent, name)
     }
 
-    /// Makes `dest` a hard link to `source`. A symbolic link in the last
-    /// component of `source` is not followed (as on Linux).
+    /// Makes `dest` a hard link to `source`. As on Linux, if `source` is a
+    /// symbolic link, the link itself gets the new name.
     pub fn link(&mut self, cwd: FsLocation, source: &Path, dest: &Path) -> Result<()> {
         let (source_fs, inode) = self.resolve(cwd, source, FollowLast::No)?;
         let ((dest_fs, parent), last) = self.resolve_parent(cwd, dest)?;
@@ -269,9 +256,8 @@ impl RootFileSystem {
         self.file_systems.get_mut(fs).symlink(target, parent, name)
     }
 
-    /// Renames a file or a symbolic link (a directory can't be renamed:
-    /// [`Error::NotPermitted`]). An existing `dest` is not replaced
-    /// ([`Error::Exists`]).
+    /// Renames a file or a symbolic link. Returns [`Error::NotPermitted`] for a
+    /// directory, and [`Error::Exists`] if `dest` exists.
     pub fn rename(&mut self, cwd: FsLocation, source: &Path, dest: &Path) -> Result<()> {
         let ((source_fs, source_parent), source_last) = self.resolve_parent(cwd, source)?;
         let ((dest_fs, dest_parent), dest_last) = self.resolve_parent(cwd, dest)?;
@@ -286,8 +272,7 @@ impl RootFileSystem {
             LastName::Dot(_) => return Err(Error::InvalidArgument),
         };
         if path_names_directory(source) || path_names_directory(dest) {
-            // Only a directory can be named with a trailing `/`, and
-            // directories can't be renamed.
+            // Only a directory can have a trailing `/`.
             let (fs, inode) = self.resolve(cwd, source, FollowLast::No)?;
             if !self.file_systems.get(fs).is_directory(inode) {
                 return Err(Error::NotDirectory);
@@ -305,8 +290,7 @@ impl RootFileSystem {
         )
     }
 
-    /// Syncs all file systems to disk. It goes on after a failure, and
-    /// returns the first error.
+    /// Syncs every file system, and returns the first error.
     pub fn sync(&mut self) -> Result<()> {
         let mut result = Ok(());
         for fs in self.file_systems.iter_mut() {
@@ -315,19 +299,18 @@ impl RootFileSystem {
         result
     }
 
-    /// Adds a reference to an inode (see
-    /// [`manager::ManagedFileSystem::inc_ref`]).
+    /// Adds a reference to an inode, which keeps it from being released.
     pub fn increment_inode_ref_count(&mut self, fs: FileSystemID, inode: INodeNum) {
         self.file_systems.get_mut(fs).inc_ref(inode);
     }
 
-    /// Drops a reference to an inode.
+    /// Drops a reference to an inode, and releases it after the last one.
     pub fn decrement_inode_ref_count(&mut self, fs: FileSystemID, inode: INodeNum) {
         self.file_systems.get_mut(fs).dec_ref(inode);
     }
 
     /// Reads from `inode` of `fs` at `offset`, until `buffer` is full or the
-    /// file ends (for the page fault handler).
+    /// file ends.
     pub fn read_direct(
         &mut self,
         fs: FileSystemID,
@@ -347,20 +330,19 @@ impl Default for RootFileSystem {
     }
 }
 
-/// The name of a new entry (made by `link` or `symlink`).
+/// The name for a new entry that is not a directory.
 fn new_entry_name(last: LastName<'_>) -> Result<&Path> {
     match last {
         LastName::Entry {
             name,
             dir_only: false,
         } => Ok(name),
-        // The new entry would not be a directory.
         LastName::Entry { dir_only: true, .. } => Err(Error::NotDirectory),
         LastName::Root | LastName::Dot(_) => Err(Error::Exists),
     }
 }
 
-/// Whether `path` ends with `/`, so that it can only name a directory.
+/// Whether `path` ends with `/`, and so must name a directory.
 fn path_names_directory(path: &Path) -> bool {
     path.len() > 1 && path.ends_with('/')
 }

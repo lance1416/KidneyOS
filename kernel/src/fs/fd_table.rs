@@ -1,25 +1,22 @@
 //! The file descriptor table of a process.
 //!
-//! A descriptor refers to an open file description (an `Arc`), which
-//! descriptors made by `dup`, `dup2` and `spawn` share, with its offset. The
-//! table itself only maps numbers to descriptions; it never closes a file. A
-//! description that leaves a table is given back to the caller, which closes
-//! it (with [`crate::fs::put_file`]) once no lock is held, because closing a
-//! regular file needs the root file system lock (see
-//! `docs/kernel-locking.md`).
+//! A descriptor refers to an open file description (an `Arc`). The descriptors
+//! that `dup`, `dup2` and `spawn` make share it.
+//!
+//! The table never closes a file. The caller must give each description that
+//! leaves the table to [`crate::fs::put_file`], with no lock held.
 
 use crate::fs::FileDescriptor;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use kidneyos_syscalls::defs::Errno;
 
-/// The most descriptors that a process can have open (Linux's default).
+/// The most descriptors that a process can have open (as on Linux).
 pub const MAX_OPEN_FILES: usize = 1024;
 
-/// Maps the file descriptors `0..MAX_OPEN_FILES` of a process to the files
-/// they refer to.
+/// Maps the file descriptors `0..MAX_OPEN_FILES` of a process to files.
 pub struct FdTable<T> {
-    /// Indexed by descriptor. Trailing `None`s are trimmed.
+    /// The files by descriptor.
     files: Vec<Option<Arc<T>>>,
 }
 
@@ -59,7 +56,7 @@ impl<T> FdTable<T> {
         Ok(FileDescriptor::try_from(index).expect("MAX_OPEN_FILES fits in a descriptor"))
     }
 
-    /// Makes `fd` refer to `file`, and returns what it referred to before.
+    /// Makes `fd` refer to `file`, and returns the file it referred to before.
     pub fn insert_at(&mut self, fd: FileDescriptor, file: Arc<T>) -> Result<Option<Arc<T>>, Errno> {
         let index = Self::index(fd)?;
         if self.files.len() <= index {
@@ -90,8 +87,7 @@ impl<T> FdTable<T> {
             .collect()
     }
 
-    /// A copy of the table, for a new process: each descriptor refers to the
-    /// same file as here.
+    /// A copy of the table, which refers to the same files.
     pub fn duplicate(&self) -> Self {
         Self {
             files: self.files.clone(),

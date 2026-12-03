@@ -1,17 +1,18 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! One round of the `frame_leak` test: touches `PAGES` pages of the stack
-//! (each faulted in from the stack VMA), counts the round in `COUNTER_PATH`
-//! (one byte per round), and runs itself again until `ROUNDS` rounds have
-//! run; the last one exits with 0. Each round is a new process, and the
-//! rounds together touch several times the memory the smoke test gives QEMU.
+//! One round of the `frame_leak` test: touches `PAGES` pages of the stack,
+//! adds a byte to the file `COUNTER_PATH`, and runs itself again with
+//! `execve`. Round `ROUNDS` exits with 0.
+//!
+//! All rounds together touch more memory than the test gives QEMU, so they
+//! pass only if each `execve` frees the frames of the round before.
 
 use core::ffi::c_char;
 use core::ptr::{read_volatile, write_volatile};
 use kidneyos_syscalls::O_CREATE;
 
-/// 8MiB per round, within the 16MiB stack.
+/// 8 MiB per round, within the 16 MiB stack.
 const PAGES: usize = 2048;
 const ROUNDS: usize = 24;
 const PAGE_SIZE: usize = 4096;
@@ -21,8 +22,8 @@ const COUNTER_PATH: *const c_char = c"/frame_leak_rounds".as_ptr();
 
 kidneyos_syscalls::entry_point!(main);
 
-/// Writes to and reads back one byte in each of `PAGES` pages below the
-/// stack pointer. Returns whether they all read back.
+/// Writes one byte to each of `PAGES` pages below the stack pointer, and
+/// returns whether they all read back.
 #[inline(never)]
 fn touch_stack_pages() -> bool {
     let marker = 0_u8;
@@ -37,13 +38,13 @@ fn touch_stack_pages() -> bool {
     (0..PAGES).all(|i| unsafe { read_volatile(page(i)) } == pattern(i))
 }
 
-/// What page `i` holds: the low byte of `i`.
+/// The byte in page `i`.
 fn pattern(i: usize) -> u8 {
     i.to_le_bytes()[0]
 }
 
-/// Counts this round, and returns how many rounds have run (this one too),
-/// or `None` on an error.
+/// Counts this round, and returns the number of rounds with this one, or
+/// `None` on an error.
 fn count_round() -> Option<usize> {
     let fd = kidneyos_syscalls::open(COUNTER_PATH, O_CREATE);
     if fd < 0 {
@@ -51,7 +52,7 @@ fn count_round() -> Option<usize> {
     }
     let mut buffer = [0_u8; ROUNDS + 1];
     let read = kidneyos_syscalls::read(fd, buffer.as_mut_ptr(), buffer.len());
-    // Reading moved the offset to the end of the file.
+    // The read moved the offset to the end of the file.
     let wrote = kidneyos_syscalls::write(fd, b"r".as_ptr(), 1);
     kidneyos_syscalls::close(fd);
     let rounds_before = usize::try_from(read).ok()?;

@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 
-# Checks the message of every commit in a revision range with the same script
-# the commit-msg hook uses (.githooks/commit-msg).
+# Checks the message of every commit in a revision range with
+# .githooks/commit-msg. Run by `make check-commits`.
 #
-# Usage: build-support/check-commit-messages.bash RANGE   (e.g. origin/main..HEAD)
-# Run through `make check-commits COMMIT_RANGE=...`.
+# Usage: build-support/check-commit-messages.bash RANGE
 
 set -euo pipefail
 

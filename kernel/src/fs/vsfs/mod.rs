@@ -1,4 +1,4 @@
-//! VSFS, the "very simple file system" of the CSC369 assignments, read only.
+//! VSFS, the "very simple file system" of the CSC369 course, read only.
 //!
 //! Layout, in blocks of [`VSFS_BLOCK_SIZE`] bytes:
 //!
@@ -8,8 +8,7 @@
 //! - blocks 3 to `data_start - 1`: the inode table
 //! - blocks `data_start` to `num_blocks - 1`: data
 //!
-//! Every value read from the disk is checked before it is used, so a corrupt
-//! image gives [`Error::Corrupt`], never a panic.
+//! A corrupt image gives [`Error::Corrupt`], not a panic.
 
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block};
 use crate::vfs::{
@@ -32,11 +31,11 @@ pub const VSFS_INODE_TABLE_BLOCK: u32 = 3;
 pub const VSFS_INODE_SIZE: usize = 64;
 const INODES_PER_BLOCK: u32 = 64;
 const _: () = assert!(INODES_PER_BLOCK as usize * VSFS_INODE_SIZE == VSFS_BLOCK_SIZE);
-/// Block numbers in the indirect block.
+/// The number of block numbers in the indirect block.
 const INDIRECT_ENTRIES: usize = VSFS_BLOCK_SIZE / size_of::<u32>();
 /// The size of a directory entry: an inode number and a NUL-terminated name.
 const DENTRY_SIZE: usize = 256;
-/// The inode number of a free directory entry (and above all valid ones).
+/// Inode numbers from here on mark a free directory entry.
 const VSFS_INO_MAX: u32 = 0x8000;
 const ROOT_INODE: INodeNum = 0;
 
@@ -56,16 +55,13 @@ struct RawSuperBlock {
     data_start: U32,
 }
 
-/// The superblock, after its values were checked.
+/// The superblock, with valid values.
 #[derive(Debug, Clone, Copy)]
 pub struct SuperBlock {
-    /// Total number of inodes.
     pub num_inodes: u32,
-    /// Number of free inodes.
     pub free_inodes: u32,
-    /// File system size in blocks.
+    /// The size of the file system in blocks.
     pub num_blocks: u32,
-    /// Number of free blocks.
     pub free_blocks: u32,
     /// The first data block, after the inode table.
     pub data_start: u32,
@@ -74,16 +70,16 @@ pub struct SuperBlock {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, FromBytes, KnownLayout, Immutable, Unaligned)]
 struct Inode {
-    /// File type and permissions.
+    /// The file type and the permissions.
     mode: U32,
-    /// Number of hard links.
+    /// The number of hard links.
     n_links: U32,
-    /// Number of blocks in the file.
+    /// The number of blocks in the file.
     block_count: U32,
     _padding: U32,
-    /// File size in bytes.
+    /// The file size in bytes.
     size: U64,
-    /// Last modification time (seconds, nanoseconds).
+    /// The last modification time (seconds, nanoseconds).
     _mtime: [U64; 2],
     direct_blocks: [U32; VSFS_DIRECT_BLOCKS],
     indirect_block: U32,
@@ -173,13 +169,12 @@ impl VSFS {
         Ok(fs)
     }
 
-    /// The superblock.
     pub fn superblock(&self) -> &SuperBlock {
         &self.superblock
     }
 
-    /// Reads part of the block `number` into `buf`, starting at sector
-    /// `first_sector` of the block. `buf` is a whole number of sectors.
+    /// Reads from the block `number` into `buf`, from sector `first_sector` of
+    /// the block on. `buf` must be a whole number of sectors.
     fn read_sectors(&self, number: u32, first_sector: u32, buf: &mut [u8]) -> Result<()> {
         for (sector, chunk) in
             (first_sector..SECTORS_PER_BLOCK).zip(buf.chunks_mut(BLOCK_SECTOR_SIZE))
@@ -230,7 +225,7 @@ impl VSFS {
             return Err(Error::Corrupt("file larger than its indirect block"));
         }
         let indirect = self.data_block(inode.indirect_block.get())?;
-        // Read only the sector of the indirect block that holds the entry.
+        // The sector of the indirect block that holds the entry.
         let entry_offset = entry * size_of::<u32>();
         let mut sector = [0; BLOCK_SECTOR_SIZE];
         let sector_in_block = u32::try_from(entry_offset / BLOCK_SECTOR_SIZE).expect("< 8");
@@ -241,8 +236,8 @@ impl VSFS {
         self.data_block(number.get())
     }
 
-    /// Reads from the file `inode` at `offset` into `buf`, as much as is
-    /// there. It doesn't check the type of the inode.
+    /// Reads from `inode` (a file or a directory) at `offset`, until `buf` is
+    /// full or the data ends.
     fn read_data(&self, inode: &Inode, offset: u64, buf: &mut [u8]) -> Result<usize> {
         let size = inode.size.get();
         let mut done = 0;
@@ -256,7 +251,6 @@ impl VSFS {
             let sector_in_block = u32::try_from(within / BLOCK_SECTOR_SIZE).expect("< 8");
             self.read_sectors(number, sector_in_block, &mut sector)?;
             let start = within % BLOCK_SECTOR_SIZE;
-            // the rest of the buffer, of the file and of the sector
             let left_in_file = usize::try_from(size - position).unwrap_or(usize::MAX);
             let n = min(
                 buf.len() - done,
@@ -293,7 +287,6 @@ impl SimpleFileSystem for VSFS {
             let (number, name) = dentry.split_at(size_of::<u32>());
             let number = u32::from_le_bytes(number.try_into().expect("4 bytes"));
             if number >= VSFS_INO_MAX {
-                // a free entry
                 continue;
             }
             let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
@@ -303,7 +296,7 @@ impl SimpleFileSystem for VSFS {
                 return Err(Error::Corrupt("bad file name"));
             }
             if name == "." || name == ".." {
-                // the kernel resolves these itself
+                // The kernel resolves these itself.
                 continue;
             }
             let r#type = self
@@ -336,7 +329,7 @@ impl SimpleFileSystem for VSFS {
     }
 
     fn readlink(&mut self, _link: INodeNum) -> Result<String> {
-        // This VSFS has no symbolic links.
+        // VSFS has no symbolic links.
         Err(Error::NotLink)
     }
 
@@ -380,7 +373,7 @@ mod test {
     use crate::vfs::OwnedDirEntry;
     use std::io::{Cursor, Read};
 
-    /// The bytes of a gzipped test image in `tests/vsfs`.
+    /// The bytes of a test image in `tests/vsfs`.
     fn image_bytes(name: &str) -> Vec<u8> {
         let file = std::fs::File::open(format!("tests/vsfs/{name}.disk.gz")).unwrap();
         let mut bytes = Vec::new();
@@ -432,7 +425,7 @@ mod test {
         })
     }
 
-    // Expected values come from an independent reader of the images.
+    // The expected values come from another VSFS reader.
     #[test]
     fn one_file() {
         let mut vsfs = open_image("vsfs-1file");
@@ -451,7 +444,7 @@ mod test {
             read_all(&mut vsfs, file, 512),
             b"Congratulations - you read a file!\n"
         );
-        // reads at and past the end
+        // Reads at and past the end.
         let mut buf = [0; 8];
         assert_eq!(vsfs.read(file, 35, &mut buf).unwrap(), 0);
         assert_eq!(vsfs.read(file, u64::MAX, &mut buf).unwrap(), 0);
@@ -463,7 +456,7 @@ mod test {
 
     #[test]
     fn indirect_blocks() {
-        // shake-long.txt has 1029 blocks: 5 direct and a full indirect block
+        // `shake-long.txt` has 5 direct blocks and a full indirect block.
         for image in ["vsfs-3file", "vsfs-4file"] {
             let mut vsfs = open_image(image);
             for (name, size, hash) in [
@@ -476,7 +469,7 @@ mod test {
                 let data = read_all(&mut vsfs, file, 64 * 1024);
                 assert_eq!(data.len() as u64, size, "{name}");
                 assert_eq!(fnv1a(&data), hash, "{name}");
-                // odd sizes that cross sector and block ends give the same
+                // Reads that cross the ends of sectors and blocks.
                 if size < 100_000 {
                     for chunk in [1, 37, 511, 513, 4097] {
                         assert_eq!(read_all(&mut vsfs, file, chunk), data, "{name}/{chunk}");
@@ -496,7 +489,7 @@ mod test {
         let last = entries[41].inode;
         assert_eq!(read_all(&mut vsfs, last, 100), vec![0; 2068]);
 
-        // the root directory itself has an indirect block here
+        // Here the root directory has an indirect block.
         let mut vsfs = open_image("vsfs-many");
         let entries = root_entries(&mut vsfs);
         assert_eq!(entries.len(), 100);
@@ -523,7 +516,7 @@ mod test {
         assert_eq!(names, expected);
         let file = inode_of(&mut vsfs, "keepfile-04");
         assert_eq!(read_all(&mut vsfs, file, 4096), vec![b'E'; 4096]);
-        // a removed file's inode can't be opened
+        // The inode of a removed file.
         assert_eq!(vsfs.open(2), Err(Error::NotFound));
 
         for image in ["vsfs-empty", "vsfs-empty2"] {
@@ -557,7 +550,7 @@ mod test {
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
 
-    /// Byte offset of the inode `n` in an image.
+    /// The byte offset of the inode `n` in an image.
     fn inode_at(n: usize) -> usize {
         VSFS_INODE_TABLE_BLOCK as usize * VSFS_BLOCK_SIZE + n * VSFS_INODE_SIZE
     }
@@ -572,37 +565,38 @@ mod test {
         };
         let is_corrupt = |result: Result<VSFS>| matches!(result, Err(Error::Corrupt(_)));
         assert!(is_corrupt(open_bytes(vec![0; 64 * 1024])));
-        // superblock values: num_inodes at 16, num_blocks at 24, data_start at 32
+        // The superblock has `num_inodes` at 16, `num_blocks` at 24 and
+        // `data_start` at 32.
         assert!(is_corrupt(corrupt(&|b| put_u32(b, 16, 0))));
         assert!(is_corrupt(corrupt(&|b| put_u32(b, 16, 1_000_000))));
         assert!(is_corrupt(corrupt(&|b| put_u32(b, 24, 1_000_000))));
         assert!(is_corrupt(corrupt(&|b| put_u32(b, 32, 0))));
         assert!(is_corrupt(corrupt(&|b| put_u32(b, 32, 5000))));
-        // the device is smaller than the file system
+        // The device is smaller than the file system.
         assert!(is_corrupt(corrupt(&|b| b.truncate(1024 * 1024))));
-        // the root is not a directory
+        // The root is not a directory.
         assert!(is_corrupt(corrupt(&|b| put_u32(b, inode_at(0), 0o100600))));
 
-        // shake-short.txt (inode 1): a direct block outside the data blocks
+        // `shake-short.txt` (inode 1) has a direct block outside the data blocks.
         let mut vsfs = corrupt(&|b| put_u32(b, inode_at(1) + 40, 1)).unwrap();
         let mut buf = [0; 16];
         assert!(matches!(vsfs.read(1, 0, &mut buf), Err(Error::Corrupt(_))));
-        // a size larger than its blocks
+        // Its size is larger than its blocks.
         let mut vsfs = corrupt(&|b| put_u32(b, inode_at(1) + 16, 1 << 30)).unwrap();
         assert!(matches!(
             vsfs.read(1, 50_000, &mut buf),
             Err(Error::Corrupt(_))
         ));
-        // shake-long.txt (inode 3): a bad indirect block number
+        // `shake-long.txt` (inode 3) has a bad indirect block number.
         let mut vsfs = corrupt(&|b| put_u32(b, inode_at(3) + 60, u32::MAX)).unwrap();
         assert!(matches!(
             vsfs.read(3, 6 * 4096, &mut buf),
             Err(Error::Corrupt(_))
         ));
-        // an unknown inode type
+        // An unknown inode type.
         let mut vsfs = corrupt(&|b| put_u32(b, inode_at(2), 0o120777)).unwrap();
         assert!(matches!(vsfs.readdir(0), Err(Error::Corrupt(_))));
-        // a directory entry of a free inode
+        // A directory entry of a free inode.
         let mut vsfs = corrupt(&|b| {
             let root_block = u32::from_le_bytes(b[inode_at(0) + 40..][..4].try_into().unwrap());
             put_u32(

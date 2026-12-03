@@ -71,8 +71,7 @@
 #define SYS_FSTAT 108
 
 /**
- * `lseek(fd, offset, whence)`, which returns the new offset. (The number is
- * i386 Linux's `_llseek`, which passes the offset by pointer.)
+ * Passes the offset by value, unlike `_llseek` of i386 Linux.
  */
 #define SYS_LSEEK 140
 
@@ -89,16 +88,12 @@
 #define SYS_GETRANDOM 355
 
 /**
- * `spawn(path, argv, envp)`: starts the program at `path` as a new child
- * process, which shares the caller's open files and working directory, and
- * returns its pid. KidneyOS's own call (there is no fork); its number is
- * above i386 Linux's.
+ * A call that only KidneyOS has.
  */
 #define SYS_SPAWN 512
 
 /**
- * `frames_in_use()`: the number of physical frames that the kernel has in
- * use, for the leak tests; the kernel also logs it. KidneyOS's own call.
+ * A call that only KidneyOS has.
  */
 #define SYS_FRAMES_IN_USE 513
 
@@ -119,8 +114,8 @@
 #define PROT_EXEC 4
 
 /**
- * An error number, with the values Linux uses. A system call that fails
- * returns `-errno` in rax.
+ * An error number, with the value that Linux uses. A system call that fails
+ * returns `-errno`.
  */
 enum Errno
 #if __STDC_VERSION__ >= 202311L
@@ -148,11 +143,11 @@ enum Errno
    */
   EBADF = 9,
   /**
-   * No child process (to wait for).
+   * No child process.
    */
   ECHILD = 10,
   /**
-   * Resource temporarily unavailable (no free pid, for example).
+   * Resource temporarily unavailable.
    */
   EAGAIN = 11,
   /**
@@ -242,31 +237,42 @@ typedef enum Errno Errno;
 typedef int32_t Errno;
 #endif // __STDC_VERSION__ >= 202311L
 
+/**
+ * Information about a file, for `fstat`.
+ */
 typedef struct Stat {
   uint32_t inode;
   uint32_t nlink;
   uint64_t size;
+  /**
+   * The type of the file (`S_*`).
+   */
   uint8_t type;
   /**
-   * Always zero. (It makes the padding explicit, so that the kernel
-   * never copies uninitialized bytes to user memory.)
+   * Always zero.
    */
   uint8_t _padding[7];
 } Stat;
 
+/**
+ * A directory entry, for `getdents`.
+ */
 typedef struct Dirent {
   /**
-   * Opaque offset value to be used with seekdir.
+   * The offset of this entry, for `lseek` with `SEEK_SET`.
    */
   int64_t offset;
   uint32_t inode;
   /**
-   * Length of this directory entry in bytes.
+   * The size of this entry in bytes, with its name.
    */
   uint16_t reclen;
+  /**
+   * The type of the file (`S_*`).
+   */
   uint8_t type;
   /**
-   * Null-terminated file name
+   * The file name, which ends with a NUL byte.
    */
   uint8_t name[0];
 } Dirent;
@@ -284,7 +290,7 @@ typedef uint16_t Pid;
 void exit(int32_t code);
 
 /**
- * Returns the child's pid (a `pid_t`), or `-errno`.
+ * Not implemented: fails with `ENOSYS`.
  */
 int32_t fork(void);
 
@@ -292,15 +298,22 @@ int32_t read(int32_t fd, uint8_t *buffer, uintptr_t count);
 
 int32_t write(int32_t fd, const uint8_t *buffer, uintptr_t count);
 
+/**
+ * Opens a file for reading and writing. `flags` is 0 or `O_CREATE`.
+ */
 int32_t open(const char *name, uintptr_t flags);
 
 int32_t close(int32_t fd);
 
 /**
- * Returns the new offset, or `-errno`.
+ * Returns the new offset.
  */
 int64_t lseek(int32_t fd, int64_t offset, int32_t whence);
 
+/**
+ * Writes the path of the working directory to `buf`. Fails with `ERANGE` if
+ * it doesn't fit.
+ */
 int32_t getcwd(int8_t *buf, uintptr_t size);
 
 int32_t chdir(const char *path);
@@ -319,6 +332,10 @@ int32_t rename(const char *source, const char *dest);
 
 int32_t rmdir(const char *path);
 
+/**
+ * Fills `output` with the next entries of a directory, and returns the
+ * number of bytes used (0 at the end).
+ */
 int32_t getdents(int32_t fd, struct Dirent *output, uintptr_t size);
 
 int32_t ftruncate(int32_t fd, uint64_t size);
@@ -327,40 +344,53 @@ int32_t sync(void);
 
 int32_t unmount(const char *path);
 
+/**
+ * Mounts a file system at `target`. The only type is `"tmpfs"`, whose
+ * `device` is the empty string.
+ */
 int32_t mount(const char *device, const char *target, const char *filesystem_type);
 
 /**
- * Takes and returns a `pid_t`, as in POSIX: the pid that exited, or
- * `-errno`.
+ * Waits for the child `pid` (any child, if it is -1 or 0) to exit, and
+ * returns its pid. Writes its status to `stat`, unless that is null.
+ * `options` is ignored.
  */
 int32_t waitpid(int32_t pid, int32_t *stat, int32_t options);
 
 /**
- * Starts the program at `path` as a child process (see `SYS_SPAWN`).
- * Returns its pid, or `-errno`. `argv` and `envp` are not passed on
- * yet (as in `execve`).
+ * Starts the program at `path` as a child process, and returns its pid.
+ * `argv` and `envp` are ignored.
  */
 int32_t spawn(const char *path, const char *const *argv, const char *const *envp);
 
 /**
- * The number of physical frames that the kernel has in use (see
- * `SYS_FRAMES_IN_USE`).
+ * Returns the number of physical frames in use.
  */
 int64_t frames_in_use(void);
 
 int32_t dup(int32_t fd);
 
 /**
- * Makes `new_fd` refer to the file of `old_fd`, and closes the file that
- * `new_fd` referred to (unless it is the same). Returns `new_fd`, or
- * `-errno`.
+ * Makes `new_fd` refer to the file of `old_fd`, and returns `new_fd`. Closes
+ * the file that `new_fd` referred to, unless it is the same.
  */
 int32_t dup2(int32_t old_fd, int32_t new_fd);
 
+/**
+ * Makes a pipe, and writes its read end to `fds[0]` and its write end to
+ * `fds[1]`.
+ */
 int32_t pipe(int32_t *fds);
 
+/**
+ * Replaces the program of the process. Returns only if it fails. `argv` and
+ * `envp` are ignored.
+ */
 int32_t execve(const char *filename, const char *const *argv, const char *const *envp);
 
+/**
+ * Not implemented: fails with `ENOSYS`.
+ */
 int32_t nanosleep(const struct Timespec *duration, struct Timespec *remainder);
 
 Pid getpid(void);
@@ -369,12 +399,21 @@ Pid getppid(void);
 
 int32_t scheduler_yield(void);
 
+/**
+ * Writes the time of the clock `clock_id` (`CLOCK_*`) to `timespec`.
+ */
 int32_t clock_gettime(int32_t clock_id, struct Timespec *timespec);
 
+/**
+ * Fills `buf` with random bytes, and returns their number, which can be less
+ * than `size`. `flags` is ignored.
+ */
 int32_t getrandom(int8_t *buf, uintptr_t size, uintptr_t flags);
 
 /**
- * Returns the address of the mapping, or `-errno`.
+ * Maps `length` bytes of the file `fd` at `addr` (rounded down to a page),
+ * and returns the address. `offset` is a multiple of the page size. `flags`
+ * is ignored.
  */
 void *mmap(void *addr, uintptr_t length, int32_t prot, int32_t flags, int32_t fd, int64_t offset);
 

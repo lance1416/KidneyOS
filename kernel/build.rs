@@ -4,12 +4,11 @@ fn main() {
     write_init_programs();
 }
 
-/// Writes `init_programs.rs` to OUT_DIR: the user programs the kernel starts
-/// (see `INIT_PROGRAMS` in main.rs), as an array of `include_bytes!`s.
+/// Writes `init_programs.rs` to `OUT_DIR`: the value of `INIT_PROGRAMS` in
+/// main.rs.
 ///
-/// They are the comma-separated names in `KIDNEYOS_INIT` (default: `pipes`),
-/// looked up among the user programs the Makefile builds (see programs.mk). Host builds (tests, clippy) don't embed
-/// any.
+/// `KIDNEYOS_INIT` has the names of the programs, separated by commas (default:
+/// `pipes`). Host builds embed no programs.
 fn write_init_programs() {
     println!("cargo:rerun-if-env-changed=KIDNEYOS_INIT");
     let out = env::var("OUT_DIR").expect("cargo sets OUT_DIR");

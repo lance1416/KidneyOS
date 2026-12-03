@@ -1,10 +1,10 @@
-//! The mount table: the mounted file systems, by id.
+//! The mount table.
 
 use super::manager::{FileSystemManager, ManagedFileSystem};
 use crate::vfs::{Error, FileSystem, INodeNum, Result};
 use alloc::boxed::Box;
 
-/// Names one mounted file system.
+/// Identifies a mounted file system.
 pub type FileSystemID = u16;
 
 /// A file system and an inode in it.
@@ -13,12 +13,10 @@ pub type FsLocation = (FileSystemID, INodeNum);
 /// The most file systems that can be mounted at the same time.
 pub const MAX_MOUNT_POINTS: u16 = 256;
 
-/// The mounted file systems.
+/// The mounted file systems, by id.
 ///
-/// An id stays valid while anything refers to its file system: an open file,
-/// a working directory or a memory mapping holds a reference, and a file
-/// system with references can't be unmounted. So a bad id is a kernel bug,
-/// and [`Self::get`] panics on one.
+/// An id stays valid while anything refers to its file system, because a file
+/// system with references can't be unmounted.
 pub(super) struct MountTable {
     slots: [Option<Box<dyn ManagedFileSystem>>; MAX_MOUNT_POINTS as usize],
     /// The file system mounted at `/`.
@@ -38,8 +36,7 @@ impl MountTable {
         self.root.ok_or(Error::NotFound)
     }
 
-    /// The file system `id`. Panics if it isn't mounted (see the type's
-    /// documentation).
+    /// The file system `id`. Panics if it is not mounted.
     pub fn get(&self, id: FileSystemID) -> &dyn ManagedFileSystem {
         match self.slots.get(usize::from(id)).and_then(Option::as_ref) {
             Some(fs) => fs.as_ref(),
@@ -47,8 +44,7 @@ impl MountTable {
         }
     }
 
-    /// The file system `id`. Panics if it isn't mounted (see the type's
-    /// documentation).
+    /// The file system `id`. Panics if it is not mounted.
     pub fn get_mut(&mut self, id: FileSystemID) -> &mut dyn ManagedFileSystem {
         match self.slots.get_mut(usize::from(id)).and_then(Option::as_mut) {
             Some(fs) => fs.as_mut(),

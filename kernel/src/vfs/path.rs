@@ -1,11 +1,9 @@
 //! Path resolution: from a path string to a file in the tree of mounted file
 //! systems.
 //!
-//! The resolver is iterative, so a chain of symbolic links does not grow the
-//! kernel stack, and it follows at most [`MAX_SYMLINKS`] links per path
-//! (more is [`Error::TooManyLevelsOfLinks`], `ELOOP`). It knows nothing about
-//! the kernel's mount table or dentry cache: it asks a [`Namespace`] for
-//! them, so it can be tested on the host with a model namespace.
+//! The resolver is iterative, so symbolic links do not grow the kernel stack.
+//! It reads the tree through a [`Namespace`], which the tests replace with a
+//! model.
 
 use crate::vfs::{Error, INodeNum, NAME_MAX, Path, Result};
 use alloc::string::String;
@@ -18,7 +16,7 @@ pub type Location<FsId> = (FsId, INodeNum);
 
 /// The tree of mounted file systems, as the resolver sees it.
 pub trait Namespace {
-    /// Names one mounted file system.
+    /// Identifies a mounted file system.
     type FsId: Copy + Eq;
     /// The root directory of the whole tree (`/`).
     fn root(&self) -> Result<Location<Self::FsId>>;
@@ -31,9 +29,9 @@ pub trait Namespace {
     fn mounted_at(&self, fs: Self::FsId, dir: INodeNum) -> Option<Self::FsId>;
     /// The inode of the entry `name` in the directory `dir` of `fs`.
     ///
-    /// `name` is a single component: never empty, never `.` and without
-    /// `/`; it can be `..`, which is never asked for the root of `fs`.
-    /// Returns [`Error::NotDirectory`] if `dir` is not a directory.
+    /// `name` is a single component, and not `.`. It is not `..` if `dir` is the
+    /// root of `fs`. Returns [`Error::NotDirectory`] if `dir` is not a
+    /// directory.
     fn lookup(&mut self, fs: Self::FsId, dir: INodeNum, name: &Path) -> Result<INodeNum>;
     /// If `inode` is a symbolic link, appends its target to `target` and
     /// returns `true`; otherwise returns `false`.
@@ -55,11 +53,14 @@ pub enum FollowLast {
 
 /// Resolves `path`, relative to `cwd` unless it starts with `/`.
 ///
-/// Errors: [`Error::NotFound`] for an empty path or a missing component,
-/// [`Error::NotDirectory`] if a component other than the last is not a
-/// directory (or the last one is not and the path ends with `/`), [`Error::NameTooLong`] for a component longer than
-/// [`NAME_MAX`], [`Error::TooManyLevelsOfLinks`] after more than
-/// [`MAX_SYMLINKS`] links, and any error of the [`Namespace`].
+/// # Errors
+///
+/// - [`Error::NotFound`]: the path is empty, or a component does not exist.
+/// - [`Error::NotDirectory`]: a component that `/` follows is not a directory.
+/// - [`Error::NameTooLong`]: a component is longer than [`NAME_MAX`].
+/// - [`Error::TooManyLevelsOfLinks`]: the path has more than [`MAX_SYMLINKS`]
+///   links.
+/// - Any error of the [`Namespace`].
 pub fn resolve<N: Namespace>(
     ns: &mut N,
     cwd: Location<N::FsId>,
@@ -71,7 +72,7 @@ pub fn resolve<N: Namespace>(
     }
     let root = ns.root()?;
     let mut at = if path.starts_with('/') { root } else { cwd };
-    // What is left of the path. It is only copied when a link is followed.
+    // The rest of the path, in `owned` after the first link.
     let mut owned = String::new();
     let mut rest: &str = path;
     let mut links = 0;
@@ -299,7 +300,7 @@ mod tests {
         assert_eq!(m.resolve("/a/b/..").unwrap(), (0, a));
         assert_eq!(m.resolve("/..").unwrap(), (0, 1));
         assert_eq!(m.resolve("/../../a").unwrap(), (0, a));
-        // relative to the working directory
+        // Relative to the working directory.
         assert_eq!(
             resolve(&mut m, (0, a), "b/f", FollowLast::Yes).unwrap(),
             (0, f)
@@ -322,10 +323,10 @@ mod tests {
         assert_eq!(m.resolve(""), Err(Error::NotFound));
         assert_eq!(m.resolve("/missing"), Err(Error::NotFound));
         assert_eq!(m.resolve("/a/missing/x"), Err(Error::NotFound));
-        // a regular file used as a directory
+        // A regular file used as a directory.
         assert_eq!(m.resolve("/a/f/x"), Err(Error::NotDirectory));
         assert_eq!(m.resolve("/a/f/.."), Err(Error::NotDirectory));
-        // a trailing `/` on a file, also when a link names the file
+        // A trailing `/` on a file, or on a link to a file.
         assert_eq!(m.resolve("/a/f/"), Err(Error::NotDirectory));
         assert_eq!(m.resolve("/a/f//"), Err(Error::NotDirectory));
         assert_eq!(m.resolve("/a/f/."), Err(Error::NotDirectory));
@@ -352,16 +353,16 @@ mod tests {
         m.link(0, 1, "empty", "");
         assert_eq!(m.resolve("/abs/f").unwrap(), (0, f));
         assert_eq!(m.resolve("/abs").unwrap(), (0, b));
-        // a relative target starts at the directory that holds the link
+        // A relative target starts at the directory that holds the link.
         assert_eq!(m.resolve("/a/rel").unwrap(), (0, f));
         assert_eq!(m.resolve("/a/b/up/a").unwrap(), (0, a));
         assert_eq!(m.resolve("/chain/f").unwrap(), (0, f));
         assert_eq!(m.resolve("/empty"), Err(Error::NotFound));
-        // the last component is not followed when asked so ...
+        // `FollowLast::No` does not follow the last component...
         let no = |m: &mut Model, path| resolve(m, (0, 1), path, FollowLast::No);
         assert_eq!(no(&mut m, "/abs").unwrap(), (0, abs));
         assert_eq!(no(&mut m, "/a/rel").unwrap(), (0, rel));
-        // ... unless the path ends in `/`, but the others always are
+        // ...unless the path ends with `/`.
         assert_eq!(no(&mut m, "/abs/").unwrap(), (0, b));
         assert_eq!(no(&mut m, "/abs/f").unwrap(), (0, f));
     }
@@ -377,11 +378,11 @@ mod tests {
         assert_eq!(m.resolve("/a"), Err(Error::TooManyLevelsOfLinks));
         assert_eq!(m.resolve("/b/c"), Err(Error::TooManyLevelsOfLinks));
         assert_eq!(m.resolve("/deep"), Err(Error::TooManyLevelsOfLinks));
-        // the walk stops after MAX_SYMLINKS links, not at a stack limit
+        // The walk stops after `MAX_SYMLINKS` links.
         m.lookups = 0;
         let _ = m.resolve("/a");
         assert_eq!(m.lookups, MAX_SYMLINKS + 1);
-        // a loop that isn't followed is fine
+        // A loop that is not followed gives no error.
         assert!(resolve(&mut m, (0, 1), "/self", FollowLast::No).is_ok());
     }
 
@@ -405,7 +406,7 @@ mod tests {
         let usb = m.add_fs(Some((0, mnt)));
         let docs = m.dir(usb, 1, "docs");
         let deep = m.dir(usb, docs, "deep");
-        // a file system mounted on a directory of another mounted one
+        // A file system mounted on a directory of another mounted one.
         let inner = m.add_fs(Some((usb, deep)));
         let x = m.add(inner, 1, "x", Node::File);
         m.link(usb, 1, "out", "../..");
@@ -414,7 +415,7 @@ mod tests {
         assert_eq!(m.resolve("/mnt").unwrap(), (usb, 1));
         assert_eq!(m.resolve("/mnt/docs").unwrap(), (usb, docs));
         assert_eq!(m.resolve("/mnt/docs/deep/x").unwrap(), (inner, x));
-        // `..` across a mount point goes to the parent of the mount point
+        // `..` across a mount point goes to the parent of the mount point.
         assert_eq!(m.resolve("/mnt/..").unwrap(), (0, 1));
         assert_eq!(m.resolve("/mnt/docs/..").unwrap(), (usb, 1));
         assert_eq!(m.resolve("/mnt/docs/deep/..").unwrap(), (usb, docs));
@@ -423,7 +424,7 @@ mod tests {
             resolve(&mut m, (inner, 1), "../../..", FollowLast::Yes).unwrap(),
             (0, 1)
         );
-        // links inside a mounted file system
+        // Links inside a mounted file system.
         assert_eq!(m.resolve("/mnt/out").unwrap(), (0, 1));
         assert_eq!(m.resolve("/mnt/abs/deep").unwrap(), (inner, 1));
     }

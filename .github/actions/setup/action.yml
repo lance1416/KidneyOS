@@ -16,7 +16,7 @@ runs:
     - name: Install Nix
       uses: DeterminateSystems/nix-installer-action@v23
       with:
-        # Upstream Nix only; Determinate Nix tries to log in to FlakeHub.
+        # Determinate Nix tries to log in to FlakeHub.
         determinate: false
 
     - name: Use the Magic Nix Cache
@@ -25,9 +25,8 @@ runs:
         use-flakehub: false
         use-gha-cache: true
 
-    # Building the devShell here keeps the time it takes out of the first real
-    # step. Its cargo and rustc are also put on PATH, so that rust-cache keys
-    # the cache on the pinned toolchain rather than on the runner's stable Rust.
+    # Puts the devShell's cargo on PATH, because rust-cache makes its key from
+    # the toolchain that it finds there.
     - name: Build the devShell
       shell: bash
       run: |

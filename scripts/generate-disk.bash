@@ -1,18 +1,12 @@
 #!/usr/bin/env bash
 
-# Linux only (needs parted, losetup, mkfs.* and sudo).
-#
-# Maintainer tool for regenerating build-support/disk.img.gz, the disk image
-# that `make run-qemu` and `make run-bochs` attach. You don't need it to build
-# or run KidneyOS: the Makefile unpacks the committed image into build/disk.img.
-# The committed image is a 50MiB disk with an MBR partition table and one ext4
-# partition, made with:
+# Generates build-support/disk.img.gz, the disk image that QEMU and Bochs attach.
+# Needs Linux, parted, losetup, mkfs.* and sudo. The committed image is made with:
 #
 #   scripts/generate-disk.bash -s 50MiB -f ext4 -p msdos
 
 # Functions ----------------------------------------------------------------------------------------
 
-# Usage / help
 usage() {
   echo "Usage: $0 [-s size] [-f filesystem] [-p partition-table] [-h help]"
   echo "  -s, --size            Set the size (e.g., 500M, 10G)"
@@ -22,7 +16,6 @@ usage() {
   exit 1
 }
 
-# Partition the disk
 partition_disk() {
   echo
   echo "Partitioning $disk_name with $partition and $filesystem..."
@@ -33,7 +26,6 @@ partition_disk() {
   sudo parted "$disk_name" mkpart primary 2048s 100% || { echo "Failed to create partition."; exit 1; }
 }
 
-# Format the disk with the given filesystem
 format_disk() {
   echo
   echo "Formatting ${loop_device}p1 with $filesystem..."
@@ -61,23 +53,18 @@ format_disk() {
 
 # Parse arguments ----------------------------------------------------------------------------------
 
-# Disk size
 size=""
-# Partition type
 partition="gpt"
-# File system
 filesystem=""
 
 while [[ "$#" -gt 0 ]]; do
   case $1 in
-  # Size
     -s|--size)
       size="$2"
       shift 2
       ;;
     -f|--file-system)
       filesystem="$2"
-      # Ensure filesystem is one of the valid options
       if [[ ! "$filesystem" =~ ^(fat16|fat32|exfat|ext2|ext4)$ ]]; then
         echo "Error: Invalid file system. Allowed values are fat16, fat32, exfat, ext2, ext4."
         usage
@@ -102,13 +89,12 @@ while [[ "$#" -gt 0 ]]; do
   esac
 done
 
-# Check all arguments are provided
 if [[ -z "$size" || -z "$filesystem" ]]; then
   echo "Error: All options (-s, -f) are required."
   usage
 fi
 
-# Check if the user is in the sudo or wheel group --------------------------------------------------
+# Check the user -----------------------------------------------------------------------------------
 user=$(whoami)
 
 if [[ "$user" == "root" ]]; then
@@ -116,20 +102,6 @@ if [[ "$user" == "root" ]]; then
   echo "Exiting..."
   exit 1
 fi
-
-#if groups "$user" | grep -qE "\bsudo\b|\bwheel\b"; then
-#  echo "Warning: This script requires elevated privileges (sudo) and performs disk manipulations."
-#  echo "Please review the script carefully to avoid potential data loss or system damage."
-#
-#  read -r -p "Do you wish to proceed? [y/N]: " response
-#  if [[ "$response" != "y" && "$response" != "Y" ]]; then
-#    echo "Operation aborted by the user."
-#    exit 1
-#  fi
-#else
-#  echo "Error: You do not have the necessary sudo privileges. Please run the script as a user with sufficient permissions."
-#  exit 1
-#fi
 
 # Create disk image --------------------------------------------------------------------------------
 
@@ -158,7 +130,6 @@ echo "losetup -d $loop_device"
 sudo losetup -d "$loop_device" || { echo "Failed to detach loopback device $loop_device."; exit 1; }
 
 if [[ $ret -ne 0 ]]; then
-  # failed to format disk
   exit 1
 fi
 

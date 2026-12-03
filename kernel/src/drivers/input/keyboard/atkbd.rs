@@ -1,37 +1,36 @@
-// https://wiki.osdev.org/%228042%22_PS/2_Controller#PS/2_Controller_IO_Ports
+//! The PS/2 keyboard driver.
+//!
+//! Reference: <https://wiki.osdev.org/%228042%22_PS/2_Controller>
+
 use crate::drivers::input::INPUT_WAITERS;
 use crate::system::input_buffer;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 use core::sync::atomic::{AtomicBool, AtomicUsize};
 use kidneyos_shared::{println, serial::inb};
 
-/// Whether the interrupt handler prints each scancode (for
-/// `KIDNEYOS_TEST=printstorm`, which needs printing from an interrupt
-/// handler).
+/// Whether the interrupt handler prints each scancode, for
+/// `KIDNEYOS_TEST=printstorm`.
 static PRINT_SCANCODES: AtomicBool = AtomicBool::new(false);
-/// How many scancodes the handler printed.
+/// The number of scancodes that the interrupt handler printed.
 static PRINTED_SCANCODES: AtomicUsize = AtomicUsize::new(0);
 
-/// Makes the interrupt handler print each scancode it gets.
+/// Sets whether the interrupt handler prints each scancode.
 pub fn print_scancodes(enable: bool) {
     PRINT_SCANCODES.store(enable, Relaxed);
 }
 
-/// How many scancodes the interrupt handler has printed.
+/// The number of scancodes that the interrupt handler printed.
 pub fn printed_scancodes() -> usize {
     PRINTED_SCANCODES.load(Relaxed)
 }
 
-/// Data port           Read/Write
-///
-/// The Data Port (IO Port 0x60) is used for reading data that was received from a PS/2 device or from the PS/2 controller itself and writing data to a PS/2 device or to the PS/2 controller itself.
 static DATA_PORT: u16 = 0x60;
-/// Status register     Read
-static _STATUS_REGISTER: u16 = 0x64; // Unused
-/// Command register    Write
-static _COMMAND_REGISTER: u16 = 0x64; // Unused
+/// For reads.
+static _STATUS_REGISTER: u16 = 0x64;
+/// For writes.
+static _COMMAND_REGISTER: u16 = 0x64;
 
-// Modifier Keys
+// The state of the modifier keys.
 static L_SHIFT: AtomicBool = AtomicBool::new(false);
 static R_SHIFT: AtomicBool = AtomicBool::new(false);
 static L_CTRL: AtomicBool = AtomicBool::new(false);
@@ -40,15 +39,13 @@ static L_ALT: AtomicBool = AtomicBool::new(false);
 static R_ALT: AtomicBool = AtomicBool::new(false);
 static CAPS_LOCK: AtomicBool = AtomicBool::new(false);
 
+/// The characters of consecutive scancodes.
 struct Keymap {
     first_scancode: u16,
     chars: &'static str,
 }
 
-// Scancode to key mappings
-
-/// Keys that produce the same characters regardless of Shift keys. Case of
-/// letters is handled separately.
+/// The keys that Shift does not change, except for the case of letters.
 static INVARIANT_KEYMAP: &[Keymap] = &[
     Keymap {
         first_scancode: 0x01,
@@ -92,7 +89,7 @@ static INVARIANT_KEYMAP: &[Keymap] = &[
     },
 ];
 
-/// Characters for keys pressed without Shift, for those keys where it matters.
+/// The keys that Shift changes, without Shift.
 static UNSHIFTED_KEYMAP: &[Keymap] = &[
     Keymap {
         first_scancode: 0x02,
@@ -120,7 +117,7 @@ static UNSHIFTED_KEYMAP: &[Keymap] = &[
     },
 ];
 
-/// Characters for keys pressed with Shift, for those keys where it matters.
+/// The keys that Shift changes, with Shift.
 static SHIFTED_KEYMAP: &[Keymap] = &[
     Keymap {
         first_scancode: 0x02,
@@ -148,7 +145,7 @@ static SHIFTED_KEYMAP: &[Keymap] = &[
     },
 ];
 
-/// Extended keys (scancodes with the 0xE0 prefix) that produce characters.
+/// The keys with a 0xE0 prefix.
 static EXTENDED_KEYMAP: &[Keymap] = &[
     Keymap {
         first_scancode: 0xE01C,
@@ -165,19 +162,16 @@ static EXTENDED_KEYMAP: &[Keymap] = &[
 ];
 
 pub fn on_keyboard_interrupt() {
-    // Modifier keys
     let shift: bool = L_SHIFT.load(Relaxed) || R_SHIFT.load(Relaxed);
-    // TODO: Handle ctrl and alt?
+    // TODO: Handle Ctrl and Alt.
     let _ctrl: bool = L_CTRL.load(Relaxed) || R_CTRL.load(Relaxed);
     let _alt: bool = L_ALT.load(Relaxed) || R_ALT.load(Relaxed);
 
-    // Read the scancode
-    // SAFETY: The controller raised the interrupt because it has a byte for
-    // us; reading the data port takes it.
+    // SAFETY: The controller raised the interrupt because it has a byte, which
+    // this read takes.
     let mut code = u16::from(unsafe { inb(DATA_PORT) });
     if code == 0xe0 {
-        // Extended scancode
-        // SAFETY: As above, the second byte of the scancode.
+        // SAFETY: As above, for the second byte of the scancode.
         code = code << 8 | u16::from(unsafe { inb(DATA_PORT) });
     }
 
@@ -186,42 +180,33 @@ pub fn on_keyboard_interrupt() {
         println!("keyboard interrupt {n}: scancode {code:#04X}");
     }
 
-    // Bit 7 set means key release. Only that bit is cleared: the 0xE0 prefix
-    // of extended scancodes (right Alt and Ctrl) stays.
+    // Bit 7 marks the release of a key.
     let release: bool = code & 0x80 != 0;
     code &= !0x80;
 
-    // Caps Lock
+    // Caps Lock.
     if code == 0x3A {
         if !release {
-            // True  xor True = False
-            // False xor True = True
             CAPS_LOCK.fetch_xor(true, AcqRel);
         }
         return;
     }
 
-    // Handle the key
     let c = key_byte(code, shift);
 
     if let Some(mut c) = c {
         if release {
-            // No need to handle key release
             return;
         }
 
-        // Ordinary character
+        // The keymaps have upper case letters.
         if shift == CAPS_LOCK.load(Acquire) {
             c = c.to_ascii_lowercase();
         }
 
-        // Add to the buffer, which drops the byte if it is full, then wake a
-        // reader (after the buffer's lock is released).
         input_buffer().lock().putc(c);
         INPUT_WAITERS.wake_one();
     } else {
-        // Modifier keys
-
         match code {
             0x2A => L_SHIFT.store(!release, Relaxed),
             0x36 => R_SHIFT.store(!release, Relaxed),
@@ -234,8 +219,8 @@ pub fn on_keyboard_interrupt() {
     }
 }
 
-/// The byte that the key `code` (a key press, with any 0xE0 prefix) produces,
-/// in upper case for letters, or `None` for keys that produce none.
+/// The byte of the key `code` (with the 0xE0 prefix, if any). Letters are in
+/// upper case.
 fn key_byte(code: u16, shift: bool) -> Option<u8> {
     let case_keymap = if shift {
         SHIFTED_KEYMAP
@@ -247,7 +232,7 @@ fn key_byte(code: u16, shift: bool) -> Option<u8> {
         .or_else(|| map_key(case_keymap, code))
 }
 
-/// Scans the array of keymaps `k` for `scancode`.
+/// The byte for `scancode` in the keymaps `k`.
 fn map_key(k: &[Keymap], scancode: u16) -> Option<u8> {
     k.iter().find_map(|keymap| {
         let index = scancode.checked_sub(keymap.first_scancode)?;
@@ -259,8 +244,6 @@ fn map_key(k: &[Keymap], scancode: u16) -> Option<u8> {
 mod tests {
     use super::key_byte;
 
-    /// The extended keys keep their 0xE0 prefix (so that right Alt and Ctrl
-    /// are told apart from the left ones), and still produce their bytes.
     #[test]
     fn extended_keys() {
         assert_eq!(key_byte(0xE01C, false), Some(b'\r'), "keypad Enter");

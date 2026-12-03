@@ -1,9 +1,9 @@
-//! The dentry cache: the entries of the directories that the kernel has read,
-//! kept for each file system by its [`FileSystemManager`].
+//! The dentry cache: the entries of the directories that the kernel has read.
+//! Each [`FileSystemManager`] has its own.
 //!
 //! Each entry gets an id, and ids only grow. The offset of an open directory
-//! is the id of the next entry to read, so `getdents` never skips or repeats
-//! an entry that stays while other entries are added or removed.
+//! is the id of the next entry to read, so `getdents` does not skip or repeat
+//! entries when others are added or removed.
 //!
 //! [`FileSystemManager`]: super::manager::FileSystemManager
 
@@ -16,18 +16,17 @@ use alloc::collections::BTreeMap;
 use core::mem::{align_of, size_of};
 use zerocopy::IntoBytes;
 
-/// A directory that the kernel knows of. Every directory that a lookup can
-/// reach has one: it is made when the entries of its parent are read.
+/// A cached directory. It is made when the entries of its parent are read, so
+/// every directory that a lookup can reach has one.
 pub(super) struct Directory {
-    /// The parent directory (the directory itself for the root of its file
-    /// system), for `..`.
+    /// The parent directory. The root of a file system is its own parent.
     pub parent: INodeNum,
     /// The file system mounted on this directory, if any.
     pub mount: Option<FileSystemID>,
     /// The entries, or `None` until they are read from the file system.
     pub entries: Option<Entries>,
-    /// The directory was removed, but something (a working directory, an
-    /// open file) still refers to it. It has no entries and gets none.
+    /// Whether the directory was removed while something still refers to it. It
+    /// has no entries and gets none.
     pub removed: bool,
 }
 
@@ -42,7 +41,7 @@ impl Directory {
         }
     }
 
-    /// A new, empty directory (made by `mkdir`).
+    /// A new, empty directory.
     pub fn empty(parent: INodeNum) -> Self {
         Self {
             entries: Some(Entries::default()),
@@ -60,11 +59,10 @@ impl Directory {
 /// The entries of one directory.
 #[derive(Default)]
 pub(super) struct Entries {
-    /// The entries by id.
     by_id: BTreeMap<u64, OwnedDirEntry>,
-    /// The id of each entry, by name.
+    /// The ids by name.
     by_name: BTreeMap<OwnedPath, u64>,
-    /// The id of the next entry added.
+    /// The id of the next new entry.
     next_id: u64,
 }
 
@@ -105,7 +103,7 @@ impl Entries {
     /// alignment of a `Dirent`. Moves `offset` past the entries written, and
     /// returns the number of bytes written.
     ///
-    /// Returns [`Error::BufferTooSmall`] if not even one entry fits.
+    /// Returns [`Error::BufferTooSmall`] if there is an entry but none fits.
     pub fn getdents(&self, offset: &mut u64, output: &mut [u8]) -> Result<usize> {
         let mut bytes_written = 0;
         for (&id, entry) in self.by_id.range(*offset..) {
@@ -186,7 +184,7 @@ mod tests {
         let mut offset = 0;
         let one = entries.getdents(&mut offset, &mut output).unwrap() / 3;
         assert_eq!(offset, 3);
-        // An entry removed and added behind the offset is not read again.
+        // Entries removed and added while the directory is read.
         entries.remove("a");
         entries.add(4, INodeType::File, "d");
         offset = 1;

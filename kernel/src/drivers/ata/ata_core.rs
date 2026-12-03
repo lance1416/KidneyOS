@@ -1,9 +1,7 @@
-//! The ATA (IDE) disk driver: finds the disks on the two channels and
-//! registers them, and their partitions, as block devices. It attempts to
-//! comply with ATA-3, in PIO mode with 28-bit LBA.
+//! The ATA (IDE) disk driver, in PIO mode with 28-bit LBA.
 //!
-//! References: <https://wiki.osdev.org/ATA_PIO_Mode>, Pintos'
-//! `src/devices/ide.c`.
+//! References: <https://wiki.osdev.org/ATA_PIO_Mode>, `src/devices/ide.c` of
+//! Pintos.
 
 use super::ata_channel::AtaChannel;
 use super::ata_device::{AtaDevice, Identity};
@@ -18,20 +16,19 @@ use core::sync::atomic::Ordering;
 use core::time::Duration;
 use kidneyos_shared::{eprintln, println};
 
-/// The two channels. A thread holds a channel's lock for a whole command,
-/// including while it sleeps until the interrupt.
+/// The two channels. A thread holds the lock of a channel for a whole command,
+/// also while it waits for the interrupt.
 pub static CHANNELS: [SleepMutex<AtaChannel>; 2] = [
     SleepMutex::new(AtaChannel::new(0)),
     SleepMutex::new(AtaChannel::new(1)),
 ];
 
-/// How long an IDENTIFY DEVICE may take. A device that looked present but
-/// doesn't answer in this time is not used.
+/// The longest time that IDENTIFY DEVICE takes. The driver does not use a device
+/// that gives no answer.
 const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Finds the disks, and registers them and their partitions with the block
-/// layer. It is the IDE driver's kernel thread; it runs with interrupts
-/// enabled.
+/// The kernel thread that finds the disks and registers them and their
+/// partitions as block devices.
 pub extern "C" fn ide_init() -> i32 {
     assert_eq!(
         intr_get_level(),
@@ -59,8 +56,7 @@ pub extern "C" fn ide_init() -> i32 {
         ata_test::run();
     }
 
-    // The shell waits for this, so that its prompt comes after the disk
-    // messages. It is set even if there are no disks.
+    // The shell waits for this.
     IS_SYSTEM_FULLY_INITIALIZED.store(true, Ordering::SeqCst);
     0
 }
@@ -72,7 +68,6 @@ fn find_disks(channel: &mut AtaChannel) -> [bool; 2] {
     if present[0] {
         let master = channel.check_device_type(0);
         is_ata[0] = master.is_ata;
-        // Pintos looks for a slave only if the master allows one.
         if present[1] && master.slave_possible {
             is_ata[1] = channel.check_device_type(1).is_ata;
         }
@@ -80,7 +75,7 @@ fn find_disks(channel: &mut AtaChannel) -> [bool; 2] {
     is_ata
 }
 
-/// Identifies the disk `device` and registers it and its partitions.
+/// Registers the disk `device` and its partitions.
 fn register_disk(device: AtaDevice) {
     let name = device.name();
     let id = CHANNELS[usize::from(device.channel)]
@@ -102,19 +97,15 @@ fn register_disk(device: AtaDevice) {
         identity.capacity >> 11
     );
 
-    // The block manager's lock is a sleep lock, so it may be held while the
-    // partition table is read.
+    // This is a sleep lock, so the thread can hold it during disk reads.
     let mut manager = block_manager().write();
     let disk = manager.register_block(BlockType::Raw, name, identity.capacity, Box::new(device));
     register_partitions(&mut manager, &disk);
 }
 
-/// `KIDNEYOS_TEST=ata`: QEMU attaches a test disk as the slave of the
-/// secondary channel (`hdd`, see the Makefile). Each of its sectors starts
-/// with a known text, and it has one partition, from sector 8. The test reads
-/// sectors of the disk and of the partition, writes and reads back a sector,
-/// and checks that a sector past the end fails. It also checks that IDENTIFY
-/// DEVICE to the absent slave of the primary channel times out.
+/// `KIDNEYOS_TEST=ata`: checks reads, writes and errors on the test disk `hdd`
+/// (see `build-support/make-ata-test-disk.bash`), and that IDENTIFY DEVICE times
+/// out for the absent `hdb`.
 #[cfg(not(test))]
 mod ata_test {
     use super::CHANNELS;

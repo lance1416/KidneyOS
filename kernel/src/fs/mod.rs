@@ -13,12 +13,11 @@ use alloc::{vec, vec::Vec};
 
 pub type FileDescriptor = i16;
 
-/// Read entire contents of file to kernel memory. `path` is relative to
-/// `cwd`.
+/// Reads the whole file at `path`, relative to `cwd`.
 pub fn read_file(cwd: FsLocation, path: &Path) -> Result<Vec<u8>> {
     let file = root_filesystem().lock().open(cwd, path, Mode::ReadWrite)?;
     let data = read_all(&file);
-    // Close the file even when the read failed.
+    // Close the file even if the read failed.
     let closed = root_filesystem().lock().close(file);
     let data = data?;
     closed?;
@@ -40,26 +39,24 @@ fn read_all(file: &OpenFile) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-/// Drops a reference to an open file, and closes the file if it was the
-/// last one. Every `Arc<OpenFile>` that leaves a file descriptor table, or
-/// that a system call cloned from one, goes here, so that a regular file is
-/// closed exactly once.
+/// Drops a reference to an open file, and closes the file if it was the last
+/// one.
 ///
-/// It takes the root file system lock, so the caller must not hold it, or
-/// any lock below it (a PCB lock, for example).
+/// Every `Arc<OpenFile>` that leaves a file descriptor table, or that is cloned
+/// from one, must go here: a plain drop of the last one leaks a regular file.
 ///
-/// A plain drop of the last `Arc` of a regular file is a bug (a debug build
-/// panics, see `Drop for OpenFile`), but it never sleeps.
+/// This takes the root file system lock, so the caller must not hold it or a
+/// lock below it (for example, a PCB lock).
 pub fn put_file(file: Arc<OpenFile>) -> Result<()> {
     match Arc::into_inner(file) {
         Some(file @ OpenFile::Regular { .. }) => root_filesystem().lock().close(file),
-        // Pipe ends are released when they are dropped.
+        // The drop is enough for the other kinds.
         Some(_) | None => Ok(()),
     }
 }
 
-/// Reads from `file` at its offset. A regular file is read with the root file
-/// system lock held; a pipe blocks without it.
+/// Reads from `file` at its offset. Takes the root file system lock for a
+/// regular file; a pipe blocks without it.
 pub fn read(file: &OpenFile, buf: &mut [u8]) -> Result<usize> {
     match file {
         OpenFile::Regular { .. } => root_filesystem().lock().read(file, buf),
@@ -69,8 +66,8 @@ pub fn read(file: &OpenFile, buf: &mut [u8]) -> Result<usize> {
     }
 }
 
-/// Writes to `file` at its offset. A regular file is written with the root
-/// file system lock held; a pipe blocks without it.
+/// Writes to `file` at its offset. Takes the root file system lock for a
+/// regular file; a pipe blocks without it.
 pub fn write(file: &OpenFile, buf: &[u8]) -> Result<usize> {
     match file {
         OpenFile::Regular { .. } => root_filesystem().lock().write(file, buf),
@@ -78,8 +75,7 @@ pub fn write(file: &OpenFile, buf: &[u8]) -> Result<usize> {
         OpenFile::StdOut => {
             use core::fmt::Write;
             let string = alloc::string::String::from_utf8_lossy(buf);
-            // SAFETY: Nothing else holds a reference to the video memory
-            // writer here.
+            // SAFETY: This call has no safety condition: it locks the console.
             unsafe { kidneyos_shared::video_memory::video_memory_writer().write_str(&string) }
                 .map_err(|_| Error::Io)?;
             Ok(buf.len())

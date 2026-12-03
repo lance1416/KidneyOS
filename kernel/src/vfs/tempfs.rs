@@ -24,7 +24,6 @@ impl TempDirectory {
     fn is_empty(&self) -> bool {
         self.entry_count() == 0
     }
-    /// number of entries in directory
     fn entry_count(&self) -> usize {
         self.entries.len()
     }
@@ -55,7 +54,6 @@ enum TempINodeData {
 struct TempINode {
     nlink: u16,
     data: TempINodeData,
-    // could add mode, owner, etc. here
 }
 
 impl TempINode {
@@ -80,7 +78,7 @@ impl TempINode {
     }
 }
 
-/// in-memory filesystem
+/// A file system in memory.
 pub struct TempFS {
     inodes: BTreeMap<INodeNum, TempINode>,
     inode_counter: INodeNum,
@@ -110,15 +108,13 @@ impl TempFS {
     fn get_inode_mut(&mut self, inode: INodeNum) -> Result<&mut TempINode> {
         self.inodes.get_mut(&inode).ok_or(Error::NotFound)
     }
-    /// The directory `inode`, if it exists, is a directory and has not been
-    /// removed.
+    /// The directory `inode`. An error if it was removed.
     fn live_dir(&self, inode: INodeNum) -> Result<&TempDirectory> {
         let inode = self.get_inode(inode)?;
         let TempINodeData::Directory(dir) = &inode.data else {
             return Err(Error::NotDirectory);
         };
         if inode.nlink == 0 {
-            // this directory has been rmdir'd
             return Err(Error::NotFound);
         }
         Ok(dir)
@@ -147,8 +143,7 @@ impl TempFS {
         self.inodes.insert(self.inode_counter, inode);
         self.inode_counter
     }
-    /// Adds a new inode with the entry `name` in `parent`, after it checks
-    /// the name and that `parent` is a live directory without `name`.
+    /// Adds a new inode with the entry `name` in `parent`.
     fn add_entry(&mut self, parent: INodeNum, name: &Path, inode: TempINode) -> Result<INodeNum> {
         check_name(name)?;
         if self.live_dir(parent)?.contains(name) {
@@ -158,7 +153,6 @@ impl TempFS {
         self.live_dir_mut(parent)?.add_entry(name.into(), inode_num);
         Ok(inode_num)
     }
-    // performs either unlink or rmdir.
     fn unlink_or_rmdir(&mut self, parent: INodeNum, name: &Path, is_rmdir: bool) -> Result<()> {
         check_name(name)?;
         let inode_num = self
@@ -187,11 +181,8 @@ impl TempFS {
             .nlink
             .checked_sub(1)
             .ok_or(Error::Corrupt("directory entry of an inode with no links"))?;
-        // remove directory entry
         self.live_dir_mut(parent)?.remove(name);
-        // Note that we don't actually remove the inode from self.inodes here;
-        // we do that in `release`, so that existing file handles can still access
-        // the file until then.
+        // `release` removes the inode.
         Ok(())
     }
 }
@@ -206,8 +197,8 @@ impl SimpleFileSystem for TempFS {
         if DEBUG_TEMPFS {
             println!("tempfs: open {inode}");
         }
-        // An unlinked inode stays until it is released, and can still be
-        // opened (e.g. for a memory mapping of the file).
+        // An unlinked inode can be opened until it is released (for example, for
+        // a memory mapping).
         self.get_inode(inode)?;
         Ok(())
     }
@@ -217,7 +208,6 @@ impl SimpleFileSystem for TempFS {
         }
         check_name(name)?;
         if let Some(inode_num) = self.live_dir(parent)?.inode_by_name(name) {
-            // open the existing entry, which must be a regular file
             return match self.get_inode(inode_num)?.data {
                 TempINodeData::File(_) => Ok(inode_num),
                 TempINodeData::Directory(_) => Err(Error::IsDirectory),
@@ -259,9 +249,8 @@ impl SimpleFileSystem for TempFS {
         if DEBUG_TEMPFS {
             println!("tempfs: release {inode_num}");
         }
-        // The root is never freed, even if a bad caller makes its count 0.
+        // The root is never freed.
         if inode_num != ROOT_INO && self.inodes.get(&inode_num).is_some_and(|i| i.nlink == 0) {
-            // we can safely remove the inode.
             self.inodes.remove(&inode_num);
         }
     }
@@ -274,7 +263,6 @@ impl SimpleFileSystem for TempFS {
         }
         let f = self.file_mut(file)?;
         let Some(offset) = usize::try_from(offset).ok().filter(|&o| o < f.data.len()) else {
-            // can't read any data
             return Ok(0);
         };
         let read_len = min(buf.len(), f.data.len() - offset);
@@ -289,7 +277,7 @@ impl SimpleFileSystem for TempFS {
             );
         }
         let f = self.file_mut(file)?;
-        // the file data must not exceed isize::MAX bytes
+        // A `Vec` holds at most `isize::MAX` bytes.
         let offset = usize::try_from(offset)
             .ok()
             .filter(|&o| {
@@ -297,13 +285,11 @@ impl SimpleFileSystem for TempFS {
                     .is_some_and(|end| end <= isize::MAX as usize)
             })
             .ok_or(Error::NoSpace)?;
-        // amount we need to grow the file by
         let grow_amount = (offset + buf.len()).saturating_sub(f.data.len());
-        // return no space error if allocation failed
         f.data
             .try_reserve(grow_amount)
             .map_err(|_| Error::NoSpace)?;
-        // NOTE: files with holes will not perform well.
+        // Holes take memory.
         f.data.resize(f.data.len() + grow_amount, 0);
         f.data[offset..offset + buf.len()].copy_from_slice(buf);
         Ok(buf.len())
@@ -314,7 +300,7 @@ impl SimpleFileSystem for TempFS {
         }
         let inode = self.get_inode(file)?;
         let (r#type, size) = match &inode.data {
-            // pretend that each entry takes up 16 bytes (chosen arbitrarily)
+            // The size of an entry is arbitrary.
             TempINodeData::Directory(d) => (INodeType::Directory, d.entry_count() as u64 * 16),
             TempINodeData::File(f) => (INodeType::File, f.data.len() as u64),
             TempINodeData::Link(l) => (INodeType::Link, l.path.len() as u64),
@@ -333,23 +319,21 @@ impl SimpleFileSystem for TempFS {
         check_name(name)?;
         let source_inode = self.get_inode(source)?;
         if source_inode.nlink == 0 {
-            // the source was removed while it was open
+            // The source was removed while it was open.
             return Err(Error::NotFound);
         }
         if matches!(source_inode.data, TempINodeData::Directory(_)) {
-            // hard links to directories would make loops in the tree
+            // A hard link to a directory can make a loop in the tree.
             return Err(Error::IsDirectory);
         }
         if self.live_dir(parent)?.contains(name) {
             return Err(Error::Exists);
         }
-        // increment link count
         let source_inode = self.get_inode_mut(source)?;
         source_inode.nlink = source_inode
             .nlink
             .checked_add(1)
             .ok_or(Error::TooManyLinks)?;
-        // insert directory entry
         self.live_dir_mut(parent)?.add_entry(name.into(), source);
         Ok(())
     }
@@ -358,7 +342,7 @@ impl SimpleFileSystem for TempFS {
             println!("tempfs: create symlink to {link} in {parent:?}: {name}",);
         }
         if link.is_empty() {
-            // as on Linux
+            // As on Linux.
             return Err(Error::NotFound);
         }
         if link.len() > crate::vfs::SYMLINK_MAX {
@@ -394,7 +378,6 @@ impl SimpleFileSystem for TempFS {
             .ok()
             .filter(|&size| size <= isize::MAX as usize)
             .ok_or(Error::NoSpace)?;
-        // grow (with zeroes) or shrink the file
         file.data
             .try_reserve(size.saturating_sub(file.data.len()))
             .map_err(|_| Error::NoSpace)?;
@@ -408,7 +391,6 @@ impl SimpleFileSystem for TempFS {
         self.add_entry(parent, name, TempINode::empty_directory())
     }
     fn sync(&mut self) -> Result<()> {
-        // not applicable to in-memory filesystem
         Ok(())
     }
 }
@@ -420,13 +402,11 @@ mod tests {
         Error, FileHandle, FileSystem, INodeNum, INodeType, OwnedDirEntry, OwnedPath, Path, Result,
     };
 
-    // https://github.com/rust-lang/rust/pull/120234
     macro_rules! assert_matches {
         ($expression:expr, $pattern:pat) => {
             assert!(matches!($expression, $pattern))
         };
     }
-    // NOTE: this is quite inefficient and should only be used for testing!
     fn lookup<F: FileSystem>(
         fs: &mut F,
         parent: &mut F::FileHandle,
@@ -450,7 +430,7 @@ mod tests {
         Link(F::FileHandle),
         SymLink(&'a Path),
     }
-    // open/create/mkdir/rmdir/unlink an absolute path
+    /// Does `action` on an absolute path, and follows no symbolic links.
     fn do_path<F: FileSystem>(
         fs: &mut F,
         path: &Path,
@@ -500,41 +480,33 @@ mod tests {
         }
         Ok(Some(file))
     }
-    // mkdir an absolute path
     fn mkdir_path<F: FileSystem>(fs: &mut F, path: &Path) -> Result<()> {
         do_path(fs, path, Action::Mkdir)?;
         Ok(())
     }
-    // create an absolute path
     fn create_path<F: FileSystem>(fs: &mut F, path: &Path) -> Result<F::FileHandle> {
         Ok(do_path(fs, path, Action::Create)?.unwrap())
     }
-    // open an absolute path
     fn open_path<F: FileSystem>(fs: &mut F, path: &Path) -> Result<F::FileHandle> {
         Ok(do_path(fs, path, Action::Open)?.unwrap())
     }
-    // rmdir an absolute path
     fn rmdir_path<F: FileSystem>(fs: &mut F, path: &Path) -> Result<()> {
         do_path(fs, path, Action::Rmdir)?;
         Ok(())
     }
-    // unlink an absolute path
     fn unlink_path<F: FileSystem>(fs: &mut F, path: &Path) -> Result<()> {
         do_path(fs, path, Action::Unlink)?;
         Ok(())
     }
-    // hard link an absolute path to an absolute path
     fn link_path<F: FileSystem>(fs: &mut F, source: &Path, dest: &Path) -> Result<()> {
         let source = open_path(fs, source)?;
         do_path(fs, dest, Action::Link(source))?;
         Ok(())
     }
-    // sym link to an absolute path
     fn symlink_path<F: FileSystem>(fs: &mut F, source: &Path, dest: &Path) -> Result<()> {
         do_path(fs, dest, Action::SymLink(source))?;
         Ok(())
     }
-    // read link from an absolute path
     fn readlink_path<F: FileSystem>(fs: &mut F, source: &Path) -> Result<OwnedPath> {
         let mut file = do_path(fs, source, Action::Open)?.unwrap();
         let mut buf: Vec<u8> = Vec::new();
@@ -545,18 +517,15 @@ mod tests {
             buf.push(0);
         }
     }
-    // get inode of absolute path
     fn inode_of_path<F: FileSystem>(fs: &mut F, path: &Path) -> Result<INodeNum> {
         Ok(open_path(fs, path)?.inode())
     }
-    // get directory entries sorted by name
     fn readdir_path<F: FileSystem>(fs: &mut F, path: &Path) -> Result<Vec<OwnedDirEntry>> {
         let mut handle = open_path(fs, path)?;
         Ok(fs.readdir(&mut handle)?.to_sorted_vec())
     }
-    // read entire file contents
     fn read_file<F: FileSystem>(fs: &mut F, file: &mut F::FileHandle) -> Result<Vec<u8>> {
-        let mut buf = [0; 2]; // use just 2 bytes for buffer for more thorough testing
+        let mut buf = [0; 2]; // Small, so that a file takes many reads.
         let mut vec = Vec::new();
         loop {
             let n = fs.read(file, vec.len() as u64, &mut buf)?;
@@ -568,17 +537,15 @@ mod tests {
         Ok(vec)
     }
     #[test]
-    // one regular file in root
     fn simple_write_read() {
         let mut fs = TempFS::new();
         let mut test = create_path(&mut fs, "/test").unwrap();
         assert_eq!(fs.write(&mut test, 0, b"hello").unwrap(), 5);
-        fs.release(test.inode()); // this should do nothing since there is still a link to /test
+        fs.release(test.inode()); // The file still has a link.
         let mut test = open_path(&mut fs, "/test").unwrap();
         assert_eq!(read_file(&mut fs, &mut test).unwrap(), b"hello");
     }
     #[test]
-    // test directories
     fn dirs() {
         let mut fs = TempFS::new();
         mkdir_path(&mut fs, "/dir1").unwrap();
@@ -603,7 +570,6 @@ mod tests {
     }
 
     #[test]
-    // test unlink
     fn unlink() {
         let mut fs = TempFS::new();
         mkdir_path(&mut fs, "/dir").unwrap();
@@ -615,14 +581,13 @@ mod tests {
         let mut file1 = open_path(&mut fs, "/dir/1").unwrap();
         unlink_path(&mut fs, "/dir/1").unwrap();
         assert_matches!(open_path(&mut fs, "/dir/1").unwrap_err(), Error::NotFound);
-        // file data should still exist since there are open handles to it!
+        // The data stays until the file is released.
         assert_eq!(read_file(&mut fs, &mut file1).unwrap(), b"test file");
         fs.release(file1.inode());
         assert_matches!(open_path(&mut fs, "/dir/1").unwrap_err(), Error::NotFound);
     }
 
     #[test]
-    // test rmdir
     fn rmdir() {
         let mut fs = TempFS::new();
         mkdir_path(&mut fs, "/dir").unwrap();
@@ -635,11 +600,10 @@ mod tests {
         assert_matches!(open_path(&mut fs, "/dir/1").unwrap_err(), Error::NotFound);
         rmdir_path(&mut fs, "/dir").unwrap();
         assert_matches!(open_path(&mut fs, "/dir").unwrap_err(), Error::NotFound);
-        assert_eq!(fs.inodes.len(), 1); // should only have root
+        assert_eq!(fs.inodes.len(), 1); // Only the root.
     }
 
     #[test]
-    // test link
     fn link() {
         let mut fs = TempFS::new();
         let mut one = create_path(&mut fs, "/1").unwrap();
@@ -658,11 +622,10 @@ mod tests {
         assert_eq!(read_file(&mut fs, &mut three).unwrap(), b"hello");
         unlink_path(&mut fs, "/3").unwrap();
         fs.release(three.inode());
-        assert_eq!(fs.inodes.len(), 1); // should only have root
+        assert_eq!(fs.inodes.len(), 1); // Only the root.
     }
 
     #[test]
-    // test symlink, readlink
     fn symlink() {
         let mut fs = TempFS::new();
         symlink_path(&mut fs, "/file", "/1").unwrap();
@@ -752,8 +715,6 @@ mod tests {
             b"hello\0\0\0\0\0"
         );
     }
-    // Calls that used to panic return an error (they are reachable from user
-    // space through the kernel).
     #[test]
     fn regular_file_as_parent() {
         let mut fs = TempFS::new();
@@ -788,7 +749,7 @@ mod tests {
         let long = "a".repeat(crate::vfs::NAME_MAX + 1);
         assert_matches!(fs.create(&mut root, &long), Err(Error::NameTooLong));
         fs.create(&mut root, &long[1..]).unwrap();
-        // an empty symlink target is ENOENT, as on Linux
+        // As on Linux, an empty target gives `ENOENT`.
         assert_matches!(fs.symlink("", &mut root, "s"), Err(Error::NotFound));
         let long_target = "a".repeat(crate::vfs::SYMLINK_MAX + 1);
         assert_matches!(
@@ -813,13 +774,11 @@ mod tests {
         assert_matches!(fs.read(&mut link, 0, &mut buf), Err(Error::InvalidArgument));
         assert_matches!(fs.readlink(&mut file, &mut buf), Err(Error::NotLink));
         assert_matches!(fs.readlink(&mut dir, &mut buf), Err(Error::NotLink));
-        // hard links to directories are not allowed
         assert_matches!(link_path(&mut fs, "/dir", "/dir2"), Err(Error::IsDirectory));
-        // unlink of a directory is EISDIR, rmdir of a file ENOTDIR
         assert_matches!(unlink_path(&mut fs, "/dir"), Err(Error::IsDirectory));
         assert_matches!(rmdir_path(&mut fs, "/file"), Err(Error::NotDirectory));
         assert_matches!(rmdir_path(&mut fs, "/link"), Err(Error::NotDirectory));
-        // creating an existing directory doesn't open it as a file
+        // `create` opens only regular files.
         assert_matches!(create_path(&mut fs, "/dir"), Err(Error::IsDirectory));
         assert_matches!(create_path(&mut fs, "/link"), Err(Error::Exists));
         assert_eq!(fs.stat(&dir).unwrap().r#type, INodeType::Directory);
@@ -832,26 +791,26 @@ mod tests {
         let mut dir = open_path(&mut fs, "/dir").unwrap();
         let mut file = create_path(&mut fs, "/file").unwrap();
         rmdir_path(&mut fs, "/dir").unwrap();
-        // the handle is still open, but nothing can be made in it
+        // Nothing can be made in a removed directory that is still open.
         assert_matches!(fs.create(&mut dir, "x"), Err(Error::NotFound));
         assert_matches!(fs.mkdir(&mut dir, "x"), Err(Error::NotFound));
         assert_matches!(fs.symlink("x", &mut dir, "y"), Err(Error::NotFound));
         assert_matches!(fs.link(&mut file, &mut dir, "y"), Err(Error::NotFound));
-        // a removed file that is still open can't get a new link
+        // A removed file can't get a new link...
         unlink_path(&mut fs, "/file").unwrap();
-        // but it can still be opened by inode number until it is released
+        // ...but it can be opened by its inode until it is released.
         assert!(fs.open(file.inode()).is_ok());
         let mut root = fs.open(fs.root()).unwrap();
         assert_matches!(fs.link(&mut file, &mut root, "again"), Err(Error::NotFound));
         fs.release(file.inode());
         assert_matches!(fs.open(file.inode()), Err(Error::NotFound));
-        // file handles of freed inodes give errors, not panics
+        // Handles of freed inodes give errors.
         let mut buf = [0; 4];
         assert_matches!(fs.read(&mut file, 0, &mut buf), Err(Error::NotFound));
         assert_matches!(fs.write(&mut file, 0, &buf), Err(Error::NotFound));
         assert_matches!(fs.stat(&file), Err(Error::NotFound));
         assert_matches!(fs.readdir(&mut dir), Err(Error::NotFound));
-        // release of an unknown inode or of the root does nothing
+        // The release of an unknown inode or of the root does nothing.
         fs.release(12345);
         fs.release(fs.root());
         assert!(fs.open(fs.root()).is_ok());

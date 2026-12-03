@@ -1,6 +1,8 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+//! The smallest Rust program: exits with 1.
+
 kidneyos_syscalls::entry_point!(main);
 
 extern "C" fn main() -> ! {

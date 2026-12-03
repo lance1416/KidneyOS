@@ -1,4 +1,4 @@
-//! An ATA disk as a block device, and what its IDENTIFY DEVICE answer says.
+//! ATA disks as block devices.
 
 use super::ata_channel::LBA28_LIMIT;
 use super::ata_core::CHANNELS;
@@ -6,17 +6,17 @@ use crate::block::block_core::{BLOCK_SECTOR_SIZE, BlockDevice, BlockSector};
 use crate::block::block_error::BlockError;
 use alloc::string::String;
 
-/// An ATA disk: device `device` (0 for the master, 1 for the slave) on
-/// channel `channel` (0 for the primary, 1 for the secondary).
+/// An ATA disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AtaDevice {
+    /// 0 for the primary channel, 1 for the secondary one.
     pub channel: u8,
+    /// 0 for the master, 1 for the slave.
     pub device: u8,
 }
 
 impl AtaDevice {
-    /// The name of the disk, as Pintos and Linux name them: `hda` and `hdb`
-    /// on the primary channel, `hdc` and `hdd` on the secondary.
+    /// The name of the disk.
     pub fn name(&self) -> &'static str {
         match (self.channel, self.device) {
             (0, 0) => "hda",
@@ -43,7 +43,7 @@ impl BlockDevice for AtaDevice {
     }
 }
 
-/// What the IDENTIFY DEVICE answer of a disk says.
+/// The data from the IDENTIFY DEVICE answer of a disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
     /// The model name, without its padding.
@@ -55,8 +55,8 @@ pub struct Identity {
 impl Identity {
     /// Parses the answer `id` (256 little-endian words).
     pub fn parse(id: &[u8; BLOCK_SECTOR_SIZE]) -> Self {
-        // Words 27-46: the model, two ASCII characters per word with the
-        // first in the high byte, padded with spaces.
+        // Words 27-46: the model in ASCII, padded with spaces. The first
+        // character of each word is in the high byte.
         let model = id[54..94]
             .as_chunks::<2>()
             .0
@@ -91,7 +91,6 @@ mod tests {
     #[test]
     fn identity() {
         let mut id = [0; BLOCK_SECTOR_SIZE];
-        // "QEMU HARDDISK" byte-swapped, padded with spaces.
         let mut model = *b"QEMU HARDDISK                           ";
         for word in model.as_chunks_mut::<2>().0 {
             word.swap(0, 1);

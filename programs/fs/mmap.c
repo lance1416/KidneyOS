@@ -1,9 +1,8 @@
 #include <kidneyos.h>
 
-// Maps a file of PAGES pages, each with its own content, and checks every
-// page through the mapping. Then maps the file again from its second page.
-// Exits with 0 if all is well, and otherwise with a number that tells which
-// check failed.
+// Maps a file of PAGES pages, from its start and from its second page, and
+// checks the contents of the mappings. Exits with 0 on success, and with a
+// different code for each failure.
 
 #define PAGE_SIZE 4096
 #define PAGES 4
@@ -15,8 +14,7 @@ static uint8_t expected(uintptr_t number, uintptr_t index) {
     return (uint8_t)(number * 37 + index * 13 + 1);
 }
 
-// Checks the mapped page at `addr`, which must be file page `number`, by
-// reading it directly through the mapping. Exits with `code` if it differs.
+// Exits with `code` if the page at `addr` is not page `number` of the file.
 static void check_page(const volatile uint8_t *addr, uintptr_t number, int code) {
     for (uintptr_t i = 0; i < PAGE_SIZE; i++) {
         if (addr[i] != expected(number, i)) exit(code);

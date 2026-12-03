@@ -1,6 +1,9 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+//! Checks that data goes through a pipe in order, and that a write fails with
+//! `EPIPE` only when no read end is open. Exits with 0 on success.
+
 use kidneyos_syscalls::Errno;
 
 kidneyos_syscalls::entry_point!(main);
@@ -47,14 +50,14 @@ extern "C" fn main() -> ! {
 
     kidneyos_syscalls::close(read);
 
-    // Should not be EPIPE
+    // A read end is open.
     if kidneyos_syscalls::write(write, data.as_ptr(), data.len()) == -i32::from(Errno::EPIPE) {
         kidneyos_syscalls::exit(0x300);
     }
 
     kidneyos_syscalls::close(other_read);
 
-    // Should be EPIPE
+    // No read end is open.
     if kidneyos_syscalls::write(write, data.as_ptr(), data.len()) != -i32::from(Errno::EPIPE) {
         kidneyos_syscalls::exit(0x400);
     }

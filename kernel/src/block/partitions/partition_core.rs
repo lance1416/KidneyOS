@@ -1,9 +1,4 @@
-//! MBR partition tables: parsing, scanning a disk for partitions (including
-//! the logical partitions in an extended partition), and the block device of
-//! a partition.
-//!
-//! The parser reads only from a [`Block`] and does not register anything, so
-//! that host tests can run it on disk images (see `block_from_file`).
+//! MBR partition tables, and the block device of a partition.
 //!
 //! Reference: <https://wiki.osdev.org/MBR_(x86)>
 
@@ -18,10 +13,9 @@ use core::fmt;
 const ENTRIES_OFFSET: usize = 446;
 /// The size of a partition table entry.
 const ENTRY_SIZE: usize = 16;
-/// The "valid boot sector" signature at the end of the MBR.
+/// The signature at the end of the MBR.
 const SIGNATURE: u16 = 0xAA55;
-/// The most partition tables (the MBR and the extended boot records) a scan
-/// reads, so that a corrupt table that links to itself can't loop forever.
+/// The most partition tables that [`scan`] reads, because they can form a loop.
 const MAX_TABLES: usize = 64;
 
 /// A partition table entry in the MBR.
@@ -29,25 +23,22 @@ const MAX_TABLES: usize = 64;
 /// Reference: <https://wiki.osdev.org/MBR_(x86)#Partition_table_entry_format>
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct PartitionTableEntry {
-    /// Drive attributes (bit 7 set = active or bootable).
+    /// The drive attributes. Bit 7 marks a bootable partition.
     pub bootable: u8,
-    /// CHS address of the first sector: (cylinder, head, sector).
+    /// The CHS address of the first sector.
     pub start_chs: (u16, u8, u8),
-    /// Partition type.
     pub partition_type: u8,
-    /// CHS address of the last sector: (cylinder, head, sector).
+    /// The CHS address of the last sector.
     pub end_chs: (u16, u8, u8),
-    /// LBA of the first sector. For a primary partition it is absolute; in an
-    /// extended boot record, see [`scan`].
+    /// The LBA of the first sector (see [`scan`]).
     pub offset: u32,
-    /// Number of sectors in the partition.
+    /// The number of sectors.
     pub size: u32,
 }
 
 impl PartitionTableEntry {
-    /// A new entry of type `partition_type` with `size` sectors from `start`,
-    /// whose CHS addresses are computed from the LBAs. Returns `None` if the
-    /// partition would end past the last sector number.
+    /// A new entry. Returns `None` if `size` is 0 or the last sector number does
+    /// not fit in a [`BlockSector`].
     pub(crate) fn new(partition_type: u8, start: BlockSector, size: u32) -> Option<Self> {
         let last = start.checked_add(size.checked_sub(1)?)?;
         Some(Self {
@@ -87,7 +78,7 @@ impl PartitionTableEntry {
         self.size == 0 || self.partition_type == 0
     }
 
-    /// Whether the entry is an extended partition, which holds more tables.
+    /// Whether the entry is an extended partition, which has more tables.
     fn is_extended(&self) -> bool {
         matches!(self.partition_type, 0x05 | 0x0F | 0x85 | 0xC5)
     }
@@ -108,16 +99,15 @@ impl fmt::Display for PartitionTableEntry {
     }
 }
 
-/// The partition table of a sector (the MBR or an extended boot record).
+/// The partition table in the MBR or in an extended boot record.
 pub(crate) struct PartitionTable {
-    /// The whole sector, so that writing the table back keeps the boot code
-    /// and the disk ID.
+    /// The whole sector, to keep the boot code and the disk ID.
     sector: [u8; BLOCK_SECTOR_SIZE],
     pub entries: [PartitionTableEntry; 4],
 }
 
 impl PartitionTable {
-    /// Parses `sector`. Returns `None` if it doesn't end with the signature.
+    /// Parses `sector`. Returns `None` if it has no signature.
     pub(crate) fn parse(sector: &[u8; BLOCK_SECTOR_SIZE]) -> Option<Self> {
         let signature = u16::from_le_bytes([sector[510], sector[511]]);
         if signature != SIGNATURE {
@@ -136,7 +126,7 @@ impl PartitionTable {
         })
     }
 
-    /// The sector with the entries written into it.
+    /// The sector with the entries.
     pub(crate) fn serialize(&self) -> [u8; BLOCK_SECTOR_SIZE] {
         let mut sector = self.sector;
         for (i, entry) in self.entries.iter().enumerate() {
@@ -153,16 +143,14 @@ impl PartitionTable {
 pub struct FoundPartition {
     /// The partition number, from 1, in the order found.
     pub number: u32,
-    /// The partition type of its table entry.
     pub partition_type: u8,
-    /// Its first sector on the disk.
+    /// The first sector on the disk.
     pub start: BlockSector,
-    /// Its size in sectors.
+    /// The size in sectors.
     pub size: u32,
 }
 
 impl FoundPartition {
-    /// The block type of the partition.
     pub fn block_type(&self) -> BlockType {
         match self.partition_type {
             0x20 => BlockType::Kernel,
@@ -174,12 +162,10 @@ impl FoundPartition {
     }
 }
 
-/// A problem that [`scan`] found in a partition table. Except for the ones
-/// in [`ScanError`], it skips what is wrong and goes on.
+/// A problem in a partition table. [`scan`] skips the bad part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartitionProblem {
-    /// A partition table (an extended boot record) is past the end of the
-    /// disk.
+    /// An extended boot record is past the end of the disk.
     TableOutOfRange { sector: u64 },
     /// An extended boot record has no valid signature.
     BadSignature { sector: BlockSector },
@@ -190,7 +176,7 @@ pub enum PartitionProblem {
     },
     /// A partition does not fit on the disk.
     PartitionOutOfRange { start: u64, size: u32 },
-    /// More than [`MAX_TABLES`] partition tables (a loop, most likely).
+    /// The disk has more than [`MAX_TABLES`] partition tables.
     TooManyTables,
 }
 
@@ -215,12 +201,12 @@ impl fmt::Display for PartitionProblem {
     }
 }
 
-/// Why [`scan`] found no partition table at all.
+/// The reason that [`scan`] found no partition table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanError {
     /// The MBR could not be read.
     Read(BlockError),
-    /// Sector 0 has no MBR signature (the disk is not partitioned).
+    /// Sector 0 has no MBR signature.
     NoPartitionTable,
 }
 
@@ -235,19 +221,19 @@ impl fmt::Display for ScanError {
 
 impl core::error::Error for ScanError {}
 
-/// What [`scan`] found.
+/// The result of [`scan`].
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct PartitionScan {
     pub partitions: Vec<FoundPartition>,
     pub problems: Vec<PartitionProblem>,
 }
 
-/// Reads the partition tables of `block`: the MBR, and the chain of extended
-/// boot records of each extended partition.
+/// Reads the partition tables of `block`: the MBR, and the extended boot
+/// records of each extended partition.
 ///
-/// In the MBR, offsets are absolute. In an extended boot record, a logical
-/// partition's offset is from that record's sector, and the link to the next
-/// record is from the start of the extended partition.
+/// Offsets in the MBR are absolute. In an extended boot record, the offset of a
+/// partition is from the sector of the record, and the offset of the next record
+/// is from the start of the extended partition.
 pub fn scan(block: &Block) -> Result<PartitionScan, ScanError> {
     let mut buf = [0; BLOCK_SECTOR_SIZE];
     block.read(0, &mut buf).map_err(ScanError::Read)?;
@@ -265,8 +251,8 @@ pub fn scan(block: &Block) -> Result<PartitionScan, ScanError> {
     Ok(result)
 }
 
-/// Follows the chain of extended boot records of the extended partition
-/// that starts at `extended_start`.
+/// Reads the extended boot records of the extended partition at
+/// `extended_start`.
 fn scan_extended(
     block: &Block,
     extended_start: BlockSector,
@@ -305,7 +291,7 @@ fn scan_extended(
         };
         for entry in table.entries.iter().filter(|entry| !entry.is_empty()) {
             if entry.is_extended() {
-                // Only the first link counts; a record has one.
+                // A valid record has only one link.
                 if next.is_none() {
                     next = Some(u64::from(extended_start) + u64::from(entry.offset));
                 }
@@ -316,8 +302,8 @@ fn scan_extended(
     }
 }
 
-/// Adds the partition of `entry` in the table at sector `table_sector`, if it
-/// fits on the disk.
+/// Adds the partition of `entry` in the table at `table_sector` to `result`, or
+/// a problem if the partition does not fit on the disk.
 fn add_partition(
     block: &Block,
     table_sector: BlockSector,
@@ -344,8 +330,7 @@ fn add_partition(
     }
 }
 
-/// The block device of a partition: its sectors are those of the disk, from
-/// `start`.
+/// The driver of a partition, which starts at sector `start` of `disk`.
 pub struct Partition {
     disk: Arc<Block>,
     start: BlockSector,
@@ -483,7 +468,7 @@ pub(crate) mod tests {
     use crate::block::block_core::test::block_from_file;
     use std::io::Cursor;
 
-    /// A disk image of `sectors` sectors.
+    /// A disk image.
     pub(crate) struct Image(pub Vec<u8>);
 
     impl Image {
@@ -491,8 +476,7 @@ pub(crate) mod tests {
             Self(vec![0; sectors * BLOCK_SECTOR_SIZE])
         }
 
-        /// Writes a partition table with `entries` (type, offset, size) to
-        /// `sector`.
+        /// Writes a partition table with `entries` (type, offset, size).
         pub(crate) fn table(mut self, sector: usize, entries: &[(u8, u32, u32)]) -> Self {
             let base = sector * BLOCK_SECTOR_SIZE;
             for (i, &(partition_type, offset, size)) in entries.iter().enumerate() {
@@ -539,9 +523,8 @@ pub(crate) mod tests {
 
     #[test]
     fn logical_partitions_in_an_extended_partition() {
-        // The extended partition is sectors 10..100. Its first record (at 10)
-        // has a logical partition at 10 + 1 and links to the next record at
-        // 10 + 40, which has a logical partition at 50 + 2.
+        // The record at 10 has a partition at 10 + 1 and a link to the record at
+        // 10 + 40, which has a partition at 50 + 2.
         let block = Image::new(100)
             .table(0, &[(0x83, 1, 9), (0x05, 10, 90)])
             .table(10, &[(0x83, 1, 20), (0x05, 40, 50)])
@@ -610,8 +593,7 @@ pub(crate) mod tests {
 
     #[test]
     fn logical_partition_offsets_do_not_overflow() {
-        // The record is at sector 10, so the logical partition would start
-        // past u32::MAX.
+        // The partition starts at 10 + `u32::MAX`.
         let block = Image::new(20)
             .table(0, &[(0x05, 10, 10)])
             .table(10, &[(0x83, u32::MAX, 1)])
@@ -652,7 +634,6 @@ pub(crate) mod tests {
 
     #[test]
     fn an_extended_record_that_links_to_itself() {
-        // The record at 10 links to 10 + 0, itself.
         let block = Image::new(20)
             .table(0, &[(0x05, 10, 10)])
             .table(10, &[(0x83, 1, 1), (0x05, 0, 10)])

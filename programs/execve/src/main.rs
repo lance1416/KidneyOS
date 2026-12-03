@@ -1,10 +1,13 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+//! Writes `example_rust` to a file and runs it with `execve`. Exits with the
+//! error if a call fails, and otherwise with the exit code of `example_rust`.
+
 use core::ffi::c_char;
 use kidneyos_syscalls::O_CREATE;
 
-// Built first by programs.mk (see the execve rule there).
+// `programs.mk` builds it first.
 const TARGET_PROGRAM: &[u8] =
     include_bytes!("../../../build/programs/x86_64-unknown-linux-gnu/release/example_rust");
 
@@ -13,7 +16,6 @@ const TARGET_PATH: *const c_char = c"/example_rust".as_ptr();
 kidneyos_syscalls::entry_point!(main);
 
 extern "C" fn main() -> ! {
-    // TempFS - We'll create the file that we want to execute on the fly.
     let fd = kidneyos_syscalls::open(TARGET_PATH, O_CREATE);
 
     if fd < 0 {
@@ -26,7 +28,6 @@ extern "C" fn main() -> ! {
         kidneyos_syscalls::exit(result);
     }
 
-    // Flush?
     kidneyos_syscalls::close(fd);
 
     let argv = [TARGET_PATH, core::ptr::null()];

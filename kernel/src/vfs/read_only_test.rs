@@ -5,7 +5,6 @@ type StdPath = std::path::Path;
 type StdPathBuf = std::path::PathBuf;
 
 fn read_only_test_on<F: FileSystem>(fs: &mut F, fs_dir_inode: INodeNum, host_directory: &StdPath) {
-    // compare directory entries
     let mut dir_handle = fs.open(fs_dir_inode).unwrap();
     let fs_dir_ents = fs.readdir(&mut dir_handle).unwrap().to_sorted_vec();
     let mut host_dir_ents: Vec<OwnedDirEntry> = std::fs::read_dir(host_directory)
@@ -50,7 +49,7 @@ fn read_only_test_on<F: FileSystem>(fs: &mut F, fs_dir_inode: INodeNum, host_dir
             }
             INodeType::File => {
                 let mut file = fs.open(fs_ent.inode).unwrap();
-                // weird buffer size to try to catch edge cases (e.g. read crossing sector)
+                // With this size, some reads cross the end of a sector.
                 let mut buffer = [0u8; 37];
                 let mut fs_contents = vec![];
                 loop {
@@ -79,7 +78,7 @@ fn read_only_test_on<F: FileSystem>(fs: &mut F, fs_dir_inode: INodeNum, host_dir
     }
 }
 
-/// ensure the filesystem matches the given directory on disk
+/// Checks that `fs` has the same files as `host_directory`.
 pub fn read_only_test<F: FileSystem>(fs: &mut F, host_directory: impl AsRef<StdPath>) {
     let root = fs.root();
     read_only_test_on(fs, root, host_directory.as_ref());

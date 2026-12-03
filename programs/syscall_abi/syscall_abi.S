@@ -1,14 +1,11 @@
 .intel_syntax noprefix
 
-# Checks
+# Checks that `int 0x80` keeps every register except rax, and that the stack
+# pointer is 16-byte aligned at the entry point (System V ABI).
 #
-# - that the stack pointer is 16-byte aligned at the entry point, as the
-#   System V ABI specifies (bit 15 of the exit code), and
-# - the syscall ABI: every register except rax must survive `int 0x80`
-#   (bit 0 = rbx, 1 = rcx, 2 = rdx, 3 = rsi, 4 = rdi, 5 = rbp, 6 = r8,
-#   7 = r9, 8 = r10, 9 = r11, 10 = r12, 11 = r13, 12 = r14, 13 = r15).
-#
-# Exits with the bits of what was wrong (0 on success).
+# Exits with 0 on success, and otherwise with a bit for each failure: bit 0 =
+# rbx, 1 = rcx, 2 = rdx, 3 = rsi, 4 = rdi, 5 = rbp, 6 = r8, 7 = r9, 8 = r10,
+# 9 = r11, 10 = r12, 11 = r13, 12 = r14, 13 = r15, 15 = the alignment.
 
 .global _start
 _start:
@@ -16,7 +13,7 @@ _start:
         test rsp, 0xF
         jz 1f
         or eax, 0x8000
-1:      push rax # the alignment check's result, also checked after the call
+1:      push rax # the failure bits
 
         mov rbx, 0x1111111111111111
         mov rcx, 0x2222222222222222
@@ -35,8 +32,7 @@ _start:
         mov eax, 0x14 # getpid
         int 0x80
 
-        # rax holds the system call's result, so it's free to use. The
-        # result bits are collected in the stack slot pushed above.
+        # Sets `bit` in the failure bits if `reg` is not `value`.
         .macro check reg, value, bit
         movabs rax, \value
         cmp \reg, rax
@@ -64,6 +60,6 @@ _start:
         mov eax, 0x1 # exit
         int 0x80
 
-        # Hang if we make it back.
+        # `exit` doesn't return.
 loop:
         jmp loop

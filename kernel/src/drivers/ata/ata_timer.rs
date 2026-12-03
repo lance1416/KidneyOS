@@ -1,21 +1,17 @@
-//! Waiting for the disk with a timeout: a few quick polls of a status
-//! register, and then timer sleeps (the thread blocks, and others run) until
-//! the condition holds or the time is up. Nothing here spins for long, and
-//! nothing waits with interrupts masked.
+//! Waits for a disk, with a timeout.
 
 use crate::block::block_error::BlockError;
 use crate::interrupts::timer::{TIMER_INTERRUPT_INTERVAL, deadline_after, sleep, ticks};
 use core::time::Duration;
 
-/// How many times [`poll`] checks before it sleeps. A disk is usually ready
-/// at once, or within a few microseconds (each check is a port read), so
-/// this avoids a sleep of a whole timer tick in the common case.
+/// The number of checks before [`poll`] sleeps. A disk is usually ready in a few
+/// microseconds, and a sleep takes a timer tick.
 const QUICK_POLLS: u32 = 64;
 
-/// Waits until `ready` returns true, for at most `timeout`. Returns
-/// [`BlockError::Timeout`] if it doesn't.
+/// Waits until `ready` returns true. Returns [`BlockError::Timeout`] after
+/// `timeout`.
 ///
-/// Thread context only, with interrupts enabled.
+/// This sleeps: call it in thread context with interrupts enabled.
 pub fn poll(timeout: Duration, mut ready: impl FnMut() -> bool) -> Result<(), BlockError> {
     for _ in 0..QUICK_POLLS {
         if ready() {

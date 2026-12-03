@@ -1,10 +1,9 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! Checks that a read from a pipe returns 0 (end of file) when no write end is
-//! open and the pipe is empty, and that it first returns the data that is in
-//! the pipe. Before, such a read blocked forever. Exits with 0 on success and
-//! with a different code for each failure.
+//! Checks that a read from a pipe without an open write end returns the data
+//! in the pipe, and then 0 (end of file). Exits with 0 on success, and with a
+//! different code for each failure.
 
 kidneyos_syscalls::entry_point!(main);
 
@@ -29,7 +28,7 @@ extern "C" fn main() -> ! {
     check(read(read_end, &mut buf) == 0, 0x102);
     check(kidneyos_syscalls::close(read_end) == 0, 0x103);
 
-    // Data in the pipe, two write ends that close one after the other.
+    // Data in the pipe, and two write ends that close one after the other.
     check(kidneyos_syscalls::pipe(fds.as_mut_ptr()) == 0, 0x200);
     let [read_end, write_end] = fds;
     check(

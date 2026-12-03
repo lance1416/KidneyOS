@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Sourced by the other scripts/*-container.bash scripts. Sets `project_root`
-# and `image` (the builder image name, defined once in nix/flake.nix).
+# Sourced by the scripts/*-container.bash scripts. Sets `project_root` and
+# `image`, the name of the builder image (from nix/flake.nix).
 
 project_root=$(dirname "$(dirname "$(realpath "${BASH_SOURCE[0]}")")")
 image=$(sed -n 's/^ *builderImage = "\([^"]*\)";.*$/\1/p' "$project_root/nix/flake.nix")

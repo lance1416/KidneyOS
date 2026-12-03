@@ -1,16 +1,12 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! Makes system calls with the `syscall` instruction (not through the
-//! system call stubs, so whatever `SYSCALL_INSN` is): `getpid`, a `write`, a
-//! `read` into a page that isn't mapped yet, a call that fails with
-//! `-errno`, `spawn` and `waitpid`, and `exit`. It also checks that a
-//! `syscall` keeps every register but rax, rcx and r11.
+//! Makes system calls with the `syscall` instruction, whatever `SYSCALL_INSN`
+//! is, and checks that it keeps every register but rax, rcx and r11.
 //!
-//! Exits with 0 if all of that works, and with the number of the check that
-//! failed (10 and up) if not; for the register check, 1000 plus a bit for
-//! each register that changed. A kernel without the `syscall` entry kills it
-//! (#UD). (User programs have no console, so it can't print.)
+//! Exits with 0 on success, and otherwise with the number of the check that
+//! failed (10 and up). The register check gives 1000 plus a bit for each
+//! register that changed.
 
 use core::arch::{asm, global_asm};
 use core::ffi::c_char;
@@ -20,7 +16,7 @@ use kidneyos_syscalls::{
     SYS_MMAP, SYS_OPEN, SYS_READ, SYS_SPAWN, SYS_WAITPID, SYS_WRITE,
 };
 
-// Built first by programs.mk (see the syscall_insn rule there).
+// `programs.mk` builds it first.
 const CHILD_PROGRAM: &[u8] =
     include_bytes!("../../../build/programs/x86_64-unknown-linux-gnu/release/example_rust");
 
@@ -32,12 +28,11 @@ const CHILD_EXIT_CODE: i32 = 1;
 
 const PAGE: usize = 4096;
 
-/// Where the data file is mapped: two pages, which nothing touches before
-/// the `read` into the second one.
+/// The address at which the data file is mapped.
 const MAP_ADDRESS: usize = 0x2468_0000;
 
-/// The data file's contents. A static, filled in place: building the array
-/// on the stack would call `memcpy`, which user programs don't link.
+/// The contents of the data file. An array on the stack would need `memcpy`,
+/// which user programs don't link.
 static mut DATA: [u8; 2 * PAGE] = [0; 2 * PAGE];
 
 kidneyos_syscalls::entry_point!(main);
@@ -46,8 +41,7 @@ kidneyos_syscalls::entry_point!(main);
 ///
 /// # Safety
 ///
-/// The arguments must be valid for the system call (see the system call
-/// stubs).
+/// The arguments must be valid for the system call.
 unsafe fn syscall(number: usize, args: [usize; 6]) -> isize {
     let result;
     // SAFETY: `syscall` enters the kernel, which reads only the registers
@@ -75,9 +69,9 @@ unsafe fn syscall(number: usize, args: [usize; 6]) -> isize {
 ///
 /// # Safety
 ///
-/// As for [`syscall`].
+/// See [`syscall`].
 unsafe fn syscall3(number: usize, arg0: usize, arg1: usize, arg2: usize) -> isize {
-    // SAFETY: Per the caller.
+    // SAFETY: The caller upholds the contract of `syscall`.
     unsafe { syscall(number, [arg0, arg1, arg2, 0, 0, 0]) }
 }
 
@@ -90,7 +84,7 @@ fn exit(code: i32) -> ! {
     }
 }
 
-/// An `int` argument, sign-extended as the stubs pass it.
+/// An `int` argument, sign-extended.
 fn int(value: i32) -> usize {
     isize::try_from(value).unwrap_or(-1).cast_unsigned()
 }
@@ -169,7 +163,7 @@ syscall_insn_registers:
 );
 
 unsafe extern "C" {
-    /// See the assembly above.
+    /// Returns a bit for each register that `syscall` changed.
     fn syscall_insn_registers() -> u32;
 }
 
@@ -196,7 +190,7 @@ fn create(path: *const c_char, data: &[u8]) -> bool {
     fd >= 0 && write(fd, data).cast_unsigned() == data.len() && close(fd) == 0
 }
 
-/// The byte at `index` of the data file.
+/// The byte at `index` in the data file.
 fn expected(index: usize) -> u8 {
     #[expect(
         clippy::cast_possible_truncation,
@@ -215,20 +209,19 @@ extern "C" fn main() -> ! {
     let changed = unsafe { syscall_insn_registers() };
     check(1000 + i32::try_from(changed).unwrap_or(0), changed == 0);
 
-    // A write: two pages of data to a file.
     let data = addr_of_mut!(DATA).cast::<u8>();
     for index in 0..2 * PAGE {
         // SAFETY: In `DATA`, which only this function uses.
         unsafe { data.add(index).write(expected(index)) };
     }
-    // SAFETY: Filled above, and not written while the slice lives.
+    // SAFETY: Nothing writes `DATA` while the slice lives.
     check(11, create(DATA_PATH, unsafe { &*addr_of!(DATA) }));
 
-    // A read into a page that isn't mapped yet: the second page of a
-    // mapping of the file. The kernel faults it in to write it.
+    // A read into a page that isn't mapped yet: the second page of a file
+    // mapping.
     let fd = open(DATA_PATH, 0);
     check(12, fd >= 0);
-    // SAFETY: Maps two pages where the program has nothing.
+    // SAFETY: The program uses no memory in this range.
     let map = unsafe {
         syscall(
             SYS_MMAP,
@@ -259,14 +252,14 @@ extern "C" fn main() -> ! {
     }
     check(17, close(fd) == 0);
 
-    // A call that fails: closing a file that isn't open.
+    // A call that fails: the file isn't open.
     check(18, close(fd) == -(Errno::EBADF as isize));
 
-    // spawn and waitpid.
     check(19, create(CHILD_PATH, CHILD_PROGRAM));
     let argv = [CHILD_PATH, core::ptr::null()];
     let envp: [*const c_char; 1] = [core::ptr::null()];
-    // SAFETY: `CHILD_PATH` is a string, and `argv` and `envp` end with null.
+    // SAFETY: `CHILD_PATH` is a NUL-terminated string, and `argv` and `envp`
+    // end with null.
     let child = unsafe {
         syscall3(
             SYS_SPAWN,

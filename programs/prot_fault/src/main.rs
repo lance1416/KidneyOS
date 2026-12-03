@@ -1,11 +1,11 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! For `make KIDNEYOS_TEST=protfault smoke-test`: makes a protection fault on
-//! a page that is present, in a VMA of this process, which must kill this
-//! process and nothing else. Started once per way of doing so; processes
-//! started together get consecutive pids, so the pid picks a different one for
-//! each. Exits with a nonzero code if it survives.
+//! Causes a protection fault on a present page in a VMA of this process, which
+//! must kill only this process (`make KIDNEYOS_TEST=protfault smoke-test`).
+//!
+//! The pid selects the fault: processes that start together have consecutive
+//! pids. Exits with a nonzero code if it survives.
 
 use core::ffi::c_void;
 use core::hint::black_box;
@@ -17,16 +17,15 @@ use kidneyos_syscalls::{close, exit, ftruncate, getpid, mmap, open};
 const MAPPING: *mut u8 = 0x1234_5000 as *mut u8;
 const RET: u8 = 0xC3;
 
-/// Jumps to the stack, which isn't executable.
+/// Jumps to the stack, which is not executable.
 fn execute_stack() {
     let code = black_box([RET]);
-    // SAFETY: Faults before the first instruction, and that is the point.
+    // SAFETY: It faults before the first instruction.
     let function: extern "C" fn() = unsafe { transmute(code.as_ptr()) };
     function();
 }
 
-/// Writes to a read-only page of a file mapping, after a read has brought the
-/// page in.
+/// Writes to a read-only page of a file mapping, after a read maps the page.
 fn write_read_only_mapping() {
     let path = c"/prot_fault".as_ptr();
     let fd = open(path, O_CREATE);
@@ -38,8 +37,7 @@ fn write_read_only_mapping() {
     if mapping.cast::<u8>() != MAPPING {
         exit(3);
     }
-    // SAFETY: The mapping is valid to read; writing faults, and that is the
-    // point.
+    // SAFETY: The mapping is valid to read, and the write faults.
     unsafe {
         read_volatile(MAPPING);
         write_volatile(MAPPING, 1);

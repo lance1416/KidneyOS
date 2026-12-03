@@ -17,8 +17,7 @@ pub enum BlockError {
     WriteError,
     /// The device did not answer in time.
     Timeout,
-    /// The device may not be written (for example, a partition of another
-    /// operating system).
+    /// The device is read only.
     ReadOnly,
     /// The partition table has no free entry.
     PartitionTableFull,

@@ -1,9 +1,4 @@
-# Every job only orchestrates: the work itself is done by make targets, so
-# the full gate of docs/testing.md (`make check`, `git diff --exit-code`,
-# `make smoke-test smoke-programs`, `make KIDNEYOS_TEST=<test> smoke-test`
-# for every test, `make ktest`, `make PROFILE=release smoke-test` and
-# `make PROFILE=release ktest`) plus `make docs` locally runs the same checks
-# as this workflow. Setup shared by the jobs is in .github/actions/setup.
+# Runs the full gate of docs/testing.md, and builds and deploys the docs.
 name: CI
 
 on:
@@ -14,7 +9,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  # Don't cancel runs on main, so every merged commit gets its docs deployed.
+  # Runs on main deploy the docs.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -25,8 +20,7 @@ env:
 
 defaults:
   run:
-    # Run make inside the same devShell that developers use. -i keeps the
-    # runner's own toolchains out; -k passes through what the jobs need.
+    # -i keeps the toolchains of the runner out, and -k keeps a variable.
     shell: >-
       nix develop ./nix#build -i
       -k CARGO_TERM_COLOR -k CARGO_INCREMENTAL -k CI -k GITHUB_STEP_SUMMARY
@@ -84,7 +78,6 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
-      # The cargo caches are for the tests below that rebuild the kernel.
       - name: Set up Nix, the devShell and cargo caches
         uses: ./.github/actions/setup
       - name: Download the ISO
@@ -94,8 +87,7 @@ jobs:
           path: build
       - name: Boot the ISO and wait for init and the shell prompt
         run: make smoke-test-iso
-      # These rebuild the kernel with other init programs, and with a page
-      # fault on purpose.
+      # The steps below rebuild the kernel.
       - name: Run the user programs and check their results
         run: make smoke-programs
       - name: Check that page faults are handled
@@ -126,12 +118,9 @@ jobs:
         run: make SYSCALL_INSN=syscall smoke-programs
       - name: Run the kernel tests
         run: make ktest
-      # Optimizations can turn undefined behaviour in the kernel into wrong
-      # results that a debug build doesn't show.
+      # Optimizations can show undefined behaviour that a debug build hides.
       - name: Boot a release build
         run: make PROFILE=release smoke-test
-      # The runner fails on an empty test list, so this also checks that the
-      # release build (with LTO) keeps every registered kernel test.
       - name: Run the kernel tests in a release build
         run: make PROFILE=release ktest
 
@@ -161,7 +150,7 @@ jobs:
     timeout-minutes: 5
     defaults:
       run:
-        # Only needs git and make, which the runner has.
+        # The job needs only the git and make of the runner.
         shell: bash
     steps:
       - name: Check out the repository with its history
@@ -175,7 +164,7 @@ jobs:
 
   deploy:
     name: Deploy the docs to GitHub Pages
-    # Only publish docs for a main that passes every check.
+    # The docs are deployed only if every check passes.
     needs: [lint, build, smoke, docs]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

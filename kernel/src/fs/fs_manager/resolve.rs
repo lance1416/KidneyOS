@@ -1,5 +1,4 @@
-//! Path resolution in the mounted file systems: the root file system is the
-//! [`Namespace`] of the iterative resolver in [`crate::vfs::path`].
+//! Path resolution in the mounted file systems, with [`crate::vfs::path`].
 
 use super::RootFileSystem;
 use super::mount::{FileSystemID, FsLocation};
@@ -44,15 +43,15 @@ impl Namespace for RootFileSystem {
     }
 }
 
-/// The last component of a path, sorted by what it can name.
+/// The last component of a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LastName<'a> {
-    /// The path is `/` (or only slashes).
+    /// The path has only slashes.
     Root,
     /// `.` or `..`.
     Dot(&'a Path),
-    /// An entry name. `dir_only` is true if the path ends with `/`, so the
-    /// entry must be a directory.
+    /// An entry name. With `dir_only`, the path ends with `/`, so the entry must
+    /// be a directory.
     Entry { name: &'a Path, dir_only: bool },
 }
 

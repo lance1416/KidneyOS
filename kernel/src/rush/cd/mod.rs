@@ -5,13 +5,12 @@ use alloc::vec::Vec;
 use kidneyos_shared::eprintln;
 
 pub fn cd(args: Vec<&str>) {
-    // TODO: change to home directory
+    // TODO: Use the home directory of the user.
     let home_dir = "/";
 
     let path: String = if args.is_empty() {
         home_dir.to_string()
     } else if args.len() > 1 {
-        // Too many arguments
         eprintln!("rush: cd: too many arguments");
         return;
     } else {
@@ -19,20 +18,14 @@ pub fn cd(args: Vec<&str>) {
         let cd_path: String;
 
         if new_path.starts_with('/') {
-            // Absolute path
             cd_path = new_path.to_string();
         } else if let Some(stripped) = new_path.strip_prefix("~/") {
-            // Home directory
             cd_path = home_dir.to_string() + stripped;
         } else {
-            // Relative path
             let curr_path = process::current().pcb.lock().cwd.path.clone();
-            // let curr_path = "/".to_string();
-            // curr_path.push('/'); // Pad with a slash to avoid edge cases
             cd_path = curr_path + &new_path;
         }
 
-        // Resolve the new path
         let ret = resolve_path(cd_path.clone());
         if ret.is_err() {
             eprintln!("rush: cd: {}: No such file or directory", new_path);
@@ -41,9 +34,7 @@ pub fn cd(args: Vec<&str>) {
         ret.expect("checked is_err above")
     };
 
-    // Change the directory to the new path
-    // eprintln!("DEBUG | cd | {}", path);
-    // Changed outside the PCB lock, as in the chdir system call.
+    // `chdir` reads the file system, so it runs without the PCB lock.
     let me = process::current();
     let mut cwd = me.pcb.lock().cwd.clone();
     match root_filesystem().lock().chdir(&mut cwd, &path) {
@@ -52,6 +43,8 @@ pub fn cd(args: Vec<&str>) {
     }
 }
 
+/// Removes `.`, `..` and empty components from an absolute path. The result ends
+/// with `/`.
 fn resolve_path(path: String) -> Result<String, String> {
     let error = Err("No such file or directory".to_string());
 
@@ -61,21 +54,14 @@ fn resolve_path(path: String) -> Result<String, String> {
     let path_parts = path.split('/').collect::<Vec<&str>>();
     for part in path_parts {
         match part {
-            "" => {
-                // Skip empty parts
-            }
-            "." => {
-                // Skip current directory
-            }
+            "" => {}
+            "." => {}
             ".." => {
-                // Go up one directory
                 if !resolved_parts.is_empty() {
-                    // Not at root directory
                     resolved_parts.pop();
                 }
             }
             _ => {
-                // Check if special characters are present
                 if part.contains('~') {
                     return error;
                 }

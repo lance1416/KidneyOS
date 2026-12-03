@@ -1,19 +1,17 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! Checks that the kernel saves and restores the SSE registers of processes:
-//! does the same long floating-point computation twice and exits with 0 if
-//! both give exactly the same result (and 1 otherwise).
+//! Checks that the kernel saves and restores the SSE registers of processes.
+//! Does the same floating-point computation twice, and exits with 0 if both
+//! results are equal, else with 1.
 //!
-//! On x86_64, f64 arithmetic uses the SSE (xmm) registers, which hold the
-//! computation's state for most of it. Run two of these at the same time
-//! (`KIDNEYOS_INIT=sse,sse`): each is preempted many times during a
-//! computation, and starts from its own pid, so if the other process's
-//! registers leaked into it, its results would differ.
+//! Two of these must run at the same time (`KIDNEYOS_INIT=sse,sse`). Each one
+//! computes from its own pid, so the registers of the other one would change
+//! its results.
 
 use core::hint::black_box;
 
-/// Enough iterations that a computation spans many timer ticks.
+/// Enough for a computation to take many timer ticks.
 const ITERATIONS: u32 = 3_000_000;
 
 kidneyos_syscalls::entry_point!(main);

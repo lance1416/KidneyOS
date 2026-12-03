@@ -1,3 +1,3 @@
 [build]
-# Built for C user programs (see syscalls.mk).
+# For the C user programs (see syscalls.mk).
 target = "x86_64-unknown-linux-gnu"

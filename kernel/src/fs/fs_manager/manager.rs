@@ -1,11 +1,9 @@
 //! The manager of one mounted file system: its open files, the references
-//! to its inodes and its part of the dentry cache.
+//! to its inodes and its dentry cache.
 //!
-//! The VFS ([`FileSystem`]) leaves checks to the kernel: a parent must be a
-//! directory, a name must be valid, a file read must be a regular file. The
-//! manager makes these checks with the dentry cache before it calls the file
-//! system, so that a bad request gets an error and not a panic. It changes
-//! the cache only after the file system did the operation.
+//! The manager makes the checks that [`FileSystem`] requires before it calls
+//! the file system. It changes the cache only after the file system has done
+//! the operation.
 
 use super::dcache::{Directory, Entries};
 use super::mount::{FileSystemID, FsLocation};
@@ -19,13 +17,10 @@ use alloc::string::String;
 use alloc::vec;
 use core::num::NonZeroUsize;
 
-/// A mounted file system, whatever its type. ([`FileSystemManager<F>`] for
-/// each `F`; `dyn FileSystemManager<dyn FileSystem>` can't name the handle
-/// type.)
+/// A [`FileSystemManager`] for any type of file system.
 ///
-/// Names given to it are single components; the methods that add or remove
-/// an entry return [`Error::InvalidArgument`] for an empty name, `.`, `..`
-/// or a name with `/`.
+/// Names are single components. The methods that add or remove an entry return
+/// an error for a name that [`check_name`] rejects.
 pub(super) trait ManagedFileSystem: 'static + Send + Sync {
     /// The root directory.
     fn root(&self) -> INodeNum;
@@ -33,7 +28,7 @@ pub(super) trait ManagedFileSystem: 'static + Send + Sync {
     fn mount_point(&self) -> Option<FsLocation>;
     /// The file system mounted on the directory `dir`, if any.
     fn mount_point_at(&self, dir: INodeNum) -> Option<FileSystemID>;
-    /// Whether nothing refers to this file system any more.
+    /// Whether nothing refers to this file system.
     fn can_be_safely_unmounted(&self) -> bool;
     /// Mounts the file system `fs` on the empty directory `dir`.
     fn mount(&mut self, dir: INodeNum, fs: FileSystemID) -> Result<()>;
@@ -86,8 +81,7 @@ pub(super) trait ManagedFileSystem: 'static + Send + Sync {
         dest_name: &Path,
     ) -> Result<()>;
 
-    /// Adds a reference to `inode`, which keeps it from being released (as
-    /// an open file does).
+    /// Adds a reference to `inode`, which keeps it from being released.
     fn inc_ref(&mut self, inode: INodeNum);
     /// Drops a reference to `inode`, and releases it after the last one.
     fn dec_ref(&mut self, inode: INodeNum);
@@ -96,21 +90,21 @@ pub(super) trait ManagedFileSystem: 'static + Send + Sync {
 /// The manager of a file system of type `F`.
 pub(super) struct FileSystemManager<F: FileSystem> {
     fs: F,
-    /// Where this file system is mounted, or `None` for `/`.
+    /// The directory this file system is mounted on, or `None` for `/`.
     mount_point: Option<FsLocation>,
-    /// The number of references to each inode that has any (open files,
-    /// working directories, memory mappings).
+    /// The number of references to each inode from open files, working
+    /// directories and memory mappings.
     references: BTreeMap<INodeNum, NonZeroUsize>,
     /// The handles of the open files.
     open_files: BTreeMap<OpenFileId, F::FileHandle>,
-    /// The dentry cache: every directory that a lookup can reach.
+    /// The dentry cache.
     directories: BTreeMap<INodeNum, Directory>,
     /// The number of file systems mounted on directories of this one.
     mount_count: u32,
 }
 
-/// Runs `f` with `inode` open, and releases the inode afterwards if nothing
-/// refers to it (see [`FileSystem::release`]).
+/// Runs `f` with `inode` open, and then releases the inode if nothing refers to
+/// it.
 fn with_handle<F: FileSystem, R>(
     fs: &mut F,
     references: &BTreeMap<INodeNum, NonZeroUsize>,
@@ -150,16 +144,15 @@ impl<F: FileSystem + 'static> FileSystemManager<F> {
         with_handle(&mut self.fs, &self.references, inode, f)
     }
 
-    /// Releases `inode` if nothing refers to it (after it was unlinked).
+    /// Releases `inode` if nothing refers to it.
     fn release_if_unused(&mut self, inode: INodeNum) {
         if !self.references.contains_key(&inode) {
             self.fs.release(inode);
         }
     }
 
-    /// The entries of the directory `dir`, read from the file system the
-    /// first time. Returns [`Error::NotDirectory`] if `dir` is not a
-    /// directory.
+    /// The entries of the directory `dir`, which the first call reads from the
+    /// file system. Returns [`Error::NotDirectory`] if `dir` is not a directory.
     fn entries(&mut self, dir: INodeNum) -> Result<&mut Entries> {
         let directory = self.directories.get(&dir).ok_or(Error::NotDirectory)?;
         if directory.entries.is_none() {
@@ -168,8 +161,6 @@ impl<F: FileSystem + 'static> FileSystemManager<F> {
             for entry in &list {
                 entries.add(entry.inode, entry.r#type, &entry.name);
                 if entry.r#type == INodeType::Directory {
-                    // Every directory that a lookup can reach is cached,
-                    // with its parent for `..`.
                     self.directories
                         .entry(entry.inode)
                         .or_insert_with(|| Directory::new(dir));
@@ -185,14 +176,13 @@ impl<F: FileSystem + 'static> FileSystemManager<F> {
             .ok_or(Error::NotDirectory)
     }
 
-    /// The entries of `dir` once they are read, without I/O.
+    /// The entries of `dir`, if they were read.
     fn cached_entries(&mut self, dir: INodeNum) -> Option<&mut Entries> {
         self.directories.get_mut(&dir)?.entries.as_mut()
     }
 
-    /// Checks that a new entry `name` can be made in `dir`: the name is
-    /// valid, `dir` is a directory that was not removed, and `name` is not in
-    /// it yet.
+    /// Checks that `name` is valid and not in `dir`, and that `dir` is a
+    /// directory that was not removed.
     fn check_new_entry(&mut self, dir: INodeNum, name: &Path) -> Result<()> {
         check_name(name)?;
         if self
@@ -245,7 +235,7 @@ impl<F: 'static + FileSystem> ManagedFileSystem for FileSystemManager<F> {
 
     fn mount(&mut self, dir: INodeNum, fs: FileSystemID) -> Result<()> {
         if dir == self.fs.root() {
-            // The resolver never looks for a mount on a root.
+            // The resolver does not look for a mount on a root.
             return Err(Error::FileSystemInUse);
         }
         if !self.entries(dir)?.is_empty() {
@@ -402,7 +392,7 @@ impl<F: 'static + FileSystem> ManagedFileSystem for FileSystemManager<F> {
         if let Some(entries) = self.cached_entries(parent) {
             entries.remove(name);
         }
-        // With no link left, an unused file is freed now.
+        // The file system frees the file now if it has no link left.
         self.release_if_unused(inode);
         Ok(())
     }
@@ -420,8 +410,7 @@ impl<F: 'static + FileSystem> ManagedFileSystem for FileSystemManager<F> {
             entries.remove(name);
         }
         if self.references.contains_key(&inode) {
-            // Still a working directory or open: it stays cached, empty,
-            // until the last reference goes (see `dec_ref`).
+            // `dec_ref` removes it from the cache with the last reference.
             if let Some(directory) = self.directories.get_mut(&inode) {
                 directory.remove();
             }
@@ -481,7 +470,7 @@ impl<F: 'static + FileSystem> ManagedFileSystem for FileSystemManager<F> {
             Err(Error::NotFound) => {}
             Err(e) => return Err(e),
         }
-        // rename = link + unlink. If the unlink fails, both names stay.
+        // If the unlink fails, both names stay.
         self.link(source, dest_parent, dest_name)?;
         self.unlink(source_parent, source_name)
     }

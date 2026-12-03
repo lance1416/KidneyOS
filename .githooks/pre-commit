@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
 
-# Installed by `make hooks`. Runs the quick checks (`make check-fast`); CI runs
-# the full `make check`. Skip with `git commit --no-verify` if you must.
+# Refuses large files and runs `make check-fast`. `make hooks` installs it.
 
 set -euo pipefail
 
-# Prevent accidental commits of disk images and other large files. Only added
-# or modified files are checked, so deleting one is fine.
 max_bytes=$((1024 * 1024))
 status=0
 while IFS= read -r -d '' file; do

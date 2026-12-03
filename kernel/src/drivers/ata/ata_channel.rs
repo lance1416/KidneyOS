@@ -1,5 +1,4 @@
-//! An ATA channel (controller): its registers, the commands the driver sends
-//! in PIO mode, and the state it shares with its interrupt handler.
+//! ATA channels: the registers, the PIO commands and the interrupt state.
 //!
 //! Reference: <https://wiki.osdev.org/ATA_PIO_Mode>
 
@@ -12,20 +11,20 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use core::time::Duration;
 use kidneyos_shared::serial::{inb, insw, outb, outsw};
 
-// Status register bits ----------------------------------------------------------------------------
+// Status register bits.
 
-/// Error: the last command failed (see the error register).
+/// The last command failed.
 const STA_ERR: u8 = 0x01;
-/// Data request: the drive has PIO data to transfer, or is ready to accept it.
+/// The device is ready to transfer PIO data.
 const STA_DRQ: u8 = 0x08;
-/// Drive fault (does not set ERR).
+/// Device fault (does not set ERR).
 const STA_DF: u8 = 0x20;
-/// Drive ready: clear when the drive is spun down or after an error.
+/// The device is ready.
 const STA_RDY: u8 = 0x40;
-/// Busy: the drive is preparing to send or receive data.
+/// The device is busy.
 const STA_BSY: u8 = 0x80;
 
-// Device register bits ----------------------------------------------------------------------------
+// Device register bits.
 
 /// Selects device 1 (the slave).
 const DEV_DRV: u8 = 0x10;
@@ -34,57 +33,46 @@ const DEV_LBA: u8 = 0x40;
 /// Bits 5 and 7 must be set.
 const DEV_MBS: u8 = 0xA0;
 
-// Device control register bits --------------------------------------------------------------------
+// Device control register bits.
 
-/// The devices don't raise interrupts.
+/// Disables the interrupts of the devices.
 const CTL_NIEN: u8 = 0x02;
-/// Software reset of both devices on the channel.
+/// Resets both devices.
 const CTL_SRST: u8 = 0x04;
 
-/// The control block registers are this far above the command block ones
-/// (0x3F6 - 0x1F0).
+/// The offset of the control register from the base port (0x3F6 - 0x1F0).
 const CTL_OFFSET: u16 = 0x206;
 
-/// The first sector number that 28-bit LBA can't address.
+/// The number of sectors that 28-bit LBA can address.
 pub const LBA28_LIMIT: BlockSector = 1 << 28;
 
-// Timeouts ----------------------------------------------------------------------------------------
-
-/// How long a device may stay busy. The ATA standards allow 30 s for a reset
-/// (a disk spinning up).
+/// The longest time that a device stays busy. The ATA standards allow 30 s for a
+/// reset.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
-/// How long a command may take to raise its interrupt.
+/// The longest time from a command to its interrupt.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 
-// Commands ----------------------------------------------------------------------------------------
-// Reference: https://wiki.osdev.org/ATA_Command_Matrix
+// Commands. Reference: https://wiki.osdev.org/ATA_Command_Matrix
 
-/// READ SECTOR(S) (with retries), PIO.
 const ATA_READ_SECTOR: u8 = 0x20;
-/// WRITE SECTOR(S) (with retries), PIO.
 const ATA_WRITE_SECTOR: u8 = 0x30;
-/// IDENTIFY DEVICE, PIO.
 const ATA_IDENTIFY_DEVICE: u8 = 0xEC;
 
-// -------------------------------------------------------------------------------------------------
+// Values of `ChannelInterrupt::state`.
 
-/// No command is waiting for an interrupt.
+/// No command waits for an interrupt.
 const IRQ_IDLE: u8 = 0;
-/// A command was issued, and its interrupt hasn't come yet.
+/// A command waits for its interrupt.
 const IRQ_EXPECTED: u8 = 1;
-/// The interrupt came, and the thread hasn't seen it yet.
+/// The interrupt came, but the thread has not seen it.
 const IRQ_DONE: u8 = 2;
 
-/// The part of a channel that its interrupt handler uses. It isn't behind
-/// the channel's `SleepMutex` (see `CHANNELS`), which the thread driving the
-/// channel holds while it waits for the interrupt: an interrupt handler can't
-/// wait for a sleep lock.
+/// The part of a channel that its interrupt handler uses. It is outside the
+/// sleep lock of the channel, which an interrupt handler can't take.
 pub struct ChannelInterrupt {
-    /// The status register, read to acknowledge the interrupt.
+    /// The port of the status register.
     reg_status: u16,
-    /// `IRQ_IDLE`, `IRQ_EXPECTED` or `IRQ_DONE`. Each command sets it to
-    /// expected, so an interrupt of an earlier command (one that timed out)
-    /// can't complete a later one early.
+    /// `IRQ_IDLE`, `IRQ_EXPECTED` or `IRQ_DONE`.
     state: AtomicU8,
     /// The thread waiting for the interrupt.
     waiters: WaitQueue,
@@ -103,14 +91,13 @@ impl ChannelInterrupt {
         }
     }
 
-    /// Handles an interrupt from this channel: acknowledges it and wakes up
-    /// the thread waiting for it. Returns false if no interrupt was expected.
+    /// Acknowledges the interrupt and wakes the thread that waits for it.
+    /// Returns false if no command waits.
     ///
     /// # Safety
     ///
-    /// Must be called for this channel's interrupt.
+    /// The caller must be the handler of this channel's interrupt.
     pub unsafe fn handle(&self) -> bool {
-        // A command raises one interrupt, so any further one is spurious.
         if self
             .state
             .compare_exchange(IRQ_EXPECTED, IRQ_DONE, Ordering::AcqRel, Ordering::Acquire)
@@ -118,8 +105,8 @@ impl ChannelInterrupt {
         {
             return false;
         }
-        // SAFETY: Reading the status register of this channel, which the
-        // caller says raised the interrupt, only acknowledges it.
+        // SAFETY: This channel raised the interrupt, and the read only
+        // acknowledges it.
         unsafe { inb(self.reg_status) };
         self.waiters.wake_all();
         true
@@ -136,21 +123,22 @@ const fn reg_base(channel_num: u8) -> u16 {
     }
 }
 
-/// What [`AtaChannel::check_device_type`] found.
+/// The result of [`AtaChannel::check_device_type`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceCheck {
-    /// The device is an ATA disk (not absent, and not ATAPI).
+    /// Whether the device is an ATA disk.
     pub is_ata: bool,
-    /// For device 0: a device 1 may exist on the channel.
+    /// For device 0: whether the channel can have a device 1.
     pub slave_possible: bool,
 }
 
 impl DeviceCheck {
-    /// Decides from the registers after a reset (as Pintos does): the error
-    /// register holds the diagnostic code (1: passed; 0x81: device 0 passed
-    /// and device 1 failed), and the LBA mid and high registers hold the
-    /// device signature (0, 0 for PATA; 0x3C, 0xC3 for SATA; ATAPI devices
-    /// have other values).
+    /// Reads the register values after a reset:
+    ///
+    /// - `error` is the diagnostic code: 1 if the device passed, and 0x81 if
+    ///   device 0 passed and device 1 failed.
+    /// - `lbam` and `lbah` are the signature: 0, 0 for PATA, 0x3C, 0xC3 for SATA,
+    ///   and other values for ATAPI.
     pub fn from_registers(dev_num: u8, error: u8, lbam: u8, lbah: u8, status: u8) -> Self {
         let diagnostic_passed = error == 0x01 || (error == 0x81 && dev_num == 0);
         let ready = status & STA_RDY != 0 && status & STA_BSY == 0;
@@ -167,26 +155,23 @@ impl DeviceCheck {
     }
 }
 
-/// An ATA channel (aka controller). Each channel can control up to two
-/// disks.
+/// An ATA channel, which has up to two devices.
 pub struct AtaChannel {
-    /// 0 for the primary channel, 1 for the secondary.
+    /// 0 for the primary channel, 1 for the secondary one.
     channel_num: u8,
-    /// Base I/O port.
+    /// The base I/O port.
     reg_base: u16,
 }
 
-// Register ports. Reference: https://wiki.osdev.org/ATA_PIO_Mode#Registers
+// The register ports. Reference: https://wiki.osdev.org/ATA_PIO_Mode#Registers
 impl AtaChannel {
-    /// Data (read/write PIO data).
     const fn reg_data(&self) -> u16 {
         self.reg_base
     }
-    /// Error (read).
     const fn reg_error(&self) -> u16 {
         self.reg_base + 1
     }
-    /// Sector count.
+    /// The sector count.
     const fn reg_nsect(&self) -> u16 {
         self.reg_base + 2
     }
@@ -202,23 +187,22 @@ impl AtaChannel {
     const fn reg_lbah(&self) -> u16 {
         self.reg_base + 5
     }
-    /// Device select, and LBA bits 24-27.
+    /// The device, and LBA bits 24-27.
     const fn reg_device(&self) -> u16 {
         self.reg_base + 6
     }
-    /// Status (read; reading it acknowledges an interrupt).
+    /// The status. A read acknowledges an interrupt.
     const fn reg_status(&self) -> u16 {
         self.reg_base + 7
     }
-    /// Command (write).
     const fn reg_command(&self) -> u16 {
         self.reg_base + 7
     }
-    /// Alternate status (read; doesn't acknowledge an interrupt).
+    /// The status. A read does not acknowledge an interrupt.
     const fn reg_alt_status(&self) -> u16 {
         self.reg_base + CTL_OFFSET
     }
-    /// Device control (write).
+    /// The device control.
     const fn reg_ctl(&self) -> u16 {
         self.reg_base + CTL_OFFSET
     }
@@ -237,15 +221,14 @@ impl AtaChannel {
     }
 
     fn read_reg(&self, port: u16) -> u8 {
-        // SAFETY: `port` is a register of this ATA channel; reading it has no
-        // effect on memory.
+        // SAFETY: `port` is a register of this channel. The read does not change
+        // memory.
         unsafe { inb(port) }
     }
 
     fn write_reg(&self, port: u16, value: u8) {
-        // SAFETY: `port` is a register of this ATA channel, which this
-        // driver owns (the caller holds the channel's lock); the device
-        // doesn't access memory (PIO mode).
+        // SAFETY: `port` is a register of this channel, and the caller holds the
+        // lock of the channel. In PIO mode, the device does not access memory.
         unsafe { outb(port, value) }
     }
 
@@ -253,14 +236,12 @@ impl AtaChannel {
         self.read_reg(self.reg_alt_status())
     }
 
-    /// Resets the channel, and waits for the devices on it to finish the
-    /// reset. Returns which devices (0 and 1) are present.
+    /// Resets the channel, and waits for its devices. Returns which of devices 0
+    /// and 1 are present.
     ///
-    /// Thread context only, with interrupts enabled (it sleeps).
+    /// This sleeps: call it in thread context with interrupts enabled.
     pub fn reset(&mut self) -> [bool; 2] {
-        // The reset sequence depends on which devices are present, so find
-        // out first: a present device keeps what is written to its
-        // registers.
+        // A device is present if its registers keep their values.
         let present = [0, 1].map(|dev_num| {
             self.select_device(dev_num);
             for (nsect, lbal) in [(0x55, 0xAA), (0xAA, 0x55), (0x55, 0xAA)] {
@@ -270,11 +251,8 @@ impl AtaChannel {
             self.read_reg(self.reg_nsect()) == 0x55 && self.read_reg(self.reg_lbal()) == 0xAA
         });
 
-        // Soft reset (which selects device 0). SRST must stay set for at
-        // least 5 us, and the devices may take 2 ms to set BSY; one timer
-        // tick is plenty for both. The devices' interrupts stay off until
-        // the reset is over, since the reset raises one that no command
-        // expects.
+        // SRST must stay set for 5 us, and the devices can take 2 ms to set BSY.
+        // Interrupts are off, because the reset raises one.
         self.write_reg(self.reg_ctl(), CTL_NIEN | CTL_SRST);
         sleep(Duration::from_micros(10));
         self.write_reg(self.reg_ctl(), CTL_NIEN);
@@ -286,14 +264,14 @@ impl AtaChannel {
         }
         if present[1] {
             self.select_device(1);
-            // Device 1 has finished its reset when it shows its signature.
+            // Device 1 shows its signature after the reset.
             let _ = poll(BUSY_TIMEOUT, || {
                 self.read_reg(self.reg_nsect()) == 1 && self.read_reg(self.reg_lbal()) == 1
             });
             let _ = self.wait_while_busy();
         }
 
-        // Reading the status register clears an interrupt that is pending.
+        // Acknowledge pending interrupts.
         for dev_num in [0, 1] {
             if present[usize::from(dev_num)] {
                 self.select_device(dev_num);
@@ -304,8 +282,7 @@ impl AtaChannel {
         present
     }
 
-    /// Checks whether device `dev_num` is an ATA disk, from its registers
-    /// after a reset.
+    /// Checks whether device `dev_num` is an ATA disk. Call it after a reset.
     pub fn check_device_type(&self, dev_num: u8) -> DeviceCheck {
         self.select_device(dev_num);
         DeviceCheck::from_registers(
@@ -317,9 +294,8 @@ impl AtaChannel {
         )
     }
 
-    /// Selects device `dev_num`, and waits the 400 ns that the device needs
-    /// to show its status: four reads of the alternate status register take
-    /// at least 100 ns each.
+    /// Selects device `dev_num`. The four reads, of at least 100 ns each, give it
+    /// the 400 ns that it needs to show its status.
     fn select_device(&self, dev_num: u8) {
         let dev = DEV_MBS | if dev_num == 1 { DEV_DRV } else { 0 };
         self.write_reg(self.reg_device(), dev);
@@ -328,17 +304,14 @@ impl AtaChannel {
         }
     }
 
-    /// Selects device `dev_num` once the channel is idle, and waits for the
-    /// channel to be idle again.
+    /// Selects device `dev_num`, and waits for an idle channel before and after.
     fn select_device_wait(&self, dev_num: u8) -> Result<(), BlockError> {
         self.wait_until_idle()?;
         self.select_device(dev_num);
         self.wait_until_idle()
     }
 
-    /// Selects device `dev_num` and sector `sector` (28-bit LBA), to transfer
-    /// one sector.
-    // The LBA is split into 8-bit register writes.
+    /// Sets up the transfer of one sector.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "each register takes 8 bits of the LBA"
@@ -357,7 +330,6 @@ impl AtaChannel {
         Ok(())
     }
 
-    /// Writes `command`, and expects its interrupt.
     fn issue_command(&self, command: u8) {
         self.interrupt()
             .state
@@ -365,7 +337,7 @@ impl AtaChannel {
         self.write_reg(self.reg_command(), command);
     }
 
-    /// Waits for the interrupt of the last command, for at most `timeout`.
+    /// Waits for the interrupt of the last command.
     fn wait_for_interrupt(&self, timeout: Duration) -> Result<(), BlockError> {
         let interrupt = self.interrupt();
         let done = interrupt.waiters.wait_until_timeout(timeout, || {
@@ -377,20 +349,20 @@ impl AtaChannel {
         if done {
             Ok(())
         } else {
-            // A late interrupt is then spurious.
+            // A late interrupt must not complete the next command.
             interrupt.state.store(IRQ_IDLE, Ordering::Release);
             Err(BlockError::Timeout)
         }
     }
 
-    /// Waits until the channel is idle: BSY and DRQ clear.
+    /// Waits until BSY and DRQ are clear.
     fn wait_until_idle(&self) -> Result<(), BlockError> {
         poll(BUSY_TIMEOUT, || {
             self.read_reg(self.reg_status()) & (STA_BSY | STA_DRQ) == 0
         })
     }
 
-    /// Waits until BSY is clear, and returns the status then.
+    /// Waits until BSY is clear, and returns the status.
     fn wait_while_busy(&self) -> Result<u8, BlockError> {
         let mut status = 0;
         poll(BUSY_TIMEOUT, || {
@@ -400,8 +372,8 @@ impl AtaChannel {
         Ok(status)
     }
 
-    /// Waits until the device is ready to transfer data (DRQ set), or fails
-    /// with `error` if the command failed.
+    /// Waits until the device is ready to transfer data. Returns `error` if the
+    /// command failed.
     fn wait_for_data(&self, error: BlockError) -> Result<(), BlockError> {
         let status = self.wait_while_busy()?;
         if status & (STA_ERR | STA_DF) != 0 || status & STA_DRQ == 0 {
@@ -410,25 +382,20 @@ impl AtaChannel {
         Ok(())
     }
 
-    /// Reads a sector of data from the data register.
     fn read_data(&self, buf: &mut [u8; BLOCK_SECTOR_SIZE]) {
-        // SAFETY: `buf` has room for BLOCK_SECTOR_SIZE bytes, which is
-        // BLOCK_SECTOR_SIZE / 2 words; the port is this channel's data
-        // register.
+        // SAFETY: `buf` has room for `BLOCK_SECTOR_SIZE / 2` words, and the port
+        // is the data register of this channel.
         unsafe { insw(self.reg_data(), buf.as_mut_ptr(), BLOCK_SECTOR_SIZE / 2) };
     }
 
-    /// Writes a sector of data to the data register.
     fn write_data(&self, buf: &[u8; BLOCK_SECTOR_SIZE]) {
-        // SAFETY: `buf` holds BLOCK_SECTOR_SIZE bytes, which is
-        // BLOCK_SECTOR_SIZE / 2 words; the port is this channel's data
-        // register.
+        // SAFETY: `buf` has `BLOCK_SECTOR_SIZE / 2` words, and the port is the
+        // data register of this channel.
         unsafe { outsw(self.reg_data(), buf.as_ptr(), BLOCK_SECTOR_SIZE / 2) };
     }
 
-    /// Sends IDENTIFY DEVICE to device `dev_num`, and returns its answer.
-    /// Fails with [`BlockError::Timeout`] if the device doesn't answer in
-    /// `timeout`.
+    /// Sends IDENTIFY DEVICE to device `dev_num`, and returns the answer. Returns
+    /// [`BlockError::Timeout`] if there is none in `timeout`.
     pub fn identify(
         &self,
         dev_num: u8,
@@ -458,8 +425,8 @@ impl AtaChannel {
         Ok(())
     }
 
-    /// Writes `buf` to sector `sector` of device `dev_num`, and returns once
-    /// the device has acknowledged it.
+    /// Writes `buf` to sector `sector` of device `dev_num`, and waits until the
+    /// device acknowledges it.
     pub fn write_sector(
         &self,
         dev_num: u8,
@@ -468,8 +435,7 @@ impl AtaChannel {
     ) -> Result<(), BlockError> {
         self.select_sector(dev_num, sector)?;
         self.issue_command(ATA_WRITE_SECTOR);
-        // The interrupt comes after the data, so a failure here must not
-        // leave it expected.
+        // The interrupt comes only after the data.
         if let Err(error) = self.wait_for_data(BlockError::WriteError) {
             self.interrupt().state.store(IRQ_IDLE, Ordering::Release);
             return Err(error);
@@ -502,7 +468,7 @@ mod tests {
 
     #[test]
     fn an_atapi_master_still_allows_a_slave() {
-        // A CD-ROM: its signature is 0x14, 0xEB, and it isn't ready.
+        // A CD-ROM has the signature 0x14, 0xEB, and is not ready.
         let check = DeviceCheck::from_registers(0, 0x01, 0x14, 0xEB, 0);
         assert_eq!(
             check,
@@ -519,7 +485,7 @@ mod tests {
         assert!(master.is_ata);
         let slave = DeviceCheck::from_registers(1, 0x81, 0, 0, STA_RDY);
         assert!(!slave.is_ata);
-        // A master that isn't usable and reports 0x81 rules out the slave.
+        // A busy master with 0x81 rules out the slave.
         let master = DeviceCheck::from_registers(0, 0x81, 0, 0, STA_BSY);
         assert!(!master.slave_possible);
     }
@@ -527,7 +493,7 @@ mod tests {
     #[test]
     fn a_busy_or_absent_device_is_not_ata() {
         assert!(!DeviceCheck::from_registers(0, 0x01, 0, 0, STA_RDY | STA_BSY).is_ata);
-        // Nothing on the bus reads as all ones.
+        // An empty bus reads as all ones.
         assert!(!DeviceCheck::from_registers(0, 0xFF, 0xFF, 0xFF, 0xFF).is_ata);
     }
 }

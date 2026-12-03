@@ -3,10 +3,8 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    # NOTE: The locked rust-overlay only knows the Rust releases up to its
-    # date, so after changing the channel in rust-toolchain.toml run
-    # `nix flake update rust-overlay --flake ./nix`. (It keeps every stable
-    # release, but nightly ones only from January 1st of the previous year.)
+    # After a change of the channel in rust-toolchain.toml, run `nix flake
+    # update rust-overlay --flake ./nix`.
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -20,14 +18,11 @@
       rust-overlay,
     }:
     let
-      # Name of the published builder image (see docs/building/docker.md). The
-      # scripts in scripts/*-container.* read it from this line, so keep it on a
-      # single line in this form.
+      # The name of the published builder image. scripts/*-container.* read it
+      # from this line, so keep its form.
       builderImage = "ghcr.io/lance1416/kidneyos-builder";
 
-      # Only Linux hosts are supported: GRUB (needed for grub-mkrescue) is not
-      # available on Darwin in nixpkgs. macOS users should use the Docker image
-      # or the Homebrew instructions in docs/building/macos.md.
+      # Only Linux: nixpkgs has no GRUB for Darwin.
       systems = [
         "x86_64-linux"
         "aarch64-linux"
@@ -46,15 +41,14 @@
         );
     in
     {
-      # Run `nix fmt` from the nix directory to format all Nix files in the
-      # repository with the official nixfmt style.
+      # Run with `nix fmt` in the nix directory.
       formatter = forAllSystems ({ pkgs, ... }: pkgs.nixfmt-tree);
 
       # Run with `nix flake check ./nix`.
       checks = forAllSystems (
         { system, pkgs }:
         let
-          # The repository root (only files tracked by Git).
+          # The files tracked by Git.
           src = ../.;
           lint =
             name: nativeBuildInputs: script:
@@ -66,12 +60,10 @@
             '';
         in
         {
-          # Make sure the devShells (and so the builder image's contents)
-          # build, not just evaluate.
+          # Build the devShells, which `nix flake check` only evaluates.
           devShell-build = self.devShells.${system}.build;
           devShell-default = self.devShells.${system}.default;
 
-          # Equivalent to `nix fmt ./nix -- --ci`.
           nix-fmt = lint "nix-fmt" [ self.formatter.${system} ] ''
             treefmt --ci --tree-root .
           '';
@@ -88,9 +80,8 @@
 
       packages = forAllSystems (
         { system, pkgs }: {
-          # A Docker image containing the `build` devShell. It is published by
-          # .github/workflows/container.yaml; see also
-          # scripts/build-container.bash.
+          # A Docker image with the `build` devShell.
+          # .github/workflows/container.yaml publishes it.
           kidneyos-builder = pkgs.dockerTools.buildNixShellImage {
             name = builderImage;
             tag = "latest";
@@ -122,18 +113,13 @@
             xz
             ;
           rust = rust-bin.fromRustupToolchainFile ../rust-toolchain.toml;
-          # The user programs (x86_64-unknown-linux-gnu) and the host tests are
-          # built with the native toolchain on x86_64-linux; elsewhere they need
-          # a cross toolchain (x86_64-unknown-linux-gnu-gcc, -as, -ld, ...), and
-          # the tests QEMU's user-mode emulation.
+          # On other hosts, the user programs and the host tests need a cross
+          # toolchain, and the tests run in QEMU's user-mode emulation.
           x86_64-native = system == "x86_64-linux";
           x86_64-pkgs = pkgs.pkgsCross.gnu64;
           x86_64-cc = x86_64-pkgs.stdenv.cc;
-          # GRUB loads the kernel from BIOS (its i386-pc platform, which starts
-          # it in 32-bit protected mode; the kernel enters long mode itself), so
-          # grub-mkrescue needs the i386-pc GRUB modules. The native GRUB
-          # package ships them on x86_64-linux; elsewhere we run the host's
-          # grub-mkrescue but point it at the modules from an x86_64 GRUB.
+          # The ISO needs the GRUB modules for BIOS (i386-pc). Only the GRUB
+          # package for x86_64 has them.
           grub2 =
             if x86_64-native then
               pkgs.grub2
@@ -148,9 +134,7 @@
                 '';
         in
         {
-          # Changes to this are published to the builder image by
-          # .github/workflows/container.yaml once they're merged. See
-          # docs/building/docker.md#maintainers for details.
+          # The shell that CI and the builder image use.
           build = mkShell (
             {
               packages = [

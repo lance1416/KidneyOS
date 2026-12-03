@@ -1,6 +1,6 @@
-// syscall constants and types
-// These are in a separate file so that both the kernel code and userspace libc can include/use them.
+//! The numbers, constants, types and errors of the system calls.
 
+/// Information about a file, for `fstat`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
@@ -16,22 +16,24 @@ pub struct Stat {
     pub inode: u32,
     pub nlink: u32,
     pub size: u64,
+    /// The type of the file (`S_*`).
     pub r#type: u8,
-    /// Always zero. (It makes the padding explicit, so that the kernel
-    /// never copies uninitialized bytes to user memory.)
+    /// Always zero.
     pub _padding: [u8; 7],
 }
 
+/// A directory entry, for `getdents`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Dirent {
-    /// Opaque offset value to be used with seekdir.
+    /// The offset of this entry, for `lseek` with `SEEK_SET`.
     pub offset: i64,
     pub inode: u32,
-    /// Length of this directory entry in bytes.
+    /// The size of this entry in bytes, with its name.
     pub reclen: u16,
+    /// The type of the file (`S_*`).
     pub r#type: u8,
-    /// Null-terminated file name
+    /// The file name, which ends with a NUL byte.
     pub name: [u8; 0],
 }
 
@@ -52,8 +54,7 @@ pub struct Timespec {
     pub tv_nsec: i64,
 }
 
-// The layouts that user programs (and kidneyos.h) depend on. `Stat::_padding`
-// names bytes that were padding before; it doesn't move anything.
+// The layouts are part of the ABI.
 const _: () = {
     use core::mem::{offset_of, size_of};
     assert!(size_of::<Stat>() == 24);
@@ -79,8 +80,8 @@ pub const SEEK_SET: i32 = 0;
 pub const SEEK_CUR: i32 = 1;
 pub const SEEK_END: i32 = 2;
 
-/// An error number, with the values Linux uses. A system call that fails
-/// returns `-errno` in rax.
+/// An error number, with the value that Linux uses. A system call that fails
+/// returns `-errno`.
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Errno {
@@ -94,9 +95,9 @@ pub enum Errno {
     ENOEXEC = 8,
     /// Bad file descriptor.
     EBADF = 9,
-    /// No child process (to wait for).
+    /// No child process.
     ECHILD = 10,
-    /// Resource temporarily unavailable (no free pid, for example).
+    /// Resource temporarily unavailable.
     EAGAIN = 11,
     /// Out of memory.
     ENOMEM = 12,
@@ -222,8 +223,7 @@ impl Errno {
         -(self as isize)
     }
 
-    /// The error that a system call's (negative) result stands for, if it is
-    /// one.
+    /// The error that the result of a system call stands for, if it is one.
     #[must_use]
     pub fn from_result(result: isize) -> Option<Self> {
         let value = i32::try_from(result.checked_neg()?).ok()?;
@@ -248,6 +248,7 @@ impl From<Errno> for i32 {
     }
 }
 
+// The numbers are those of i386 Linux (see `docs/syscalls.md`).
 pub const SYS_EXIT: usize = 0x1;
 pub const SYS_FORK: usize = 0x2;
 pub const SYS_READ: usize = 0x3;
@@ -274,8 +275,7 @@ pub const SYS_SYMLINK: usize = 0x53;
 pub const SYS_MMAP: usize = 0x5a;
 pub const SYS_FTRUNCATE: usize = 0x5d;
 pub const SYS_FSTAT: usize = 0x6c;
-/// `lseek(fd, offset, whence)`, which returns the new offset. (The number is
-/// i386 Linux's `_llseek`, which passes the offset by pointer.)
+/// Passes the offset by value, unlike `_llseek` of i386 Linux.
 pub const SYS_LSEEK: usize = 0x8c;
 pub const SYS_GETDENTS: usize = 0x8d;
 pub const SYS_NANOSLEEP: usize = 0xa2;
@@ -283,13 +283,9 @@ pub const SYS_SCHED_YIELD: usize = 0x9e;
 pub const SYS_GETCWD: usize = 0xb7;
 pub const SYS_CLOCK_GETTIME: usize = 0x109;
 pub const SYS_GETRANDOM: usize = 0x163;
-/// `spawn(path, argv, envp)`: starts the program at `path` as a new child
-/// process, which shares the caller's open files and working directory, and
-/// returns its pid. KidneyOS's own call (there is no fork); its number is
-/// above i386 Linux's.
+/// A call that only KidneyOS has.
 pub const SYS_SPAWN: usize = 0x200;
-/// `frames_in_use()`: the number of physical frames that the kernel has in
-/// use, for the leak tests; the kernel also logs it. KidneyOS's own call.
+/// A call that only KidneyOS has.
 pub const SYS_FRAMES_IN_USE: usize = 0x201;
 
 pub const S_REGULAR_FILE: u8 = 1;

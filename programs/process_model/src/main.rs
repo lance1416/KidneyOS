@@ -1,24 +1,27 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! Tests the process model with `process_child` (see there): waitpid works
-//! only on children, a process that exits closes its files (the reader of
-//! its pipe gets EOF), execve keeps the pid, and starting and reaping many
-//! processes leaks no frames. Prints "process_model: passed" and exits with
-//! 0 if all of that holds; otherwise exits with the number of the failed
-//! check.
+//! Checks the process model with `process_child` as the child:
+//!
+//! - `waitpid` works only on children.
+//! - A process that exits closes its files.
+//! - `execve` keeps the pid.
+//! - Processes that are started and reaped leak no frames.
+//!
+//! Exits with 0 on success, and otherwise with the number of the check that
+//! failed.
 
 use core::ffi::c_char;
 use kidneyos_syscalls::{Errno, O_CREATE};
 
-// Built first by programs.mk (see the process_model rule there).
+// `programs.mk` builds it first.
 const CHILD_PROGRAM: &[u8] =
     include_bytes!("../../../build/programs/x86_64-unknown-linux-gnu/release/process_child");
 
 const CHILD_PATH: *const c_char = c"/process_child".as_ptr();
 const MODE_PATH: *const c_char = c"/child_mode".as_ptr();
 
-/// The processes that the leak check starts and reaps.
+/// The number of processes in each half of the leak check.
 const ROUNDS: usize = 200;
 
 kidneyos_syscalls::entry_point!(main);
@@ -35,8 +38,8 @@ fn print(text: &[u8]) {
 }
 
 fn print_number(mut n: u64) {
-    // No indexing that can panic: the panic path needs unwind support that
-    // programs don't link.
+    // Indexing can panic, and the programs don't link the unwind support that
+    // a panic needs.
     let mut digits = [0; 20];
     let mut start = digits.len();
     while let Some(digit) = start.checked_sub(1).and_then(|i| digits.get_mut(i)) {
@@ -85,7 +88,7 @@ fn spawn(mode: u8) -> i32 {
     child
 }
 
-/// Waits for `pid`, and returns what waitpid returned and the exit code.
+/// Waits for `pid`, and returns the result of `waitpid` and the exit code.
 fn wait(pid: i32) -> (i32, i32) {
     let mut status = 0;
     let waited = kidneyos_syscalls::waitpid(pid, &raw mut status, 0);
@@ -97,7 +100,7 @@ extern "C" fn main() -> ! {
     check(1, create(CHILD_PATH, CHILD_PROGRAM));
     check(2, create(MODE_PATH, b"q"));
 
-    // waitpid works only on children, and reaps each one once.
+    // `waitpid` works only on children, and reaps each one once.
     let me = i32::from(kidneyos_syscalls::getpid());
     let parent = i32::from(kidneyos_syscalls::getppid());
     check(3, wait(-1).0 == echild);
@@ -108,7 +111,8 @@ extern "C" fn main() -> ! {
     check(7, wait(child) == (child, 0));
     check(8, wait(child).0 == echild);
 
-    // A process that exits closes its files: the pipe's reader gets EOF.
+    // A process that exits closes its files: the reader of its pipe gets the
+    // end of the file.
     let mut fds = [0; 2];
     check(10, kidneyos_syscalls::pipe(fds.as_mut_ptr()) == 0);
     check(11, kidneyos_syscalls::dup2(fds[1], 9) == 9);
@@ -136,16 +140,13 @@ extern "C" fn main() -> ! {
     check(16, wait(child) == (child, 7));
     check(17, kidneyos_syscalls::close(fds[0]) == 0);
 
-    // execve keeps the pid: the child checks its pid after execve, and its
-    // parent reaps it by the pid that spawn gave.
+    // `execve` keeps the pid.
     let child = spawn(b'e');
     check(20, wait(child) == (child, 0));
 
-    // Starting and reaping many processes leaks no frames. A first run is
-    // not counted: in it, the kernel's tables grow to their size, and the
-    // work that the kernel does at boot ends (the IDE set-up frees frames
-    // when it is done, after about 40 processes). The kernel logs each
-    // count (see the frames_in_use system call).
+    // Processes that are started and reaped leak no frames. The first rounds
+    // are not counted: the kernel's tables still grow, and its boot-time work
+    // (the IDE set-up) still holds frames.
     for _ in 0..ROUNDS {
         let child = spawn(b'q');
         check(30, wait(child) == (child, 0));

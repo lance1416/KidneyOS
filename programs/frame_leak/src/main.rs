@@ -1,16 +1,13 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! Checks that the frames of an address space are freed when its process
-//! ends. Writes `frame_leak_round` to a file and runs it, which touches many
-//! stack pages and runs itself again, for more rounds than there is memory
-//! for unless each round's frames come back (the smoke test gives QEMU little
-//! memory). The last round exits with 0.
+//! Checks that `execve` frees the frames of the old address space. Writes
+//! `frame_leak_round` to a file and runs it.
 
 use core::ffi::c_char;
 use kidneyos_syscalls::O_CREATE;
 
-// Built first by programs.mk (see the frame_leak rule there).
+// `programs.mk` builds it first.
 const ROUND_PROGRAM: &[u8] =
     include_bytes!("../../../build/programs/x86_64-unknown-linux-gnu/release/frame_leak_round");
 

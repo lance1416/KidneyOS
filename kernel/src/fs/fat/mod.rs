@@ -1,3 +1,5 @@
+//! The FAT-16 and FAT-32 file systems, read only.
+
 mod dirent;
 #[expect(
     clippy::module_inception,
@@ -12,7 +14,6 @@ use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
 use core::cmp::min;
 use core::ops::Range;
 use fat::Fat;
-// These are little-endian unaligned integer types
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
@@ -29,7 +30,7 @@ struct FatFileInfo {
     clusters: Vec<u32>,
 }
 
-// convenience macro for returning errors
+/// An `Err` with [`Error::Corrupt`].
 macro_rules! error {
     ($what:literal) => {
         Err(crate::vfs::Error::Corrupt($what))
@@ -37,29 +38,28 @@ macro_rules! error {
 }
 pub(super) use error;
 
-/// A FAT-16 or FAT-32 filesystem
+/// A FAT-16 or FAT-32 file system.
+///
+/// The inode of a file or directory is its first cluster. The FAT-16 root
+/// directory has inode 0.
 pub struct FatFS {
-    /// Underlying block device
     block: Block,
-    /// Cluster number of root
     root_inode: INodeNum,
-    /// First sector number of root directory entries (FAT-12/16 only)
+    /// The first disk sector of the root directory (FAT-16 only).
     fat16_first_root_disk_sector: u32,
-    /// Number of disk sectors reserved for root directory (FAT-12/16 only)
+    /// The number of disk sectors of the root directory (FAT-16 only).
     fat16_root_disk_sector_count: u32,
-    /// Number of disk sectors (size = `BLOCK_SECTOR_SIZE`) per FAT cluster
+    /// Disk sectors have [`BLOCK_SECTOR_SIZE`] bytes; FAT sectors can be larger.
     disk_sectors_per_cluster: u32,
-    /// Disk sector which contains the start of the first FAT cluster
+    /// The first disk sector of cluster 2, the first one.
     first_cluster_disk_sector: u32,
-    /// File allocation table
     fat: Fat,
-    /// Number of data clusters in filesystem
+    /// The number of data clusters.
     cluster_count: u32,
-    /// In-memory file information
+    /// The files whose directory entries were read.
     file_info: BTreeMap<INodeNum, FatFileInfo>,
-    /// Inodes of files without a cluster (empty files), by the position of
-    /// their directory entry. Such a file has first cluster 0, which is
-    /// also the FAT-16 root's inode, so it gets an inode above all clusters.
+    /// The inodes of the empty files, by the position of their directory entry.
+    /// An empty file has no cluster, so its inode is above all clusters.
     empty_file_inodes: BTreeMap<u64, INodeNum>,
 }
 
@@ -69,7 +69,8 @@ enum FatType {
     Fat32,
 }
 
-// Base BPB (BIOS Parameter Block) for a FAT 16/32 filesystem
+/// The start of the first sector, which FAT-16 and FAT-32 share (the BIOS
+/// parameter block).
 #[repr(C)]
 #[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
 struct FatBaseHeader {
@@ -186,13 +187,13 @@ impl Fat32Header {
 }
 
 impl FatFS {
-    /// Create new FAT filesystem from block device
+    /// Opens the FAT file system on `block`.
     pub fn new(mut block: Block) -> Result<Self> {
         let mut first_sector = [0; 512];
         block.read(0, &mut first_sector)?;
         let fat16_header: &Fat16Header = Fat16Header::ref_from_bytes(&first_sector)
             .expect("Fat16Header type should be 512 bytes");
-        // NOTE: signature is in sample place in FAT-16 and -32.
+        // The signature is at the same place in FAT-16 and FAT-32.
         if fat16_header.signature_word != [0x55, 0xAA] {
             return error!("missing FAT signature in first sector");
         }
@@ -202,25 +203,23 @@ impl FatFS {
         base_header.check_integrity()?;
         let reserved_sector_count: u32 = base_header.reserved_sector_count();
         let bytes_per_sector: u32 = base_header.bytes_per_sector();
-        // very strangely, although there are many easy-to-detect differences
-        // between FAT 16 and 32, the "correct" way to determine the type is
-        // quite elaborate.
 
-        // this will always be zero for FAT32
+        // 0 for FAT-32.
         let root_dir_sectors =
             (u32::from(base_header.fat16_root_ent_count) * 32).div_ceil(bytes_per_sector);
-        // size of a single FAT in bytes
+        // The size of one FAT, in FAT sectors.
         let mut fat_size: u32 = base_header.fat16_fat_size.into();
         if fat_size == 0 {
             fat_size = fat32_header.fat_size();
         }
         let num_fats = u32::from(base_header.num_fats);
         let total_sectors = base_header.total_sectors();
-        // number of FAT sectors reserved for file/directory data
+        // The number of FAT sectors for file and directory data.
         let data_sectors =
             total_sectors - reserved_sector_count - num_fats * fat_size - root_dir_sectors;
         let cluster_count = data_sectors / u32::from(base_header.sectors_per_cluster);
 
+        // The FAT specification defines the type by the number of clusters.
         let fat_type = if cluster_count < 4085 {
             return error!("FAT-12 is not supported. Try creating a larger volume.");
         } else if cluster_count < 65525 {
@@ -230,14 +229,12 @@ impl FatFS {
             FatType::Fat32
         };
         let disk_sectors_per_fat_sector = bytes_per_sector / BLOCK_SECTOR_SIZE_U32;
-        // First disk sector in the FAT.
         let mut fat_first_disk_sector = reserved_sector_count * disk_sectors_per_fat_sector;
         if fat_type == FatType::Fat32 && !fat32_header.fat_mirroring_enabled() {
-            // In this case, there are multiple FATs, but only one of them is “active”,
-            // for some reason.
+            // Only one of the FATs is active.
             fat_first_disk_sector += fat32_header.active_fat_index() * fat_size;
         }
-        // number of disk sectors taken up by a single FAT
+        // The size of one FAT, in disk sectors.
         let fat_disk_sector_count = fat_size * disk_sectors_per_fat_sector;
         let fat = Fat::new(
             &mut block,
@@ -250,10 +247,8 @@ impl FatFS {
         let first_cluster_disk_sector =
             fat16_first_root_disk_sector + root_dir_sectors * disk_sectors_per_fat_sector;
         let root_inode: u32 = if fat_type == FatType::Fat32 {
-            // for FAT-32, root is just like any other directory
             fat32_header.root_cluster.into()
         } else {
-            // use an inode of 0 for the root directory (needs special handling)
             0
         };
         let fat16_root_disk_sector_count =
@@ -263,7 +258,7 @@ impl FatFS {
         let root_clusters: Vec<u32> = if fat_type == FatType::Fat32 {
             fat.clusters_for_file(root_inode)?
         } else {
-            // root directory is special in FAT-12/16
+            // The disk sectors of the root directory, which has no clusters.
             (fat16_first_root_disk_sector
                 ..fat16_first_root_disk_sector + fat16_root_disk_sector_count)
                 .collect()
@@ -300,22 +295,17 @@ impl FatFS {
         let first = self.first_disk_sector_in_cluster(cluster);
         first..first + self.disk_sectors_per_cluster
     }
-    /// Range of disk sectors reserved for the root directory.
-    ///
-    /// It's a bit strange that the root directory has its own space
-    /// dedicated for it; this was removed in FAT-32 (and the
-    /// root directory becomes just like any other directory).
+    /// The disk sectors of the FAT-16 root directory.
     pub(super) fn fat16_root_disk_sectors(&self) -> Range<u32> {
         let first = self.fat16_first_root_disk_sector;
         first..first + self.fat16_root_disk_sector_count
     }
-    /// The cached information of `inode`, from the directory entry that
-    /// [`SimpleFileSystem::readdir`] read.
+    /// The information of `inode`, which is known once
+    /// [`SimpleFileSystem::readdir`] has read its directory entry.
     fn info(&self, inode: INodeNum) -> Result<&FatFileInfo> {
         self.file_info.get(&inode).ok_or(Error::NotFound)
     }
-    /// The inode of the file without a cluster whose directory entry is at
-    /// `position`. The same entry always gets the same inode.
+    /// The inode of the empty file whose directory entry is at `position`.
     fn empty_file_inode(&mut self, position: u64) -> Result<INodeNum> {
         if let Some(&inode) = self.empty_file_inodes.get(&position) {
             return Ok(inode);
@@ -338,7 +328,6 @@ impl SimpleFileSystem for FatFS {
         self.root_inode
     }
     fn open(&mut self, inode: INodeNum) -> Result<()> {
-        // An inode is known once the directory entry for it was read.
         self.info(inode).map(|_| ())
     }
     fn create(&mut self, _parent: INodeNum, _name: &Path) -> Result<INodeNum> {
@@ -393,7 +382,7 @@ impl SimpleFileSystem for FatFS {
     fn release(&mut self, _inode: INodeNum) {}
     fn read(&mut self, file: INodeNum, offset: u64, mut buf: &mut [u8]) -> Result<usize> {
         let Ok(mut offset) = u32::try_from(offset) else {
-            // FAT files can't exceed 4GB, so if offset > u32::MAX, it's definitely past EOF
+            // A FAT file is smaller than 4 GiB, so this is past its end.
             return Ok(0);
         };
         let info = self.info(file)?;
@@ -404,7 +393,7 @@ impl SimpleFileSystem for FatFS {
             u32::try_from(info.vfs.size).map_err(|_| Error::Corrupt("file too large"))?;
         let mut read_count = 0;
         let mut sector_data = [0; BLOCK_SECTOR_SIZE];
-        // read one sector (or the part of it that is wanted) at a time
+        // Each round reads from one sector.
         while !buf.is_empty() && offset < file_size {
             let cluster_index = offset / self.cluster_size();
             let cluster_offset = offset % self.cluster_size();
@@ -416,7 +405,6 @@ impl SimpleFileSystem for FatFS {
                 self.first_disk_sector_in_cluster(cluster) + cluster_offset / BLOCK_SECTOR_SIZE_U32;
             let sector_offset = cluster_offset % BLOCK_SECTOR_SIZE_U32;
             self.block.read(sector, &mut sector_data)?;
-            // the rest of the buffer, of the file and of the sector
             let read_size = min(
                 u32::try_from(buf.len()).unwrap_or(u32::MAX),
                 min(file_size - offset, BLOCK_SECTOR_SIZE_U32 - sector_offset),
@@ -443,7 +431,7 @@ impl SimpleFileSystem for FatFS {
         Err(Error::ReadOnlyFS)
     }
     fn readlink(&mut self, _link: INodeNum) -> Result<String> {
-        // FAT has no symbolic links.
+        // A FAT file system has no symbolic links.
         Err(Error::NotLink)
     }
     fn truncate(&mut self, _file: INodeNum, _size: u64) -> Result<()> {
@@ -461,8 +449,7 @@ mod test {
     use crate::vfs::OwnedDirEntry;
     use std::fs::File;
     use std::io::{Cursor, prelude::*};
-    /// Open a gzip-compressed raw disk image containing a FAT filesystem.
-    /// Any changes made to the filesystem are kept in memory, but not written back to the file.
+    /// Opens a gzipped disk image. Writes to it stay in memory.
     fn open_img_gz(path: &str) -> FatFS {
         let file = File::open(path).unwrap();
         let mut gz_decoder = flate2::read::GzDecoder::new(file);
@@ -504,13 +491,11 @@ mod test {
     }
     #[test]
     fn simple_fat16() {
-        // simple disk image, with no multi-cluster files or directories
         let fat = open_img_gz("tests/fat/simple_fat16.img.gz");
         test_simple(fat);
     }
     #[test]
     fn simple_fat32() {
-        // FAT-32 version of simple_fat16.img.gz
         let fat = open_img_gz("tests/fat/simple_fat32.img.gz");
         test_simple(fat);
     }
@@ -526,13 +511,12 @@ mod test {
     fn long_names_fat16() {
         read_only_test_vs_host("long_names", FatType::Fat16);
     }
-    /// Makes every file in the root directory empty (first cluster 0), as
-    /// mkfs-made images have no empty file.
+    /// Makes every file in the root directory empty (first cluster 0).
     fn empty_root_files(fat: &mut FatFS, r#type: FatType) {
         let root = fat.root();
         let root_clusters = fat.info(root).unwrap().clusters.clone();
         let sectors: Vec<u32> = match r#type {
-            // the FAT-16 root's "clusters" are its sectors
+            // The "clusters" of the FAT-16 root are its sectors.
             FatType::Fat16 => root_clusters,
             FatType::Fat32 => root_clusters
                 .into_iter()
@@ -544,8 +528,8 @@ mod test {
             fat.block.read(sector, &mut data).unwrap();
             for entry in data.as_chunks_mut::<32>().0 {
                 let attr = entry[11];
-                // a used short entry of a file (not a long name part, a
-                // volume label or a directory)
+                // Only the entries of files, not long names, volume labels or
+                // directories.
                 if entry[0] != 0 && entry[0] != 0xE5 && attr & 0x18 == 0 && attr != 0x0F {
                     entry[20..22].fill(0);
                     entry[26..32].fill(0);
@@ -571,13 +555,13 @@ mod test {
             .map(|e| e.inode)
             .collect();
         assert_eq!(files.len(), 3);
-        // every empty file has its own inode, which is not the root's
+        // Every empty file has its own inode, and none has the root's.
         let mut distinct = files.clone();
         distinct.sort_unstable();
         distinct.dedup();
         assert_eq!(distinct.len(), 3);
         assert!(!files.contains(&root));
-        // the root keeps its info, and a second readdir gives the same inodes
+        // The root is unchanged, and a second `readdir` gives the same inodes.
         let root_stat = fat.stat(root).unwrap();
         assert_eq!(
             (root_stat.inode, root_stat.r#type),
@@ -595,7 +579,7 @@ mod test {
             );
             assert_eq!(fat.read(file, 0, &mut [0; 16]).unwrap(), 0);
         }
-        // the directory is still there and readable
+        // The directory is still readable.
         let dir = entries
             .iter()
             .find(|e| e.r#type == INodeType::Directory)
@@ -625,17 +609,14 @@ mod test {
         let root = fat.root();
         fat.open(root).unwrap();
 
-        // Open the large file (assume it spans multiple clusters)
         let entries: Vec<OwnedDirEntry> = fat.readdir(root).unwrap().to_sorted_vec();
         let file_large = entries.iter().find(|e| e.name == "large_file.txt").unwrap();
 
         fat.open(file_large.inode).unwrap();
 
-        // Buffer for reading file content
-        let mut buf = vec![0; 128 * 1024]; // 128KB buffer
+        let mut buf = vec![0; 128 * 1024];
         let n = fat.read(file_large.inode, 0, &mut buf).unwrap();
 
-        // Ensure that the file read more than 64KB
         assert!(
             n > 64 * 1024,
             "Expected to read more than 64KB, but read {} bytes",
@@ -661,8 +642,8 @@ mod test {
         (offset * 7 + offset / 512 * 3).to_le_bytes()[0]
     }
 
-    /// Reads that start and end inside sectors and clusters. The test images
-    /// hold only zeros, so this puts a pattern in the file's clusters first.
+    /// Checks reads that start and end inside sectors and clusters. The file in
+    /// the image holds only zeros, so this writes a pattern to it first.
     fn unaligned_reads(r#type: FatType) {
         let type_string = match r#type {
             FatType::Fat16 => "fat16",
@@ -727,17 +708,14 @@ mod test {
         let root = fat.root();
         fat.open(root).unwrap();
 
-        // Open the large directory (assume it spans multiple clusters)
         let entries: Vec<OwnedDirEntry> = fat.readdir(root).unwrap().to_sorted_vec();
 
-        // Check if we have a large number of entries
         assert!(
             entries.len() > 299,
             "Expected more than 299 entries, found {}",
             entries.len()
         );
 
-        // Read the directory entries
         fat.release(root);
     }
 

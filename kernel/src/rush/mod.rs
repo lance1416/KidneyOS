@@ -1,3 +1,5 @@
+//! The kernel shell.
+
 mod cd;
 mod clear;
 mod env;

@@ -1,14 +1,14 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! Checks that the ELF loader maps and zeroes a segment's whole memory size,
-//! not just its file size: `BSS` lives in `.bss`, which has no file contents
-//! and spans several pages. Exits with 0 on success.
+//! Checks that the ELF loader maps and zeroes the whole memory size of a
+//! segment, not only its file size. Exits with 0 on success.
 
 use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 const LEN: usize = 3 * 4096;
 
+/// In `.bss`, which is not in the file.
 static mut BSS: [u8; LEN] = [0; LEN];
 
 kidneyos_syscalls::entry_point!(main);

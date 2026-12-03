@@ -9,8 +9,7 @@ on:
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}
-  # Let an in-progress publish finish, so the per-architecture tags and the
-  # multi-architecture `latest` tag never point at different builds.
+  # A cancelled run could leave the tags on images of different builds.
   cancel-in-progress: false
 permissions:
   contents: read

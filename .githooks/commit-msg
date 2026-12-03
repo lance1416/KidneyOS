@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 
-# Installed by `make hooks`. Enforces the commit message format described in
-# CONTRIBUTING.md: a single Conventional Commits subject line, with no body and
-# no trailers (such as Signed-off-by or Co-Authored-By).
+# Checks that a commit message follows CONTRIBUTING.md. `make hooks` installs it.
 
 set -euo pipefail
 
@@ -10,8 +8,8 @@ message_file=$1
 types='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test'
 max_length=72
 
-# Ignore comment lines and everything below the scissors line that
-# `git commit -v` adds, like git does, plus trailing whitespace.
+# Drop what git drops: comment lines, trailing whitespace, and everything below
+# the scissors line of `git commit -v`.
 comment_char=$(git config --get core.commentChar || true)
 case "$comment_char" in
   '' | auto) comment_char='#' ;;
@@ -39,8 +37,7 @@ fail() {
 ((${#lines[@]} > 0)) || fail "the commit message is empty."
 subject=${lines[0]}
 
-# Leave messages that git itself generates alone, as well as fixup!/squash!
-# commits, which are squashed into another commit before they're merged.
+# Accept the messages that git generates.
 generated='^(Merge |Revert "|fixup! |squash! |amend! )'
 if [[ "$subject" =~ $generated ]]; then
   exit 0

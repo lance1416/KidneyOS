@@ -1,3 +1,5 @@
+// Checks the file system calls. Exits with 0 on success.
+
 #include <kidneyos.h>
 #include <stddef.h>
 
@@ -62,7 +64,7 @@ void _start() {
     check(unlink("/d/hardlink"));
     check(unlink("/d/symlink"));
     check(unlink("/d/file"));
-    // can't unmount /d since it's the cwd
+    // The working directory is in /d.
     if (unmount("/d") != -EBUSY) exit(__LINE__);
     check(chdir(".."));
     check(unmount("d"));

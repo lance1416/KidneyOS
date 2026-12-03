@@ -1,22 +1,24 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+//! Starts `example_rust` as a child, and exits with 0 if `waitpid` returns its
+//! pid and its exit code.
+
 use core::ffi::c_char;
 use kidneyos_syscalls::O_CREATE;
 
-/// The kernel stores a child's exit code in bits 8..16 of the waitpid status,
-/// like POSIX `WEXITSTATUS`.
+/// The exit code in a `waitpid` status, like POSIX `WEXITSTATUS`.
 fn wexitstatus(status: i32) -> i32 {
     (status >> 8) & 0xff
 }
 
-// Built first by programs.mk (see the waitpid rule there).
+// `programs.mk` builds it first.
 const CHILD_PROGRAM: &[u8] =
     include_bytes!("../../../build/programs/x86_64-unknown-linux-gnu/release/example_rust");
 
 const CHILD_PATH: *const c_char = c"/example_rust".as_ptr();
 
-/// The exit code of `example_rust`, the program this one waits for.
+/// The exit code of `example_rust`.
 const EXPECTED_EXIT_CODE: i32 = 1;
 
 kidneyos_syscalls::entry_point!(main);
@@ -28,8 +30,6 @@ fn spawn_program(path: *const c_char) -> i32 {
     kidneyos_syscalls::spawn(path, argv.as_ptr(), envp.as_ptr())
 }
 
-/// Starts `example_rust` as a child, and exits with 0 if `waitpid` returns
-/// its pid and its exit code.
 extern "C" fn main() -> ! {
     let fd = kidneyos_syscalls::open(CHILD_PATH, O_CREATE);
     if fd < 0 {

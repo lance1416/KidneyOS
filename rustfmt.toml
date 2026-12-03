@@ -1,3 +1,2 @@
-# Use the 2024 style everywhere, including crates still on edition 2021
-# (syscalls), so cargo fmt agrees with `rustfmt --edition 2024` in CI.
+# For editors that run rustfmt without cargo, and so without the edition.
 style_edition = "2024"

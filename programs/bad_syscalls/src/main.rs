@@ -1,10 +1,11 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! For `make KIDNEYOS_TEST=badsyscall smoke-test`: makes system calls with
-//! arguments that used to panic the kernel or do the wrong thing, and checks
-//! that they fail cleanly (or work). Exits with 0 on success, and otherwise
-//! with the number of the check that failed.
+//! Makes system calls with invalid and unusual arguments, and checks their
+//! results (`make KIDNEYOS_TEST=badsyscall smoke-test`).
+//!
+//! Exits with 0 on success, and otherwise with the number of the check that
+//! failed.
 
 use core::ffi::c_void;
 use core::ptr::null_mut;
@@ -30,6 +31,7 @@ fn check(number: i32, passed: bool) {
     }
 }
 
+/// Whether `result` is `-error`.
 fn is_error(result: i32, error: Errno) -> bool {
     isize::try_from(result).is_ok_and(|result| result == error.to_result())
 }
@@ -39,7 +41,7 @@ fn is_error64(result: i64, error: Errno) -> bool {
     isize::try_from(result).is_ok_and(|result| result == error.to_result())
 }
 
-/// Whether `result`, as returned by `mmap`, is `-error`.
+/// [`is_error`] for the result of `mmap`.
 fn is_mmap_error(result: *mut c_void, error: Errno) -> bool {
     result as isize == error.to_result()
 }
@@ -47,7 +49,7 @@ fn is_mmap_error(result: *mut c_void, error: Errno) -> bool {
 fn check_getrandom() {
     let mut buffer = [0i8; 16];
     let start = buffer.as_mut_ptr();
-    // The first byte is fine, but the range runs off the end of the stack.
+    // The range starts in the stack and ends past it.
     let too_long = STACK_TOP - start as usize + 16;
     check(1, is_error(getrandom(start, too_long, 0), Errno::EFAULT));
     check(2, getrandom(start, buffer.len(), 0) == 16);
@@ -69,7 +71,7 @@ fn check_mmap() {
     let fd = open(c"/bad_syscalls".as_ptr(), O_CREATE);
     check(5, fd >= 0);
     for (number, addr) in [
-        // addr + length overflows.
+        // The address plus the length overflows.
         (6, usize::MAX & !(PAGE_SIZE - 1)),
         // The end is past the user half.
         (7, USER_TOP - PAGE_SIZE),
@@ -79,8 +81,7 @@ fn check_mmap() {
         let result = mmap(addr as *mut c_void, 2 * PAGE_SIZE, PROT_READ, 0, fd, 0);
         check(number, is_mmap_error(result, Errno::EINVAL));
     }
-    // The offset is a 64-bit argument, passed by value: it must not be
-    // negative, and must be a whole number of pages.
+    // The offset must be a whole number of pages, and not negative.
     let addr = 0x1000_0000 as *mut c_void;
     for (number, offset) in [
         (31, -(PAGE_SIZE.cast_signed() as i64)),
@@ -119,13 +120,13 @@ fn check_dup2() {
     check(13, pipe(fds.as_mut_ptr()) == 0);
     let [reader, writer] = fds;
 
-    // Onto itself: nothing happens, in particular it stays open.
+    // Onto itself: the descriptor stays open.
     check(14, dup2(reader, reader) == reader);
     check(15, write(writer, b"x".as_ptr(), 1) == 1);
     let mut byte = 0;
     check(16, read(reader, &raw mut byte, 1) == 1);
 
-    // Onto another open descriptor: that one is closed, not the source.
+    // Onto another open descriptor: that one is replaced.
     let other = dup(writer);
     check(17, other >= 0);
     check(18, dup2(reader, other) == other);
@@ -137,7 +138,7 @@ fn check_dup2() {
 
 fn check_waitpid() {
     let mut status = 0;
-    // No such process (there are only a few), and not its own child.
+    // No such process.
     check(
         23,
         is_error(
@@ -145,8 +146,9 @@ fn check_waitpid() {
             Errno::ECHILD,
         ),
     );
-    // Negative pids (process groups) aren't supported.
+    // No child.
     check(62, is_error(waitpid(-1, &raw mut status, 0), Errno::ECHILD));
+    // Not a child of itself.
     check(
         24,
         is_error(
@@ -162,7 +164,6 @@ fn check_clock_gettime() {
         25,
         is_error(clock_gettime(99, &raw mut time), Errno::EINVAL),
     );
-    // CLOCK_MONOTONIC is a usize, the stub's clock_id an int.
     let monotonic = i32::try_from(CLOCK_MONOTONIC).unwrap_or(-1);
     check(
         26,
@@ -181,11 +182,10 @@ fn check_dup2_bounds() {
 fn check_zero_length() {
     let fd = open(c"/bad_syscalls".as_ptr(), 0);
     check(36, fd >= 0);
-    // Zero bytes never touch memory, so a null buffer is fine.
+    // A null buffer is valid for zero bytes, but not for one.
     check(37, read(fd, null_mut(), 0) == 0);
     check(38, write(fd, core::ptr::null(), 0) == 0);
     check(39, getrandom(null_mut(), 0, 0) == 0);
-    // But one byte at null is a fault.
     check(40, is_error(read(fd, null_mut(), 1), Errno::EFAULT));
     check(41, is_error(write(fd, core::ptr::null(), 1), Errno::EFAULT));
     check(42, close(fd) == 0);
@@ -197,21 +197,20 @@ fn check_lseek_ftruncate() {
     check(44, ftruncate(fd, 0) == 0);
     check(45, write(fd, b"0123456789".as_ptr(), 10) == 10);
 
-    // The 64-bit offset and the result go by value.
     check(46, lseek(fd, 4, SEEK_SET) == 4);
     let mut byte = 0;
     check(47, read(fd, &raw mut byte, 1) == 1 && byte == b'4');
     check(48, lseek(fd, 1 << 40, SEEK_SET) == 1 << 40);
     check(49, lseek(fd, 2, SEEK_SET) == 2);
-    // A bad whence, and offsets that would be negative.
+    // An invalid whence, and offsets that are negative or overflow.
     check(50, is_error64(lseek(fd, 0, 99), Errno::EINVAL));
     check(51, is_error64(lseek(fd, -1, SEEK_SET), Errno::EINVAL));
     check(52, is_error64(lseek(fd, -3, SEEK_CUR), Errno::EINVAL));
     check(53, is_error64(lseek(fd, i64::MAX, SEEK_CUR), Errno::EINVAL));
-    // The offset didn't move.
+    // The failed calls did not move the offset.
     check(54, lseek(fd, 0, SEEK_CUR) == 2);
 
-    // A size doesn't fit in an off_t.
+    // The size doesn't fit in an `off_t`.
     check(55, is_error(ftruncate(fd, u64::MAX), Errno::EINVAL));
     check(56, is_error(ftruncate(fd, 1 << 63), Errno::EINVAL));
     check(57, ftruncate(fd, 3) == 0);
@@ -227,7 +226,7 @@ fn check_lseek_ftruncate() {
     check(60, close(fd) == 0);
 }
 
-/// spawn fails cleanly on a bad path, and then starts no child.
+/// `spawn` with a bad path fails and starts no child.
 fn check_spawn() {
     let argv = [core::ptr::null()];
     let envp = [core::ptr::null()];

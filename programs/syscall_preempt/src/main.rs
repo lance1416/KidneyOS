@@ -1,26 +1,21 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! Checks that the timer preempts a long system call. It makes `CALLS` long
-//! system calls (`getrandom` of 128 KiB) in a row, while its child
-//! `syscall_preempt_child` (see there) runs and sends the times when it ran
-//! again after another process ran.
+//! Checks that the timer preempts a long system call. Makes `CALLS` long
+//! `getrandom` calls, while its child `syscall_preempt_child` sends the times
+//! at which it got the CPU back.
 //!
-//! Where system calls run with interrupts masked, a tick during a call is
-//! taken when the call returns to user mode. Then the child can run only
-//! after the call's work, at least one call's time after the call started.
-//! So if the child ran in the first half of a call, a tick preempted this
-//! process in the kernel.
+//! If the timer could not preempt a call, the child would run only after the
+//! end of the call. So a time in the first half of a call shows a preemption.
 //!
-//! Exits with 0 if it did, with 1 if it didn't, and with the number of the
-//! check that failed (10 and up) if a step failed. (User programs have no
-//! console, so it can't print.)
+//! Exits with 0 if a call was preempted, with 1 if none was, and with the
+//! number of the check (10 and up) if a step failed.
 
 use core::ffi::c_char;
 use core::ptr::addr_of_mut;
 use kidneyos_syscalls::{CLOCK_MONOTONIC, O_CREATE, SEEK_SET, Timespec};
 
-// Built first by programs.mk (see the syscall_preempt rule there).
+// `programs.mk` builds it first.
 const CHILD_PROGRAM: &[u8] = include_bytes!(
     "../../../build/programs/x86_64-unknown-linux-gnu/release/syscall_preempt_child"
 );
@@ -28,14 +23,14 @@ const CHILD_PROGRAM: &[u8] = include_bytes!(
 const CHILD_PATH: *const c_char = c"/syscall_preempt_child".as_ptr();
 const STOP_PATH: *const c_char = c"/syscall_preempt_stop".as_ptr();
 
-/// The pipe's write end in the child.
+/// The write end of the pipe, in the child.
 const TIMES_FD: i32 = 9;
 /// The file whose offset tells the child to stop.
 const STOP_FD: i32 = 8;
 
 const CALLS: usize = 200;
 
-/// The most times that the child sends, and the 0 after them.
+/// The most values that the child sends: 32 times and a final 0.
 const MAX_TIMES: usize = 33;
 
 /// The most that one `getrandom` call fills.
@@ -52,14 +47,12 @@ fn check(number: i32, ok: bool) {
     }
 }
 
-/// The time (`CLOCK_MONOTONIC`). Only differences of two times are used, so
-/// the value may wrap.
+/// The `CLOCK_MONOTONIC` time in nanoseconds, which can wrap.
 fn now() -> i64 {
     let mut time = Timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // CLOCK_MONOTONIC is a usize, the stub's clock_id an int.
     let monotonic = i32::try_from(CLOCK_MONOTONIC).unwrap_or(-1);
     let result = kidneyos_syscalls::clock_gettime(monotonic, &raw mut time);
     check(10, result == 0);
@@ -93,11 +86,10 @@ extern "C" fn main() -> ! {
         stop >= 0 && kidneyos_syscalls::dup2(stop, STOP_FD) == STOP_FD,
     );
 
-    // The first call maps each page of the buffer. The page fault handler
-    // enables interrupts, so the first write to a page could let the child
-    // run even where system calls don't.
+    // Map the pages of the buffer. A page fault in the measured calls could
+    // also let the child run.
     fill();
-    // How long a call takes when no other process runs.
+    // The time of a call while no other process runs.
     let mut alone = i64::MAX;
     for _ in 0..5 {
         let start = now();
@@ -110,7 +102,7 @@ extern "C" fn main() -> ! {
     let child = kidneyos_syscalls::spawn(CHILD_PATH, argv.as_ptr(), envp.as_ptr());
     check(14, child > 0);
 
-    // The time when each call started.
+    // The start time of each call.
     let starts: [i64; CALLS] = core::array::from_fn(|_| {
         let start = now();
         fill();

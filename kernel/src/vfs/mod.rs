@@ -1,3 +1,8 @@
+//! The interface between the kernel and the file systems.
+//!
+//! A file system implements [`SimpleFileSystem`], or [`FileSystem`] if it needs
+//! its own file handles.
+
 pub mod path;
 #[cfg(test)]
 pub mod read_only_test;
@@ -11,81 +16,74 @@ pub type INodeNum = u32;
 pub type Path = str;
 pub type OwnedPath = String;
 
-/// Represents an open file
+/// An open file, directory or symbolic link.
 ///
-/// **IMPORTANT**: the kernel must call [`FileSystem::release`]
-/// when it closes its last open file to an inode. Otherwise,
-/// the filesystem will have to keep around the file's data indefinitely!
+/// The kernel must call [`FileSystem::release`] after it drops the last handle
+/// of an inode.
 pub trait FileHandle: core::fmt::Debug + Send + Sync {
     fn inode(&self) -> INodeNum;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// directory entry not found
+    /// A directory entry or an inode does not exist.
     NotFound,
-    /// operation expecting directory called with something that isn't a directory
+    /// The operation needs a directory.
     NotDirectory,
-    /// operation expecting file called with a directory
+    /// The operation does not work on a directory.
     IsDirectory,
-    /// no space left on device
+    /// The device has no space left.
     NoSpace,
-    /// Too many hard links to file
+    /// The file has too many hard links.
     TooManyLinks,
-    /// Called rmdir on non-empty directory
+    /// The directory is not empty.
     NotEmpty,
-    /// Target destination already exists
+    /// The destination exists.
     Exists,
-    /// Unsupported operation (e.g. file system does not support symlinks)
+    /// The file system does not support the operation.
     Unsupported,
-    /// Write operation to a read-only file system
+    /// The file system is read only.
     ReadOnlyFS,
-    /// Process has too many open file descriptors
+    /// The process has too many open file descriptors.
     TooManyOpenFiles,
-    /// Bad file descriptor
+    /// The file descriptor is not open, or not open for this operation.
     BadFd,
-    /// Trying to unmount file system with open files
+    /// Something refers to the file system, so it can't be unmounted.
     FileSystemInUse,
-    /// Seek to bad offset
+    /// The offset is not valid.
     BadOffset,
-    /// Seek in non-seekable file
+    /// The file has no offset.
     IllegalSeek,
-    /// Unmount directory that isn't mounted
+    /// No file system is mounted on the directory.
     NotMounted,
-    /// Called readlink on something that isn't a link
+    /// The operation needs a symbolic link.
     NotLink,
-    /// Too many levels of symbolic links
+    /// The path has too many symbolic links.
     TooManyLevelsOfLinks,
-    /// Source and destination of link() lie in different mounted file systems.
+    /// The source and the destination are in different file systems.
     HardLinkBetweenFileSystems,
-    /// All read handles are closed, a write cannot be performed (EPIPE).
+    /// The pipe has no open read end.
     PipeClosed,
-    /// The buffer is too small for the result (for example, for one
-    /// directory entry).
+    /// The buffer is too small for the result.
     BufferTooSmall,
     /// A file name or a symbolic link is too long.
     NameTooLong,
-    /// An argument is not valid (for example, an empty name or a name that
-    /// contains `/`).
+    /// An argument is not valid.
     InvalidArgument,
-    /// An I/O error that is not from a block device (for example, the
-    /// console).
+    /// An I/O error that is not from a block device.
     Io,
     /// The block device under the file system failed.
     Block(BlockError),
-    /// The data on the device is not a valid file system. The text says
-    /// what is wrong with it.
+    /// The data on the device is not valid. The text says what is wrong.
     Corrupt(&'static str),
-    /// The operation is not permitted (for example, a hard link to a
-    /// directory).
+    /// The operation is not permitted.
     NotPermitted,
 }
 
 impl From<BlockError> for Error {
     fn from(error: BlockError) -> Self {
         match error {
-            // The file system gave a block number that the device doesn't
-            // have.
+            // The block number comes from the data of the file system.
             BlockError::SectorOutOfBounds => {
                 Self::Corrupt("a block number is past the end of the device")
             }
@@ -166,17 +164,14 @@ impl From<Error> for Errno {
 
 pub type Result<T> = core::result::Result<T, Error>;
 
-/// The longest name of one directory entry, in bytes (Linux's `NAME_MAX`).
+/// The longest name of a directory entry, in bytes (as on Linux).
 pub const NAME_MAX: usize = 255;
 
-/// The longest target of a symbolic link, in bytes (Linux's `PATH_MAX - 1`).
+/// The longest target of a symbolic link, in bytes (as on Linux).
 pub const SYMLINK_MAX: usize = 4095;
 
 /// Checks that `name` can be the name of a directory entry: it is not empty,
 /// not `.` or `..`, has no `/` and is at most [`NAME_MAX`] bytes long.
-///
-/// The kernel checks names before it calls a [`FileSystem`], but a file
-/// system may call this again so that a bad name never makes it panic.
 pub fn check_name(name: &Path) -> Result<()> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') {
         return Err(Error::InvalidArgument);
@@ -187,26 +182,23 @@ pub fn check_name(name: &Path) -> Result<()> {
     Ok(())
 }
 
-/// File or directory information, as returned by stat.
+/// The information that `stat` returns.
 #[derive(Debug, Clone)]
 pub struct FileInfo {
-    /// Whether this is a file, directory, etc.
     pub r#type: INodeType,
-    /// inode number
     pub inode: INodeNum,
-    /// Size in bytes
+    /// The size in bytes.
     pub size: u64,
-    /// Number of hard links
+    /// The number of hard links.
     pub nlink: u32,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum INodeType {
-    /// Regular file
+    /// A regular file.
     File,
-    /// Symbolic link
+    /// A symbolic link.
     Link,
-    /// Directory
     Directory,
 }
 
@@ -220,32 +212,24 @@ impl INodeType {
     }
 }
 
-/// Raw directory entry information
-///
-/// Rather than containing a reference to a string or an owned string for the file name,
-/// this contains an offset into [`DirEntries::filenames`]
+/// A directory entry in [`DirEntries`].
 #[derive(Debug, Clone, Copy)]
 pub struct RawDirEntry {
-    /// Type of entry
     pub r#type: INodeType,
-    /// inode number
     pub inode: INodeNum,
-    /// Name of entry - this should be an index into [`DirEntries::filenames`]
+    /// The offset of the name in [`DirEntries::filenames`].
     pub name: usize,
 }
 
-/// Directory entry information
+/// A directory entry.
 #[derive(Debug, Clone)]
 pub struct DirEntry<'a> {
-    /// Type of entry
     pub r#type: INodeType,
-    /// inode number
     pub inode: INodeNum,
-    /// Name of entry
     pub name: Cow<'a, str>,
 }
 
-/// A directory entry which owns its path
+/// A directory entry that owns its name.
 pub type OwnedDirEntry = DirEntry<'static>;
 
 impl DirEntry<'_> {
@@ -275,20 +259,19 @@ impl<'a> Iterator for DirIterator<'a> {
     }
 }
 
+/// The entries of a directory.
 #[derive(Debug, Default)]
 pub struct DirEntries {
-    /// Raw directory entries, with names pointing to [`Self::filenames`]
     pub entries: Vec<RawDirEntry>,
-    /// Null ('\0') separated string of all file names in this directory.
+    /// The names of all entries, each with a NUL byte.
     pub filenames: String,
 }
 
 impl DirEntries {
-    /// Create a new empty list of directory entries.
     pub fn new() -> Self {
         Self::default()
     }
-    /// Get filename associated with name ID, from [`RawDirEntry::name`].
+    /// The name at the offset `name` (see [`RawDirEntry::name`]).
     pub fn get_filename(&self, name: usize) -> &str {
         let s = &self.filenames[name..];
         &s[..s.find('\0').unwrap_or(s.len())]
@@ -303,11 +286,8 @@ impl DirEntries {
             name: name_id,
         });
     }
+    /// The entries, sorted by name.
     #[cfg(test)]
-    /// Collect directory entries into a Vec, sorted by name.
-    ///
-    /// Useful for testing, but probably shouldn't be used in the kernel,
-    /// because it has a separate allocation for each file name.
     pub fn to_sorted_vec(&self) -> Vec<OwnedDirEntry> {
         let mut entries: Vec<OwnedDirEntry> = self.into_iter().map(|e| e.to_owned()).collect();
         entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -326,185 +306,123 @@ impl<'a> IntoIterator for &'a DirEntries {
     }
 }
 
+/// A file system.
+///
+/// The caller must make sure that:
+///
+/// - `parent` and `dir` are directories
+/// - the `file` of `read`, `write` and `truncate` is a regular file
+/// - `name` passes [`check_name`]
 pub trait FileSystem: Sized + Sync + Send {
     type FileHandle: FileHandle;
-    /// Get root inode number
+    /// The inode of the root directory.
     fn root(&self) -> INodeNum;
-    /// Open an existing file/directory/symlink.
-    ///
-    /// If the inode doesn't exist (e.g. it was deleted between the call to [`FileSystem::readdir`]
-    /// which discovered it and now), returns [`Error::NotFound`].
+    /// Opens a file, directory or symbolic link. Returns [`Error::NotFound`] if
+    /// `inode` does not exist.
     fn open(&mut self, inode: INodeNum) -> Result<Self::FileHandle>;
-    /// Create a new file in parent, or open it if it already exists (without truncating).
-    ///
-    /// The kernel must ensure that `parent` is a directory and that `name` is non-empty and doesn't contain `/`
+    /// Creates a regular file, or opens it if it exists.
     fn create(&mut self, parent: &mut Self::FileHandle, name: &Path) -> Result<Self::FileHandle>;
-    /// Make directory in parent
-    ///
-    /// The kernel must ensure that `parent` is a directory and that `name` is non-empty and doesn't contain `/`
-    /// If `name` already exists (whether as a directory or as a file), returns [`Error::Exists`].
+    /// Creates a directory. Returns [`Error::Exists`] if `name` exists.
     fn mkdir(&mut self, parent: &mut Self::FileHandle, name: &Path) -> Result<INodeNum>;
-    /// Remove a (link to a) file/symlink in parent
-    ///
-    /// The kernel must ensure that `parent` is a directory and that `name` is non-empty and doesn't contain `/`
-    /// The filesystem must keep around the file data in memory or on disk until [`Self::release`] is called.
+    /// Removes the entry of a file or symbolic link. The file system must keep
+    /// the inode until [`Self::release`].
     fn unlink(&mut self, parent: &mut Self::FileHandle, name: &Path) -> Result<()>;
-    /// Remove a directory in parent
-    ///
-    /// The kernel must ensure that `parent` is a directory before calling this
-    /// The filesystem must not free the inode corresponding to this directory until [`Self::release`] is called.
+    /// Removes an empty directory. The file system must keep the inode until
+    /// [`Self::release`].
     fn rmdir(&mut self, parent: &mut Self::FileHandle, name: &Path) -> Result<()>;
-    /// Read all entries in a directory
-    ///
-    /// The kernel must ensure that `dir` is a directory before calling this.
+    /// Reads all entries of a directory.
     fn readdir(&mut self, dir: &mut Self::FileHandle) -> Result<DirEntries>;
-    /// Indicate that there are no more references to an inode
-    /// (i.e. all file descriptors pointing to it have been closed).
+    /// Tells the file system that nothing refers to `inode`. The file system
+    /// deletes the inode if it has no links left.
     ///
-    /// If there are no links left to the file, the filesystem should delete it at this point.
-    /// The kernel must not use any file handle pointing to this inode after calling this
-    /// (without first calling `open` again).
+    /// The caller must not use a handle of `inode` from before this call.
     fn release(&mut self, inode: INodeNum);
-    /// Read from file into buf at offset.
-    ///
-    /// The kernel must ensure that `file` is a regular file before calling this.
+    /// Reads from `file` at `offset`, and returns the number of bytes read.
     fn read(&mut self, file: &mut Self::FileHandle, offset: u64, buf: &mut [u8]) -> Result<usize>;
-    /// Write to file from buf at offset.
-    ///
-    /// The kernel must ensure that `file` is a regular file before calling this.
+    /// Writes to `file` at `offset`, and returns the number of bytes written.
     fn write(&mut self, file: &mut Self::FileHandle, offset: u64, buf: &[u8]) -> Result<usize>;
-    /// Get information about an open file/symlink/directory.
+    /// The information of a file, directory or symbolic link.
     fn stat(&mut self, file: &Self::FileHandle) -> Result<FileInfo>;
-    /// Create a hard link
-    ///
-    /// As on Linux, this returns [`Error::Exists`] and does nothing if the destination already exists.
-    ///
-    /// The kernel must ensure that parent is a directory, and that `name` is non-empty and doesn't contain `/`
+    /// Creates a hard link to `source`. Returns [`Error::Exists`] if `name`
+    /// exists.
     fn link(
         &mut self,
         source: &mut Self::FileHandle,
         parent: &mut Self::FileHandle,
         name: &Path,
     ) -> Result<()>;
-    /// Create a symbolic link
-    ///
-    /// As on Linux, this returns [`Error::Exists`] and does nothing if the destination already exists.
-    ///
-    /// The kernel must ensure that parent is a directory, and that `link` and `name` are non-empty and that `name` doesn't contain `/`
+    /// Creates a symbolic link to the path `link`, which must not be empty.
+    /// Returns [`Error::Exists`] if `name` exists.
     fn symlink(
         &mut self,
         link: &Path,
         parent: &mut Self::FileHandle,
         name: &Path,
     ) -> Result<INodeNum>;
-    /// Read a symbolic link
-    ///
-    /// Returns the prefix of `buf` which has been filled with the desintation, or `Ok(None)` if `buf`
-    /// is too short (in which case the contents of `buf` are unspecified).
-    ///
-    /// Note that you can get the size of buffer needed by accessing [`FileInfo::size`]
-    /// on the return value of [`Self::stat`].
+    /// Reads the target of a symbolic link into `buf`, and returns it. Returns
+    /// `None` if `buf` is smaller than the link's [`FileInfo::size`].
     fn readlink<'a>(
         &mut self,
         link: &mut Self::FileHandle,
         buf: &'a mut [u8],
     ) -> Result<Option<&'a Path>>;
-    /// Set a new file size.
-    ///
-    /// If this is less than the previous size, the extra data is lost.
-    /// If it's larger than the previous size, the extended part should be filled with
-    /// null bytes.
-    ///
-    /// The kernel must ensure that `file` is a regular file before calling this.
+    /// Sets the size of `file`. New bytes are 0.
     fn truncate(&mut self, file: &mut Self::FileHandle, size: u64) -> Result<()>;
-    /// Sync changes to disk.
-    ///
-    /// Blocks until all previous operations have been committed to disk.
-    /// All other functions can just perform operations on cached copies of data
-    /// in memory; this is the only way of ensuring that the data is actually saved.
+    /// Writes all earlier changes to the disk. The other methods can leave
+    /// changes in memory.
     fn sync(&mut self) -> Result<()>;
 }
 
-/// File system that doesn't have any extra state to keep track of for open files.
+/// A file system that keeps no state in its file handles.
 ///
-/// This trait also has default stub implementations for all the filesystem functions except for [`FileSystem::root`],
-/// so you can implement and test them one at a time
+/// The methods have the same contract as those of [`FileSystem`]. Most default
+/// implementations return [`Error::Unsupported`].
 #[expect(
     unused_variables,
     reason = "the default implementations do not use their parameters"
 )]
 pub trait SimpleFileSystem: Sized + Send + Sync {
-    /// Get root inode number.
     fn root(&self) -> INodeNum;
-    /// The kernel will always call this function before reading/writing data to a file.
-    ///
-    /// This should return [`Error::NotFound`] if `inode` doesn't exist.
-    /// You should keep track of which open files haven't been released yet (via [`SimpleFileSystem::release`])
-    /// so that you can keep them around even when they are unlinked.
     fn open(&mut self, inode: INodeNum) -> Result<()> {
         Ok(())
     }
-    /// Create an empty file in `parent` called `name`, returning the inode number of the file.
     fn create(&mut self, parent: INodeNum, name: &Path) -> Result<INodeNum> {
         Err(Error::Unsupported)
     }
-    /// Create an empty directory in `parent` called `name`.
-    ///
-    /// Returns the inode number of the newly-created directory
     fn mkdir(&mut self, parent: INodeNum, name: &Path) -> Result<INodeNum> {
         Err(Error::Unsupported)
     }
-    /// Unlink the file called `name` in the directory `parent`.
     fn unlink(&mut self, parent: INodeNum, name: &Path) -> Result<()> {
         Err(Error::Unsupported)
     }
-    /// Remove the directory in `parent` called `name`.
     fn rmdir(&mut self, parent: INodeNum, name: &Path) -> Result<()> {
         Err(Error::Unsupported)
     }
-    /// Read the entire contents of a directory.
-    ///
-    /// A [`DirEntries`] object can be constructed with the [`DirEntries::new`] and [`DirEntries::add`] functions.
     fn readdir(&mut self, dir: INodeNum) -> Result<DirEntries> {
         Err(Error::Unsupported)
     }
-    /// Release an inode, indicating that there are no open handles to it.
-    ///
-    /// If (and only if!) there are no links left to the file, the file system should delete it.
     fn release(&mut self, inode: INodeNum) {}
-    /// Read from a file at offset `offset`, into `buf`.
-    ///
-    /// Returns the number of bytes successfully read.
     fn read(&mut self, file: INodeNum, offset: u64, buf: &mut [u8]) -> Result<usize> {
         Err(Error::Unsupported)
     }
-    /// Write to a file at offset `offset`, from `buf`.
-    ///
-    /// Returns the number of bytes successfully written.
     fn write(&mut self, file: INodeNum, offset: u64, buf: &[u8]) -> Result<usize> {
         Err(Error::Unsupported)
     }
-    /// Get information about `file`.
     fn stat(&mut self, file: INodeNum) -> Result<FileInfo> {
         Err(Error::Unsupported)
     }
-    /// Create hard link to `source` in `parent` called `name`.
     fn link(&mut self, source: INodeNum, parent: INodeNum, name: &Path) -> Result<()> {
         Err(Error::Unsupported)
     }
-    /// Create symbolic link to `link` in `parent` called `name`.
-    ///
-    /// Returns the inode number of the newly-created symbolic link
     fn symlink(&mut self, link: &Path, parent: INodeNum, name: &Path) -> Result<INodeNum> {
         Err(Error::Unsupported)
     }
-    /// Read the contents of a symbolic link
+    /// The target of a symbolic link.
     fn readlink(&mut self, link: INodeNum) -> Result<String> {
         Err(Error::Unsupported)
     }
-    /// Version of [`SimpleFileSystem::readlink`] that doesn't allocate.
-    ///
-    /// If you implement [`SimpleFileSystem::readlink`], this will be provided automatically.
+    /// Implements [`FileSystem::readlink`]. Override it to avoid the allocation
+    /// of [`SimpleFileSystem::readlink`].
     fn readlink_no_alloc<'a>(
         &mut self,
         link: INodeNum,
@@ -520,19 +438,15 @@ pub trait SimpleFileSystem: Sized + Send + Sync {
             "should be UTF-8 since it was copied from a string",
         )))
     }
-    /// Set size of `file` to `size`.
-    ///
-    /// If this increases the size of the file, the extra space should be filled with zeroes.
     fn truncate(&mut self, file: INodeNum, size: u64) -> Result<()> {
         Err(Error::Unsupported)
     }
-    /// Sync changes to disk.
     fn sync(&mut self) -> Result<()> {
         Ok(())
     }
 }
 
-/// File handle for [`SimpleFileSystem`] file systems.
+/// The file handle of a [`SimpleFileSystem`].
 #[derive(Clone, Copy)]
 pub struct SimpleFileHandle(INodeNum);
 impl core::fmt::Debug for SimpleFileHandle {

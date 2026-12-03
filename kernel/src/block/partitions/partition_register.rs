@@ -1,5 +1,5 @@
-//! Registering the partitions of a disk as block devices, and adding a
-//! partition to a disk's partition table.
+//! Registers partitions as block devices, and adds partitions to a partition
+//! table.
 
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block, BlockManager, BlockSector, BlockType};
 use crate::block::block_error::BlockError;
@@ -11,10 +11,8 @@ use alloc::format;
 use alloc::sync::Arc;
 use kidneyos_shared::{eprintln, println};
 
-/// Scans `disk` for partitions and registers each one that is valid with
-/// `manager`, as `<disk name><number>` (for example `hda1`). Problems in the
-/// partition table are printed and skipped. Returns how many partitions it
-/// registered.
+/// Registers the valid partitions of `disk`, with names such as `hda1`, and
+/// returns their number. Prints the problems in the partition table.
 pub fn register_partitions(manager: &mut BlockManager, disk: &Arc<Block>) -> usize {
     let name = disk.get_name();
     let scan = match scan(disk) {
@@ -49,9 +47,9 @@ pub fn register_partitions(manager: &mut BlockManager, disk: &Arc<Block>) -> usi
     scan.partitions.len()
 }
 
-/// Adds a partition of `size` sectors from `start` to the MBR of `disk`, in
-/// the first free entry. Only swap partitions are supported; they get type
-/// 0x82 (Linux swap). It does not check for overlaps with other partitions.
+/// Adds a partition of `size` sectors from `start` to the MBR of `disk`.
+/// Supports only [`BlockType::Swap`], with the partition type of Linux swap.
+/// Does not check for overlaps.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "for the swap assignment; only tests call it now")

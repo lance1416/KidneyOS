@@ -3,12 +3,10 @@
 //! A reader blocks while the pipe is empty and a write end is open; it reads
 //! 0 (end of file) once the pipe is empty and no write end is left. A writer
 //! blocks while the pipe is full and a read end is open; it gets
-//! [`Error::PipeClosed`] (EPIPE) once no read end is left. Both block on a
-//! [`WaitQueue`], and need no file system lock.
+//! [`Error::PipeClosed`] (`EPIPE`) once no read end is left.
 //!
-//! [`PipeBuffer`] holds the state and the rules, without blocking, so that
-//! the host tests can check them. [`Pipe`] puts it behind a spin lock (a
-//! wait queue condition must not sleep) and adds the wait queues.
+//! [`PipeBuffer`] holds the state and never blocks. [`Pipe`] adds the lock and
+//! the wait queues.
 
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::sync::wait_queue::WaitQueue;
@@ -17,10 +15,9 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::fmt::{Debug, Formatter};
 
-/// The most bytes that a pipe holds (Linux's default).
+/// The most bytes that a pipe holds (as on Linux).
 pub const PIPE_CAPACITY: usize = 64 * 1024;
-/// A write of at most this many bytes is atomic: it is never split up by
-/// another write (POSIX `PIPE_BUF`).
+/// A write of at most this many bytes is atomic (POSIX `PIPE_BUF`).
 pub const PIPE_BUF: usize = 4096;
 
 /// The state of a pipe: its contents and how many ends are open.
@@ -80,6 +77,7 @@ impl PipeBuffer {
 /// A pipe, shared by its ends.
 #[derive(Default)]
 pub struct Pipe {
+    /// A spin lock, because the condition of a wait queue must not sleep.
     state: SpinLockIrq<PipeBuffer>,
     /// Readers that wait for data or for the last write end to close.
     readable: WaitQueue,
@@ -87,9 +85,9 @@ pub struct Pipe {
     writable: WaitQueue,
 }
 
-/// The read end of a pipe. Each clone counts as an open read end.
+/// The read end of a pipe. Each clone is an open read end.
 pub struct PipeReadEnd(Arc<Pipe>);
-/// The write end of a pipe. Each clone counts as an open write end.
+/// The write end of a pipe. Each clone is an open write end.
 pub struct PipeWriteEnd(Arc<Pipe>);
 
 /// Makes a new, empty pipe, and returns its read end and its write end.
@@ -125,9 +123,9 @@ impl PipeReadEnd {
 }
 
 impl PipeWriteEnd {
-    /// Writes all of `buf`, blocking while the pipe is full. Returns
-    /// [`Error::PipeClosed`] if no read end is open, or, if that happens
-    /// after part of `buf` was written, how many bytes were written.
+    /// Writes all of `buf`, and blocks while the pipe is full. If no read end is
+    /// open, returns the number of bytes that it wrote, or
+    /// [`Error::PipeClosed`] if it wrote none.
     pub fn write(&self, buf: &[u8]) -> Result<usize> {
         let pipe = &self.0;
         let mut written = 0;
@@ -176,7 +174,7 @@ impl Drop for PipeReadEnd {
             state.read_ends == 0
         };
         if last {
-            // A writer that waits for room must see EPIPE.
+            // The writers that wait get `EPIPE`.
             self.0.writable.wake_all();
         }
     }
@@ -190,7 +188,7 @@ impl Drop for PipeWriteEnd {
             state.write_ends == 0
         };
         if last {
-            // A reader that waits for data must see the end of the file.
+            // The readers that wait get the end of the file.
             self.0.readable.wake_all();
         }
     }
@@ -263,7 +261,7 @@ mod tests {
         assert_eq!(pipe.try_write(&big), Some(Ok(PIPE_CAPACITY)));
         assert_eq!(pipe.len(), PIPE_CAPACITY);
         assert_eq!(pipe.try_write(b"x"), None);
-        // With the pipe full, EPIPE still comes once the readers are gone.
+        // A full pipe also gives `EPIPE` without a reader.
         pipe.read_ends = 0;
         assert_eq!(pipe.try_write(b"x"), Some(Err(Error::PipeClosed)));
     }
@@ -273,8 +271,7 @@ mod tests {
         let mut pipe = open();
         let fill = vec![0; PIPE_CAPACITY - 2];
         assert_eq!(pipe.try_write(&fill), Some(Ok(PIPE_CAPACITY - 2)));
-        // 3 bytes don't fit: a write of at most PIPE_BUF waits for room for
-        // all of them.
+        // A write of at most `PIPE_BUF` bytes waits for room for all of them.
         assert_eq!(pipe.try_write(b"abc"), None);
         // A large write takes what fits.
         let large = vec![1; PIPE_BUF + 1];

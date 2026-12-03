@@ -25,8 +25,7 @@ jobs:
         commit-msg: 'build(nix): update flake.lock'
         pr-title: 'build(nix): update flake.lock'
         pr-labels: dependencies
-        # PRs opened with the default GITHUB_TOKEN don't trigger other
-        # workflows, so CI won't run on them. Add a FLAKE_LOCK_TOKEN secret
-        # (a fine-grained token with contents and pull-requests write access)
-        # to have CI run automatically; otherwise close and reopen the PR.
+        # CI doesn't run on a PR that GITHUB_TOKEN opened: close and reopen the
+        # PR. To run CI automatically, add a FLAKE_LOCK_TOKEN secret: a
+        # fine-grained token with write access to contents and pull requests.
         token: ${{ secrets.FLAKE_LOCK_TOKEN || secrets.GITHUB_TOKEN }}

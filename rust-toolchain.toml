@@ -1,16 +1,12 @@
 [toolchain]
-# NOTE: If the channel is changed, update the `cargo --version` output shown in
-# docs/building/from-source.md.
-# A pinned stable release, so that every build (CI, the Nix devShell, the
-# builder image and rustup) uses the same compiler. KidneyOS needs no unstable
-# feature: 1.100 is the first stable release with `core::alloc::Allocator`
-# (the kernel's page tables allocate their frames through it).
-# - x86_64-unknown-none: the kernel, with the prebuilt core and alloc.
-# - x86_64-unknown-linux-gnu: the user programs (see programs/.cargo/config.toml)
-#   and the host tests.
-# llvm-tools-preview provides llvm-objcopy (for the kernel image) and what grcov
-# needs; rust-src is for rust-analyzer.
+# The kernel needs 1.100 or later, for `core::alloc::Allocator`. When you change
+# the channel, update the `cargo --version` output in
+# docs/building/from-source.md and the rust-overlay input in nix/flake.nix.
 channel = "1.100.1"
+# llvm-tools-preview has llvm-objcopy, for the kernel image, and the tools that
+# grcov needs. rust-src is for rust-analyzer.
 components = ["clippy", "llvm-tools-preview", "rustfmt", "rust-analyzer", "rust-src"]
+# The kernel uses x86_64-unknown-none. The user programs and the host tests use
+# x86_64-unknown-linux-gnu.
 targets = ["x86_64-unknown-none", "x86_64-unknown-linux-gnu"]
 profile = "minimal"

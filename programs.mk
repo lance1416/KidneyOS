@@ -1,52 +1,44 @@
-# User programs (programs/*). Included by the Makefile, but also usable on its
-# own from the repository root: `make -f programs.mk`.
+# The user programs (programs/*). Included by the Makefile, and also usable on
+# its own from the repository root: `make -f programs.mk`.
 
 PROJECT_DIR ?= $(patsubst %/,%,$(dir $(realpath $(lastword $(MAKEFILE_LIST)))))
-# Prefix of the x86_64 binutils and gcc: none on x86_64 hosts, where they're
-# the native ones.
+# Prefix of the x86_64 binutils and gcc.
 CROSS_PREFIX ?= $(if $(filter x86_64,$(shell uname -m)),,x86_64-unknown-linux-gnu-)
 
-# Rust programs use the standard target (with SSE, which the kernel saves).
 PROGRAMS_TRIPLE := x86_64-unknown-linux-gnu
 
-# Only when used on its own; the Makefile sets its own default goal first.
+# When used on its own. The Makefile sets its default goal first.
 ifeq ($(.DEFAULT_GOAL),)
 .DEFAULT_GOAL := programs
 endif
 
 include $(PROJECT_DIR)/syscalls.mk
 
-# SYSCALL_INSN=syscall (see syscalls.mk) for the Rust programs too.
+# The Rust programs use SYSCALL_INSN (see syscalls.mk) too.
 PROGRAMS_FEATURES := $(if $(filter syscall,$(SYSCALL_INSN)),--features kidneyos-syscalls/syscall-insn)
 
-# $(call cargo-deps,FILE.d): the prerequisites listed in the cargo dep-info file
-# FILE.d that still exist. Cargo's .d files keep listing source files that have
-# since been deleted or moved, which would make make fail with "No rule to make
-# target"; dropping them is safe, since removing a source file always changes
-# another one that is still listed (the one with the `mod` declaration).
+# $(call cargo-deps,FILE.d): the prerequisites in the cargo dep-info file FILE.d
+# that exist. A deleted source file stays in FILE.d until the next build.
 cargo-deps = $(wildcard $(filter-out %:,$(shell cat $(1) 2>/dev/null)))
 
-# Rust programs: one cargo workspace (programs/Cargo.toml) built for
-# x86_64-unknown-linux-gnu. The kernel and execve include_bytes!() binaries from
-# here, so this location deliberately ignores CARGO_TARGET_DIR.
+# The Rust programs are one cargo workspace (programs/Cargo.toml). Other code
+# embeds binaries from this directory, so it doesn't follow CARGO_TARGET_DIR.
 PROGRAMS_TARGET_DIR := $(PROJECT_DIR)/build/programs
 RUST_PROGRAMS_DIR := $(PROGRAMS_TARGET_DIR)/$(PROGRAMS_TRIPLE)/release
 RUST_PROGRAMS := bad_syscalls bss example_rust execve pipes prot_fault sse user_gp waitpid
-# Cargo reads programs/.cargo/config.toml only when it is run from programs/.
+# Cargo reads programs/.cargo/config.toml only when it runs in programs/.
 PROGRAMS_CARGO := cd $(PROJECT_DIR)/programs && CARGO_TARGET_DIR=$(PROGRAMS_TARGET_DIR) cargo
 PROGRAMS_CARGO_INPUTS := $(addprefix $(PROJECT_DIR)/programs/,Cargo.toml Cargo.lock .cargo/config.toml) \
 	$(SYSCALL_SOURCES)
 
-# C and assembly programs, built without cargo.
+# The C and assembly programs.
 NATIVE_PROGRAMS_DIR := $(PROGRAMS_TARGET_DIR)/bin
 C_PROGRAMS := example_c basic mmap lazy_copy
 ASM_PROGRAMS := exit syscall_abi
-# Static, non-PIE executables like the Rust ones. The kernel starts programs
-# with the stack 16-byte aligned (as the ABI specifies for the entry point),
-# but the C programs' `_start` is a function, which expects a return address
-# on the stack: -mstackrealign realigns it.
-# The stub library is linked without `core`, so the linker must drop its unused
-# functions: in a debug build, they can refer to core's panic functions.
+# -mstackrealign: the kernel aligns the stack for an entry point, but `_start` is
+# a C function, which expects a return address on it.
+# --gc-sections: the stub library is linked without `core`, and its unused
+# functions can refer to `core`.
 C_FLAGS := -ffreestanding -fno-stack-protector -nostdlib -nostartfiles -e _start \
 	-static -no-pie -Wl,--gc-sections -mstackrealign -I $(SYSCALL_INCLUDE)
 
@@ -56,9 +48,8 @@ PROGRAMS := $(addprefix $(RUST_PROGRAMS_DIR)/,$(RUST_PROGRAMS)) \
 .PHONY: programs
 programs: $(PROGRAMS) ## Build every user program into build/programs
 
-# Each binary depends on its own manifest and sources; once it has been built,
-# cargo's dep-info file also lists everything else it was built from (the
-# syscalls crate, include_bytes!() inputs, ...).
+# $(call rust-program,NAME): the dep-info file adds the dependencies outside the
+# package after the first build.
 define rust-program
 $(RUST_PROGRAMS_DIR)/$(1): $(PROGRAMS_CARGO_INPUTS) $(PROJECT_DIR)/programs/$(1)/Cargo.toml \
 		$(wildcard $(PROJECT_DIR)/programs/$(1)/build.rs $(PROJECT_DIR)/programs/$(1)/src/*.rs) \
@@ -67,7 +58,7 @@ $(RUST_PROGRAMS_DIR)/$(1): $(PROGRAMS_CARGO_INPUTS) $(PROJECT_DIR)/programs/$(1)
 endef
 $(foreach p,$(RUST_PROGRAMS),$(eval $(call rust-program,$(p))))
 
-# execve embeds example_rust's binary, so it has to be built after it.
+# A program that embeds the binary of another program is built after it.
 $(RUST_PROGRAMS_DIR)/execve: $(RUST_PROGRAMS_DIR)/example_rust
 
 # $(call c-program,NAME,SOURCE)
@@ -81,6 +72,7 @@ $(eval $(call c-program,basic,fs/basic.c))
 $(eval $(call c-program,mmap,fs/mmap.c))
 $(eval $(call c-program,lazy_copy,fs/lazy_copy.c))
 
+# $(call asm-program,NAME)
 define asm-program
 $(NATIVE_PROGRAMS_DIR)/$(1): $(PROJECT_DIR)/programs/$(1)/$(1).S
 	mkdir -p $$(dir $$@)
@@ -97,22 +89,19 @@ clean-programs: clean-syscall ## Remove all built user programs
 clean:: clean-programs
 	@:
 
-# frame_leak (WS-M) embeds frame_leak_round's binary, so it has to be built
-# after it.
+# frame_leak embeds frame_leak_round.
 RUST_PROGRAMS += frame_leak_round frame_leak
 PROGRAMS += $(addprefix $(RUST_PROGRAMS_DIR)/,frame_leak_round frame_leak)
 $(foreach p,frame_leak_round frame_leak,$(eval $(call rust-program,$(p))))
 programs: $(addprefix $(RUST_PROGRAMS_DIR)/,frame_leak_round frame_leak)
 $(RUST_PROGRAMS_DIR)/frame_leak: $(RUST_PROGRAMS_DIR)/frame_leak_round
 
-# pipe_eof (WS-F): a read from a pipe with no write end returns end of file.
 RUST_PROGRAMS += pipe_eof
 PROGRAMS += $(RUST_PROGRAMS_DIR)/pipe_eof
 $(eval $(call rust-program,pipe_eof))
 programs: $(RUST_PROGRAMS_DIR)/pipe_eof
 
-# process_model (WS-E) embeds process_child's binary, and waitpid embeds
-# example_rust's, so they have to be built after them.
+# process_model embeds process_child, and waitpid embeds example_rust.
 RUST_PROGRAMS += process_child process_model
 PROGRAMS += $(addprefix $(RUST_PROGRAMS_DIR)/,process_child process_model)
 $(foreach p,process_child process_model,$(eval $(call rust-program,$(p))))
@@ -120,16 +109,14 @@ programs: $(addprefix $(RUST_PROGRAMS_DIR)/,process_child process_model)
 $(RUST_PROGRAMS_DIR)/process_model: $(RUST_PROGRAMS_DIR)/process_child
 $(RUST_PROGRAMS_DIR)/waitpid: $(RUST_PROGRAMS_DIR)/example_rust
 
-# syscall_preempt (WS-S2) embeds syscall_preempt_child's binary, so it has to
-# be built after it.
+# syscall_preempt embeds syscall_preempt_child.
 RUST_PROGRAMS += syscall_preempt_child syscall_preempt
 PROGRAMS += $(addprefix $(RUST_PROGRAMS_DIR)/,syscall_preempt_child syscall_preempt)
 $(foreach p,syscall_preempt_child syscall_preempt,$(eval $(call rust-program,$(p))))
 programs: $(addprefix $(RUST_PROGRAMS_DIR)/,syscall_preempt_child syscall_preempt)
 $(RUST_PROGRAMS_DIR)/syscall_preempt: $(RUST_PROGRAMS_DIR)/syscall_preempt_child
 
-# syscall_insn (WS-X) enters the kernel with the `syscall` instruction, and
-# embeds example_rust's binary to start as its child.
+# syscall_insn embeds example_rust.
 RUST_PROGRAMS += syscall_insn
 PROGRAMS += $(RUST_PROGRAMS_DIR)/syscall_insn
 $(eval $(call rust-program,syscall_insn))

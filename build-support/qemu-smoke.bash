@@ -1,24 +1,18 @@
 #!/usr/bin/env bash
 
-# Boots KidneyOS in QEMU without a display, with the serial port written to a
-# log file, and succeeds once every EXPECTED string (e.g. the shell prompt)
-# shows up in it. An EXPECTED string of the form "N*string" must show up in at
-# least N lines. It fails as soon as the log matches the extended regular
-# expression SMOKE_FATAL, by default a panic (whose message contains "panicked
-# at"), a failure in the x86_64 boot stub or a user program being killed (for a
-# fault), none of which get any further.
-#
-# A test kernel can end QEMU with an exit code through QEMU's isa-debug-exit
-# device (see kernel/src/ktest): 33 when it passed, 35 when it failed (a panic
-# in a test kernel does this too). With SMOKE_EXIT=pass, the test passes only
-# when QEMU exits with 33 and the log has every EXPECTED string; seeing the
-# strings alone isn't enough. With SMOKE_EXIT=fail, the test passes only when
-# QEMU exits with 35 and the log has every EXPECTED string (for a test whose
-# point is that the kernel panics). Without SMOKE_EXIT, the strings are
-# enough, and any exit of QEMU fails the test.
+# Boots KidneyOS in QEMU, writes the serial port to a log file, and passes when
+# the log has every EXPECTED string. "N*string" means at least N lines with
+# string. Run by `make smoke-test` and `make smoke-programs`.
 #
 # Usage: build-support/qemu-smoke.bash QEMU TIMEOUT_SECONDS LOG_FILE EXPECTED... -- QEMU_ARGS...
-# Run through `make smoke-test`, which supplies the arguments.
+#
+# Environment variables:
+#   SMOKE_FATAL  An extended regular expression. The test fails when the log
+#                matches it. The default is a panic, a boot error or a killed
+#                process.
+#   SMOKE_EXIT   The exit code that the kernel must end QEMU with, in addition
+#                to the strings: pass (33) or fail (35). See docs/testing.md.
+#                If it is empty, the strings are enough.
 
 set -euo pipefail
 
@@ -45,8 +39,8 @@ want_exit=${SMOKE_EXIT:-}
   echo "SMOKE_EXIT must be empty, 'pass' or 'fail', not '$want_exit'" >&2
   exit 2
 }
-# QEMU exits with (value << 1) | 1 for the value the kernel writes to the
-# isa-debug-exit port: 0x10 for success, 0x11 for failure.
+# The isa-debug-exit device makes QEMU exit with (value << 1) | 1. The kernel
+# writes 0x10 for success and 0x11 for failure.
 readonly exit_passed=33 exit_failed=35
 
 mkdir -p "$(dirname "$log")"
@@ -56,7 +50,7 @@ mkdir -p "$(dirname "$log")"
 qemu_pid=$!
 trap 'kill "$qemu_pid" 2>/dev/null || true' EXIT
 
-# Prints the expected strings that aren't in the log yet; succeeds if any.
+# Prints the expected strings that aren't in the log. Succeeds if there are any.
 missing() {
   local found=1 string count
   for string in "${expected[@]}"; do

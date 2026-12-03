@@ -1,31 +1,26 @@
-// Reference: https://man7.org/linux/man-pages/man1/ls.1.html
+//! The options of `ls`.
+//!
+//! Reference: <https://man7.org/linux/man-pages/man1/ls.1.html>
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt::Display;
 
 pub enum Format {
-    /// Default
+    /// The default.
     Columns,
 
-    /// -1
-    ///
-    /// list one file per line
+    /// `-1`: one file per line.
     OneLine,
 
-    /// -l
-    ///
-    /// use a long listing format
+    /// `-l`: the long format.
     Long,
 
-    /// -m
-    ///
-    /// fill width with a comma separated list of entries
+    /// `-m`: a list with commas.
     Commas,
 
-    /// -x
-    ///
-    /// list entries by lines instead of by columns
+    /// `-x`: lines instead of columns.
     Across,
 }
 
@@ -42,17 +37,13 @@ impl Display for Format {
 }
 
 pub enum Files {
-    /// Default
+    /// The default: no entries that start with `.`.
     Normal,
 
-    /// -A, --almost-all
-    ///
-    /// do not list implied . and ..
+    /// `-A`, `--almost-all`: all entries except `.` and `..`.
     AlmostAll,
 
-    /// -a, --all
-    ///
-    /// do not ignore entries starting with .
+    /// `-a`, `--all`: all entries.
     All,
 }
 
@@ -112,24 +103,22 @@ impl LsConfig {
     }
 }
 
+/// Splits arguments such as `-la` into single flags, and drops the arguments
+/// that are not flags.
 fn preprocess_args(args: Vec<&str>) -> Vec<String> {
     let mut new_args: Vec<String> = Vec::new();
 
     for arg in args {
         if arg.starts_with('-') {
             if arg.len() > 2 {
-                // Multiple flags in one argument, e.g. "-la"
                 for c in arg.chars().skip(1) {
                     new_args.push(format!("-{}", c).to_string());
                 }
             } else {
-                // Single flag, e.g. "-l"
                 new_args.push(arg.to_string());
             }
         } else {
-            // Not a flag, e.g. "file.txt"
-            // Currently this is not supported
-            // new_args.push(arg.to_string());
+            // TODO: Support file names.
         }
     }
 

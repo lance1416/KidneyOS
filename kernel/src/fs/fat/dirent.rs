@@ -1,3 +1,5 @@
+//! FAT directories.
+
 use crate::block::block_core::BLOCK_SECTOR_SIZE;
 use crate::fs::fat::{FatFS, error};
 use crate::vfs::{FileInfo, INodeNum, INodeType, Result};
@@ -6,6 +8,7 @@ use core::ops::ControlFlow;
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 
+/// A directory entry on the disk.
 #[repr(C)]
 #[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
 struct FatDirEntry {
@@ -23,6 +26,8 @@ struct FatDirEntry {
     file_size: U32,
 }
 
+/// A directory entry that holds 13 UTF-16 units of a long name. These entries
+/// come before the [`FatDirEntry`] of the file, with the last part first.
 #[repr(C)]
 #[derive(FromBytes, KnownLayout, Immutable, Unaligned)]
 struct FatDirEntryLongName {
@@ -45,36 +50,36 @@ const _ATTR_ARCHIVE: u8 = 0x20;
 const ATTR_LONG_NAME: u8 = ATTR_READ_ONLY | ATTR_HIDDEN | ATTR_SYSTEM | ATTR_VOLUME_ID;
 
 pub struct DirEntry {
+    /// The offset of the name in the names that [`read_directory`] returns.
     pub name: usize,
-    /// `info.inode` is the first cluster: 0 for an empty file.
+    /// `info.inode` is the first cluster, or 0 for an empty file.
     pub info: FileInfo,
-    /// Where the entry is on the disk: its sector times 16 plus its index
-    /// in the sector. It names a file that has no cluster.
+    /// The sector of the entry times 16, plus its index in the sector.
     pub position: u64,
 }
 
 struct Directory {
     entries: Vec<DirEntry>,
+    /// The names in UTF-8, each with a NUL byte.
     names: Vec<u8>,
+    /// The long name read so far, in reverse.
     long_name: Vec<u16>,
 }
 
 impl Directory {
+    /// Adds the entry in `bytes`. Breaks at the end of the directory.
     fn read_one_entry(&mut self, bytes: &[u8], position: u64) -> Result<ControlFlow<()>> {
         let entry: &FatDirEntry =
             FatDirEntry::ref_from_bytes(bytes).expect("directory entry is 32 bytes");
         let attr = entry.attr;
         if bytes[0] == 0 {
-            // this entry is free, and all entries following it are free.
+            // This entry and all entries after it are free.
             return Ok(ControlFlow::Break(()));
         } else if bytes[0] == 0xE5 {
-            // this entry is free, but there may be more entries after it.
+            // Only this entry is free.
         } else if attr == ATTR_LONG_NAME {
-            // a "long name" entry (stores part of a file name)
             let entry: &FatDirEntryLongName =
                 FatDirEntryLongName::ref_from_bytes(bytes).expect("directory entry is 32 bytes");
-            // Oddly, the "long name" entries are stored in reverse.
-            // So we reverse each entry, then reverse the whole thing at the end.
             for c in entry.name3.chunks(2).rev() {
                 self.long_name.push(u16::from_le_bytes([c[0], c[1]]));
             }
@@ -85,37 +90,31 @@ impl Directory {
                 self.long_name.push(u16::from_le_bytes([c[0], c[1]]));
             }
         } else if (attr & ATTR_VOLUME_ID) != 0 {
-            // Volume ID. Let's just ignore this for now.
+            // The volume label is not a file.
         } else {
-            // ordinary directory entry
             let name = self.names.len();
             if !self.long_name.is_empty() {
-                // account for fact that long name entries are stored in reverse
                 self.long_name.reverse();
-                // allocate space for UTF-8-encoded name (3 == max # of UTF-8 bytes per UTF-16 word)
+                // A UTF-16 unit takes at most 3 bytes in UTF-8.
                 self.names.resize(name + self.long_name.len() * 3, 0);
                 let mut name_len = 0;
-                // convert UTF-16 to UTF-8
                 for c in char::decode_utf16(self.long_name.iter().copied()) {
                     let Ok(c) = c else {
                         return error!("file name contains bad UTF-16.");
                     };
                     name_len += c.encode_utf8(&mut self.names[name + name_len..]).len();
                 }
-                // remove extra allocated zeroes
                 self.names.truncate(name + name_len);
-                // reset long name (this keeps the allocation, which is nice)
                 self.long_name.clear();
             } else {
-                // no long name — read short name
                 fn read_short_name_part(name: &mut Vec<u8>, mut part: &[u8]) -> Result<()> {
-                    // remove trailing spaces
+                    // The parts are padded with spaces.
                     while part.last().is_some_and(|&c| c == b' ') {
                         part = &part[..part.len() - 1];
                     }
                     for c in part.iter().copied() {
                         let c = match c {
-                            // technically 5 can replace E5 in the KANJI encoding
+                            // 5 stands for 0xE5, which marks a free entry.
                             5 => char::from(0xE5u8),
                             b'a'..=b'z'
                             | 0..=4
@@ -138,9 +137,7 @@ impl Directory {
                             | 0x7C => {
                                 return error!("invalid character in FAT short name");
                             }
-                            // Strictly speaking this isn't correct for x >= 128,
-                            // and we should instead refer to the "OEM character set".
-                            // Doesn't really matter since long names are standard now.
+                            // TODO: Use the OEM character set for x >= 128.
                             x => char::from(x),
                         };
                         let mut utf8 = [0; 4];
@@ -149,7 +146,7 @@ impl Directory {
                     }
                     Ok(())
                 }
-                // First and second entries are for . and ..  — we don't really care about these.
+                // The kernel resolves `.` and `..` itself.
                 if &entry.name == b".          " || &entry.name == b"..         " {
                     return Ok(ControlFlow::Continue(()));
                 }
@@ -185,7 +182,7 @@ impl Directory {
         }
         Ok(ControlFlow::Continue(()))
     }
-    /// read all the directory entries in a disk sector
+    /// Adds the entries in a disk sector. Breaks at the end of the directory.
     fn read_from_disk_sector(&mut self, fs: &mut FatFS, sector: u32) -> Result<ControlFlow<()>> {
         let mut data = [0; BLOCK_SECTOR_SIZE];
         fs.block.read(sector, &mut data)?;
@@ -195,7 +192,6 @@ impl Directory {
                 .read_one_entry(&data[32 * i..32 * (i + 1)], position)?
                 .is_break()
             {
-                // end-of-directory reached.
                 return Ok(ControlFlow::Break(()));
             }
         }
@@ -208,15 +204,13 @@ impl Directory {
             long_name: vec![],
         };
         if inode == 0 {
-            // root directory is special in FAT-16 — it has its own pre-allocated region on disk
-            // (note: root inode will not be 0 for FAT-32)
+            // The FAT-16 root directory has its own disk region.
             for disk_sector in fs.fat16_root_disk_sectors() {
                 if dir.read_from_disk_sector(fs, disk_sector)?.is_break() {
                     break;
                 }
             }
         } else {
-            // iterate through clusters for directory, and read the entries in each one.
             let clusters = fs.info(inode)?.clusters.clone();
             'clusters: for cluster in clusters {
                 for disk_sector in fs.disk_sectors_in_cluster(cluster) {
@@ -230,6 +224,7 @@ impl Directory {
     }
 }
 
+/// Reads the directory `inode`, and returns its entries and their names.
 pub fn read_directory(fs: &mut FatFS, inode: INodeNum) -> Result<(Vec<DirEntry>, String)> {
     let dir = Directory::read(fs, inode)?;
     let Directory { names, entries, .. } = dir;

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# Builds the builder image with Nix, and loads it into Docker. Uses a nixos/nix
+# container if the host has no Nix.
+
 set -euo pipefail
 
 usage() {
@@ -37,16 +40,11 @@ out=build/kidneyos-builder-$arch.tar.gz
 mkdir -p build
 
 if command -v nix >/dev/null; then
-  # Build the image with the host's Nix. This requires a host capable of
-  # building derivations for the selected system (natively, or via a remote
-  # builder or binfmt emulation).
+  # The host must be able to build for the selected system.
   nix --extra-experimental-features 'nix-command flakes' \
     build --out-link "$out" "$attr"
 else
-  # No Nix on the host (e.g. macOS): build inside a Linux container instead.
-  # Docker Desktop on Apple Silicon can run amd64 containers via emulation, so
-  # both architectures can be built there (amd64 is much slower). The Nix store
-  # is kept in a named volume so rebuilds are incremental.
+  # The named volume keeps the Nix store for the next build.
   echo "nix not found; building inside a nixos/nix container" >&2
   docker run --rm --platform "linux/$arch" \
     -v "kidneyos-nix-store-$arch:/nix" \
@@ -62,7 +60,6 @@ else
     ' sh "$attr" "$out"
 fi
 
-# Import the result of the build into the Docker daemon and give it an
-# architecture-specific tag, used by scripts/push-container.bash.
+# scripts/push-container.bash pushes this tag.
 docker load -i "$out"
 docker tag "$image:latest" "$image:latest-$arch"

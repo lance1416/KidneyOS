@@ -1,6 +1,6 @@
 [workspace]
 members = ["kernel", "shared", "syscalls"]
-# User programs are a separate workspace, built for a different target.
+# The user programs are a separate workspace, built for a different target.
 exclude = ["programs"]
 resolver = "3"
 
@@ -15,7 +15,7 @@ nom = { version = "8.0.0", default-features = false }
 spin = { version = "0.12.3", default-features = false, features = ["lazy"] }
 zerocopy = { version = "0.8.63", features = ["derive"] }
 
-# The unsafe rules are in docs/unsafe.md. `make clippy` denies warnings.
+# `make clippy` denies warnings. docs/unsafe.md has the rules for unsafe code.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
@@ -37,17 +37,14 @@ undocumented_unsafe_blocks = "warn"
 unwrap_used = "warn"
 wildcard_imports = "warn"
 
-# Avoid eh_personality issues with binaries in this workspace.
-# Profiles are ignored when specified outside the root Cargo.toml.
-# https://os.phil-opp.com/freestanding-rust-binary/
+# Without unwinding, a freestanding binary needs no `eh_personality`.
 [profile.dev]
 panic = "abort"
 
 [profile.release]
 panic = "abort"
 
-# Build these packages with optimizations even in
-# debug builds, to speed up tests.
+# The tests decompress disk images with these packages.
 [profile.dev.package.flate2]
 opt-level = 3
 [profile.dev.package.miniz_oxide]

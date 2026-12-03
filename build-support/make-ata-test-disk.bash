@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 
-# Writes the disk image that KIDNEYOS_TEST=ata attaches as a second disk (see
-# kernel/src/drivers/ata/ata_core.rs): 64 sectors, each starting with
-# "KidneyOS ATA test disk, sector N.", and an MBR (in sector 0) with one
-# partition, of type 0x83, from sector 8 to the end.
+# Writes the second disk of KIDNEYOS_TEST=ata: 64 sectors that each start with
+# "KidneyOS ATA test disk, sector N.", and an MBR with one partition of type
+# 0x83 from sector 8 to the end. kernel/src/drivers/ata/ata_core.rs checks it.
 #
 # Usage: build-support/make-ata-test-disk.bash IMAGE
 
@@ -32,7 +31,7 @@ poke() {
   printf "$2" | dd of="$tmp" bs=1 seek="$1" conv=notrunc status=none
 }
 # The first partition table entry is at 446: the type at +4, the first sector
-# at +8 and the size at +12 (little-endian). The signature is at 510.
+# at +8 and the number of sectors at +12 (little-endian). The signature is at 510.
 poke 450 '\x83'
 poke 454 '\x08\x00\x00\x00\x38\x00\x00\x00'
 poke 510 '\x55\xaa'

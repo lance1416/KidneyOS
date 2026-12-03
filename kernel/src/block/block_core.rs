@@ -1,3 +1,5 @@
+//! Block devices and their registration.
+
 use crate::block::block_error::BlockError;
 use crate::interrupts::{IntrLevel, intr_get_level};
 use alloc::boxed::Box;
@@ -7,30 +9,22 @@ use core::fmt;
 use core::sync::atomic::{self, AtomicU32};
 use kidneyos_shared::println;
 
-/// Size of a block device in bytes.
-///
-/// All IDE disks use this sector size, as do most USB and SCSI disks.
+/// The size of a sector in bytes.
 pub const BLOCK_SECTOR_SIZE: usize = 512;
 
-/// Index of a block device sector.
-///
-/// Good enough for devices up to 2 TB.
+/// The number of a sector, for devices up to 2 TiB.
 pub type BlockSector = u32;
 
-/// Types of blocks
+/// What a block device contains.
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
 pub enum BlockType {
-    /// OS Kernel
     Kernel,
-    /// File system
     FileSystem,
-    /// Scratch
     Scratch,
-    /// Swap
     Swap,
-    /// "Raw" device with unidentified contents
+    /// Unknown contents.
     Raw,
-    /// Owned by non-KidneyOS operating system
+    /// The data of another operating system, which is read only.
     Foreign,
 }
 
@@ -67,12 +61,10 @@ impl<'a> SectorBuffer for &'a mut [u8] {
     }
 }
 
-/// A block device driver: reads and writes whole sectors.
+/// A block device driver.
 ///
-/// A driver serializes its own access to the hardware (the ATA driver locks
-/// the channel), so its methods take `&self` and callers need no lock. They
-/// may block, so they must be called in thread context with interrupts
-/// enabled. The block layer checks the sector number before it calls them.
+/// A driver does its own locking. Its methods can block, so call them in thread
+/// context with interrupts enabled. [`Block`] checks the sector number first.
 pub trait BlockDevice: Send + Sync {
     /// Reads sector `sector` into `buf`.
     fn read(
@@ -81,35 +73,27 @@ pub trait BlockDevice: Send + Sync {
         buf: &mut [u8; BLOCK_SECTOR_SIZE],
     ) -> Result<(), BlockError>;
 
-    /// Writes `buf` to sector `sector`, and returns after the device has
-    /// acknowledged it.
+    /// Writes `buf` to sector `sector`, and waits until the device acknowledges
+    /// it.
     fn write(&self, sector: BlockSector, buf: &[u8; BLOCK_SECTOR_SIZE]) -> Result<(), BlockError>;
 }
 
 /// A registered block device: a whole disk or a partition.
 pub struct Block {
-    /// Unique and immutable index of the block
+    /// The index in [`BlockManager`].
     index: usize,
     /// The name of the block device, for example `hda` or `hda1`.
     block_name: String,
-
-    /// The type of block
     block_type: BlockType,
-    /// The block driver
     driver: Box<dyn BlockDevice>,
-
-    /// The size of the block device in sectors
+    /// The size of the device in sectors.
     block_size: BlockSector,
-
-    /// The read count
     read_count: AtomicU32,
-    /// The write count
     write_count: AtomicU32,
 }
 
 impl Block {
-    /// Checks that `sector` is on the device and that `buf` is one sector
-    /// long, and returns `buf` as a sector.
+    /// Checks `sector` and the length of `buf`, and returns `buf` as a sector.
     fn check<B>(&self, sector: BlockSector, buf: B) -> Result<B::Sector, BlockError>
     where
         B: SectorBuffer,
@@ -120,10 +104,10 @@ impl Block {
         buf.into_sector().ok_or(BlockError::BufferInvalid)
     }
 
-    /// Reads sector `sector` from the block device into `buf`, which must be
-    /// `BLOCK_SECTOR_SIZE` bytes long.
+    /// Reads sector `sector` into `buf`, which must be [`BLOCK_SECTOR_SIZE`]
+    /// bytes long.
     ///
-    /// Thread context only, with interrupts enabled: the device may block.
+    /// This can block: call it in thread context with interrupts enabled.
     pub fn read(&self, sector: BlockSector, buf: &mut [u8]) -> Result<(), BlockError> {
         debug_assert_eq!(
             intr_get_level(),
@@ -135,11 +119,10 @@ impl Block {
         self.driver.read(sector, buf)
     }
 
-    /// Writes sector `sector` from `buf`, which must be `BLOCK_SECTOR_SIZE`
-    /// bytes long. Returns after the block device has acknowledged receiving
-    /// the data.
+    /// Writes `buf`, which must be [`BLOCK_SECTOR_SIZE`] bytes long, to sector
+    /// `sector`, and waits until the device acknowledges it.
     ///
-    /// Thread context only, with interrupts enabled: the device may block.
+    /// This can block: call it in thread context with interrupts enabled.
     pub fn write(&self, sector: BlockSector, buf: &[u8]) -> Result<(), BlockError> {
         debug_assert_eq!(
             intr_get_level(),
@@ -153,8 +136,6 @@ impl Block {
         self.write_count.fetch_add(1, atomic::Ordering::Relaxed);
         self.driver.write(sector, buf)
     }
-
-    // Block getters -----------------------------------------------------------
 
     pub fn get_type(&self) -> BlockType {
         self.block_type
@@ -185,17 +166,14 @@ impl fmt::Display for Block {
     }
 }
 
-/// Maintain a list of blocks
+/// The registered block devices.
 #[derive(Default)]
 pub struct BlockManager {
-    /// All the block devices
     all_blocks: Vec<Arc<Block>>,
 }
 
 impl BlockManager {
-    /// Registers a block device named `block_name` (for example `hda`), of
-    /// type `block_type`, with `block_size` sectors, that `driver` reads and
-    /// writes. Returns it.
+    /// Registers a block device with `block_size` sectors, and returns it.
     pub fn register_block(
         &mut self,
         block_type: BlockType,
@@ -219,11 +197,7 @@ impl BlockManager {
         block
     }
 
-    /// Get the block device with the given `name`.
-    ///
-    /// If the name is not found, returns `None`.
-    ///
-    /// **Note:** This function is very inefficient and should be avoided.
+    /// The block device `name`.
     pub fn by_name(&self, name: &str) -> Option<Arc<Block>> {
         self.all_blocks
             .iter()
@@ -248,8 +222,7 @@ pub mod test {
     use std::io::{Read, Seek, SeekFrom, Write};
     use std::sync::Mutex;
 
-    /// A block device backed by a file (or anything that reads, writes and
-    /// seeks), for host tests.
+    /// A driver that keeps the sectors in a file.
     struct FileBlockDevice<T>(Mutex<T>);
 
     fn seek_offset(sector: BlockSector) -> SeekFrom {
@@ -278,8 +251,7 @@ pub mod test {
         }
     }
 
-    /// A block device backed by `file`, for host tests. Its size is the
-    /// file's, in whole sectors.
+    /// A block device that keeps its sectors in `file`.
     pub fn block_from_file<T: Seek + Read + Write + Send + 'static>(mut file: T) -> Block {
         let size = file.seek(SeekFrom::End(0)).unwrap();
         Block {

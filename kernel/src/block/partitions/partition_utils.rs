@@ -1,5 +1,5 @@
-//! CHS (cylinder, head, sector) addresses in partition table entries, with
-//! the geometry Pintos uses: 16 heads and 63 sectors per track.
+//! CHS (cylinder, head, sector) addresses in partition table entries, for a
+//! disk with 16 heads and 63 sectors per track.
 
 use crate::block::block_core::BlockSector;
 
@@ -14,9 +14,8 @@ pub(crate) fn chs_to_lba(cylinder: u16, head: u8, sector: u8) -> BlockSector {
     (u32::from(cylinder) * HEADS + u32::from(head)) * SECTORS_PER_TRACK + u32::from(sector) - 1
 }
 
-/// Converts an LBA address to a CHS address (cylinder, head, sector). An
-/// address past the last cylinder becomes the largest CHS address, as is
-/// usual (the LBA fields of the entry are what counts).
+/// Converts an LBA address to a CHS address. An address past the last cylinder
+/// gives the largest CHS address.
 pub(crate) fn lba_to_chs(lba: BlockSector) -> (u16, u8, u8) {
     let cylinder = lba / (HEADS * SECTORS_PER_TRACK);
     if cylinder > MAX_CYLINDER {
@@ -32,15 +31,14 @@ pub(crate) fn lba_to_chs(lba: BlockSector) -> (u16, u8, u8) {
     )
 }
 
-/// Encodes a CHS address as the 3 bytes of a partition table entry: the
-/// head, then the sector in bits 0-5 with bits 8-9 of the cylinder in bits
-/// 6-7, then bits 0-7 of the cylinder.
+/// Encodes a CHS address for a partition table entry: the head, the sector
+/// (with bits 8-9 of the cylinder in bits 6-7), and bits 0-7 of the cylinder.
 pub(crate) fn chs_to_bytes((cylinder, head, sector): (u16, u8, u8)) -> [u8; 3] {
     let [low, high] = cylinder.to_le_bytes();
     [head, (sector & 0x3F) | ((high & 0x03) << 6), low]
 }
 
-/// Decodes the 3 bytes of a CHS address in a partition table entry.
+/// Decodes the CHS address of a partition table entry.
 pub(crate) fn chs_from_bytes([head, sector, low]: [u8; 3]) -> (u16, u8, u8) {
     let cylinder = u16::from_le_bytes([low, sector >> 6]);
     (cylinder, head, sector & 0x3F)
@@ -48,7 +46,6 @@ pub(crate) fn chs_from_bytes([head, sector, low]: [u8; 3]) -> (u16, u8, u8) {
 
 #[test]
 fn test_chs_to_lba() {
-    // Values taken from:
     // https://en.wikipedia.org/wiki/Logical_block_addressing#CHS_conversion
 
     assert_eq!(chs_to_lba(0, 0, 1), 0);
@@ -73,7 +70,6 @@ fn test_chs_to_lba() {
 
 #[test]
 fn test_lba_to_chs() {
-    // Values taken from:
     // https://en.wikipedia.org/wiki/Logical_block_addressing#CHS_conversion
 
     assert_eq!(lba_to_chs(0), (0, 0, 1));
@@ -106,7 +102,7 @@ fn test_lba_to_chs_saturates() {
 #[test]
 fn test_chs_bytes() {
     assert_eq!(chs_to_bytes((0, 0, 1)), [0, 1, 0]);
-    // Cylinder 0x3AB: bits 8-9 (0b11) go to the top of the sector byte.
+    // Bits 8-9 of the cylinder are in the sector byte.
     assert_eq!(chs_to_bytes((0x3AB, 7, 63)), [7, 0xC0 | 63, 0xAB]);
     assert_eq!(chs_from_bytes([7, 0xC0 | 63, 0xAB]), (0x3AB, 7, 63));
 }

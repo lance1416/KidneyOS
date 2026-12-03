@@ -1,11 +1,8 @@
 #include <kidneyos.h>
 
-// Passes user pages that are mapped but not touched yet to read() and
-// write(): the pages of a memory-mapped file, which are faulted in on their
-// first access. The kernel must fault them in, as a page fault in user mode
-// does, and not fail with EFAULT. That includes a buffer that starts in a
-// mapped page and ends in an untouched one. Exits with 0 if all is well, and otherwise
-// with the line of the check that failed.
+// Checks that read() and write() accept buffers in pages of a file mapping
+// that are not mapped yet. Exits with 0 on success, and otherwise with the line
+// of the check that failed.
 
 #define PAGE_SIZE 4096
 #define PAGES 4
@@ -32,20 +29,20 @@ void _start() {
     uint8_t *map = mmap(addr, PAGES * PAGE_SIZE, PROT_READ | PROT_WRITE, 0, fd, 0);
     if (map != addr) exit(__LINE__);
 
-    // write() from the first page, untouched: the kernel reads it.
+    // write() from the first page, which is not mapped yet.
     int out = open("/lazy_out", O_CREATE);
     if (out < 0) exit(__LINE__);
     if (write(out, map, PAGE_SIZE) != PAGE_SIZE) exit(__LINE__);
 
-    // read() into the second page, untouched: the kernel writes it.
+    // read() into the second page, which is not mapped yet.
     if (lseek(fd, 0, SEEK_SET) != 0) exit(__LINE__);
     if (read(fd, map + PAGE_SIZE, PAGE_SIZE) != PAGE_SIZE) exit(__LINE__);
     for (uintptr_t i = 0; i < PAGE_SIZE; i++) {
         if (map[PAGE_SIZE + i] != expected(i)) exit(__LINE__);
     }
 
-    // read() into a buffer that starts at the end of the third page (mapped
-    // by the access here) and ends in the fourth (untouched).
+    // read() into a buffer that starts in the third page, which the access here
+    // maps, and ends in the fourth, which is not mapped yet.
     if (((volatile uint8_t *)map)[2 * PAGE_SIZE] != expected(0)) exit(__LINE__);
     uint8_t *across = map + 3 * PAGE_SIZE - 100;
     if (lseek(fd, 0, SEEK_SET) != 0) exit(__LINE__);
@@ -54,7 +51,7 @@ void _start() {
         if (across[i] != expected(i)) exit(__LINE__);
     }
 
-    // What write() took from the first page.
+    // The data that write() took from the first page.
     if (close(out) != 0) exit(__LINE__);
     out = open("/lazy_out", 0);
     if (out < 0) exit(__LINE__);
@@ -63,7 +60,7 @@ void _start() {
         if (page[i] != expected(i)) exit(__LINE__);
     }
 
-    // A page that no mapping covers still gives EFAULT.
+    // A page outside every mapping gives EFAULT.
     if (read(fd, (uint8_t *)0x23579000, 1) != -EFAULT) exit(__LINE__);
     if (write(out, (const uint8_t *)0x23579000, 1) != -EFAULT) exit(__LINE__);
 

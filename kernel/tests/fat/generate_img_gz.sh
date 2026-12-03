@@ -20,8 +20,7 @@ copy_filesystem() {
     sudo mount "$1" mnt || exit 1
     echo '    Copying the files to the image...'
     sudo cp -r "${DIR}"/* mnt/ || exit 1
-    # Set modify time of all files to get consistent image
-    # (so that git doesn't mark the image files as modified)
+    # With a fixed time, each run makes the same image.
     sudo find mnt -type f -exec touch --date='2020-01-01 12:34:50' '{}' ';' || exit 1
     echo '    Unmounting the image...'
     sudo umount mnt || exit 1
@@ -29,7 +28,7 @@ copy_filesystem() {
     gzip "$1" || exit 1
 }
 
-# 35M is around the minimum size of a FAT-32 filesystem with 512-byte clusters
+# About the smallest FAT-32 file system with 512-byte clusters.
 echo 'Creating FAT-32 image'
 rm -f "${DIR}_fat32.img"
 echo dd if=/dev/zero of="${DIR}_fat32.img" bs=1024 count=35000
