@@ -1,8 +1,8 @@
 # Processes
 
-A process is a running program: one thread, an address space, its memory
-areas (VMAs), a table of open files and a working directory. This page tells
-how processes start, end and are reaped. The code is in
+A process is a running program: one thread, an address space, its memory areas
+(VMAs), a table of open files and a working directory. This page explains how
+processes start, end and are reaped. The code is in
 `kernel/src/threading/process.rs` (the process tree) and
 `kernel/src/threading/process_functions.rs`.
 
@@ -12,26 +12,27 @@ Every process has a pid and a parent. Pid 1 (`INIT_PID`) is the kernel
 process: the kernel threads belong to it, and it has no program of its own.
 
 At boot, the kernel starts the init programs as children of pid 1, with pids
-2, 3 and so on. They are built into the kernel: `make KIDNEYOS_INIT=a,b`
-chooses them (the default is `pipes`; see `kernel/build.rs`).
+2, 3 and so on. They are built into the kernel, and the
+[build option `KIDNEYOS_INIT`](./building.md#build-options) chooses them.
+Their standard input is empty, and their standard output and error go to the
+console.
 
 ## Starting a program: `spawn`
 
-There is no `fork`. A process starts a program with `spawn(path, argv,
-envp)` (KidneyOS's own call `0x200`, see [System Calls](./syscalls.md)):
+There is no `fork`. A process starts a program with `spawn(path, argv, envp)`:
 
-- `path` is relative to the caller's working directory. The kernel reads
-  the file and loads it as an ELF program into a new address space.
+- `path` is relative to the caller's working directory. The kernel reads the
+  file and loads it as an ELF program into a new address space.
 - The child gets a copy of the caller's file descriptor table (the same open
   files, at the same numbers) and the same working directory.
-- `spawn` returns the child's pid. It fails with `-ENOENT` if there is no
-  such file, `-ENOEXEC` if it is not a program that KidneyOS can load,
-  `-ENOMEM` if there is no memory, and `-EAGAIN` if there is no free pid.
-- The kernel doesn't pass `argv` and `envp` to the program yet.
+- `spawn` returns the child's pid. It fails with `-ENOENT` if there is no such
+  file, `-ENOEXEC` if it is not a program that KidneyOS can load, `-ENOMEM` if
+  there is no memory, and `-EAGAIN` if there is no free pid.
+- The kernel doesn't pass `argv` and `envp` to the program.
 
-`execve(path)` replaces the program of the running process with the one at
-`path`. The process keeps its pid, its open files and its working directory.
-It returns only on failure.
+`execve(path, argv, envp)` replaces the program of the running process with
+the one at `path`. The process keeps its pid, its open files and its working
+directory. It returns only on failure.
 
 ## Ending: `exit`
 
@@ -42,8 +43,8 @@ fault, and so on) with exit code -1. The kernel logs both:
 
 At exit the process:
 
-1. closes its files (so the reader of a pipe that only it could write to
-   gets end of file),
+1. closes its files (so the reader of a pipe that only it could write to gets
+   end of file),
 2. gives back its memory,
 3. becomes a zombie: only its pid and exit code stay in the process tree,
 4. wakes its parent if the parent waits in `waitpid`.
@@ -68,25 +69,18 @@ A child is reaped once. A zombie stays until its parent reaps it or exits.
 
 ## Orphans
 
-When a process exits, its children get pid 1 as their parent. Pid 1 reaps
-its children as soon as they exit, so orphans, and the init programs, never
-stay zombies.
+When a process exits, its children get pid 1 as their parent. Pid 1 reaps its
+children as soon as they exit, so orphans, and the init programs, never stay
+zombies.
 
 ## One thread for each process
 
-Each process has one thread. The kernel relies on this when it copies from
-and to user memory (see [System Calls](./syscalls.md)): `check_range` first
-makes sure that each page of the range is mapped, and then the copy uses the
-pages. No other thread of the process can unmap a page between the check and
-the copy, so the copy can't fault.
-
-If user threads are added, this is no longer true. Then the user copies must
-handle a page fault during the copy (with a fixup that makes the call give
-`-EFAULT`), or hold the address space for the whole check and copy.
+Each process has one thread. The user copies rely on this: they check that
+each page of a range is mapped, and then copy. A second thread could unmap a
+page between the check and the copy, so support for user threads needs a
+change to the user copies (`kernel/src/mem/user.rs`).
 
 ## Tests
 
-The `process_model` user program (`make smoke-programs`) checks these rules:
-`waitpid` only on children, files closed at exit, `execve` keeps the pid,
-and no frames leak over 200 processes. `waitpid` and `execve` have their own
-programs too.
+The `process_model`, `waitpid` and `execve`
+[program tests](./testing.md#program-tests) check the rules on this page.

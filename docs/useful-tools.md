@@ -1,53 +1,53 @@
 # Useful Tools
 
-This section contains info about a few tools that might be helpful as you work on KidneyOS.
+This page describes tools for debugging and measuring KidneyOS.
 
 ## GDB
 
-GDB is a debugger which supports a variety of programming languages. You can debug an instance of KidneyOS running inside QEMU by first starting the virtual machine with:
+Start KidneyOS in QEMU, paused until GDB attaches:
 
 ```sh
 make run-qemu-gdb
 ```
 
-The QEMU process will wait for GDB to attach before starting the OS.
-
-The root of the KidneyOS repository contains a `.gdbinit` file, which makes a variety of useful configuration tweaks. Before GDB will use this file though, you'll likely need to add the following to your user-level gdbinit file (which is located at `~/.config/gdb/gdbinit` on Linux and MacOS):
-
-```gdbinit
-set auto-load safe-path KidneyOS # Replace "KidneyOS" with the path to your repository.
-```
-
-Then, run the following from the root of the KidneyOS repository. (If you built KidneyOS with Docker and are running QEMU on your host, and `rust-gdb` is not installed on your host system, you can also use plain `gdb`, though it won't have the Rust-specific pretty printers added by `rust-gdb`, which is a wrapper script for `gdb`.)
+Then start GDB in a second terminal, from the root of the repository:
 
 ```sh
 rust-gdb
 ```
 
-This will start GDB. After you hit the enter key once, GDB should attach to QEMU and resume execution of the OS until it reaches the kernel's `kmain` function (in `kernel/src/arch/x86_64/kmain.rs`). From this point onwards, you should be able to use GDB as usual. Use hardware breakpoints (`hbreak`) for anything before that, since GRUB only loads the kernel into memory after GDB has connected. The `.gdbinit` file also explains how to step through the 32-bit boot stub (`_start`), which runs before the CPU is in 64-bit mode.
+`rust-gdb` is GDB with pretty printers for Rust types. Plain `gdb` works too.
+
+The `.gdbinit` file in the repository attaches to QEMU and continues to
+`kmain`. GDB reads the file only if your own `~/.config/gdb/gdbinit` allows
+it:
+
+```gdbinit
+set auto-load safe-path /path/to/KidneyOS
+```
+
+To stop before `kmain`, use hardware breakpoints (`hbreak`), because GRUB
+loads the kernel after GDB attaches. The `.gdbinit` file explains how to step
+through the 32-bit boot stub.
 
 ## Bochs
 
-[Bochs](https://bochs.sourceforge.io) is a x86 emulator. (Note that it is a GUI program, meaning if you are building KidneyOS using Docker, you'll have to install it separately on your host system.) It has some, though not all, of the debugging features that GDB does, but it also has additional features which are more specific to OS development that GDB doesn't have. Some examples include:
-
-- It has an indicator which displays the current CPU mode.
-- You can dump sections of memory based on either physical or linear addresses.
-- It has windows for viewing the contents of the global and interrupt descriptor tables, and the memory page tables.
-
-KidneyOS is a 64-bit kernel, so Bochs must be built with x86-64 support (`./configure --enable-x86-64`); `bochsrc.txt` selects a CPU model with the features KidneyOS needs. You can run KidneyOS with Bochs by running:
+[Bochs](https://bochs.sourceforge.io) is an x86 emulator with a graphical
+debugger. It shows the CPU mode, the descriptor tables and the page tables,
+and it dumps memory by physical or linear address.
 
 ```sh
 make run-bochs
 ```
 
-The `bochs_break!` macro (which is defined in `shared/src/macros.rs`) may be of use when running KidneyOS with Bochs.
+Bochs must support x86-64 (`./configure --enable-x86-64`). The `bochs_break!`
+macro (`shared/src/macros.rs`) stops the emulator at that point in the code.
 
-## Code Coverage
-
-If you're writing tests and want to see which lines are being executed by the tests, the Makefile provides targets that help with this. To produce an HTML coverage report, run the following:
+## Code coverage
 
 ```sh
 make test report-coverage
 ```
 
-This will run the tests and produce a report at `build/coverage/index.html`.
+This runs the host tests and writes an HTML report to
+`build/coverage/index.html`.

@@ -1,9 +1,9 @@
 # Contributing to KidneyOS
 
-See the [book](docs/building.md) for how to set up a build environment. Once
-you have one, `make help` lists everything the Makefile can do.
+See [Building](docs/building.md) for how to set up a build environment.
+`make help` lists the Makefile's targets.
 
-## Before you start: install the git hooks
+## Git hooks
 
 ```sh
 make hooks
@@ -16,27 +16,44 @@ This points Git at the hooks in [`.githooks`](.githooks) (it sets
   runs `make check-fast`.
 - **commit-msg** checks the commit message format described below.
 
-If you really need to, `git commit --no-verify` skips both.
+`git commit --no-verify` skips both.
 
 ## Checks
 
-| Command           | What it runs                                                                   |
-| ----------------- | ------------------------------------------------------------------------------ |
+| Command | What it runs |
+| --- | --- |
 | `make check-fast` | `cargo fmt --check` (kernel and programs workspaces), shellcheck, mdsh, actionlint |
-| `make check`      | `check-fast`, plus building the user programs, clippy with `-D warnings` (both workspaces, tests included), the tests, and the ISO |
+| `make check` | `check-fast`, plus building the user programs, clippy with `-D warnings` (both workspaces, tests included), the tests, and the ISO |
 
-CI runs the same targets, so `make check` passing locally means CI should
-pass too. Use `make fmt` to fix formatting. Checks whose tool isn't installed
-(shellcheck, mdsh, actionlint) are skipped with a warning locally, but fail in
-CI; the Nix devShell has all of them.
+Each branch must pass the [full gate](docs/testing.md#the-full-gate), which
+adds boot tests to `make check`. Use `make fmt` to fix formatting. Checks
+whose tool isn't installed (shellcheck, mdsh, actionlint) are skipped with a
+warning locally, but fail in CI; the Nix devshell has all of them.
 
-Before sending changes that affect booting, also run `make run-qemu-ng` (or
-`make smoke-test`, which waits for the `kidney:/$` prompt without a terminal).
+## Documentation and comments
+
+These rules apply to the pages in `docs/`, the other Markdown files, and the
+comments in the code.
+
+- Describe what the code does now, in the present tense. Git keeps the
+  history.
+- Be short and precise. Don't repeat what the code or a name already says.
+- Give a reason only if a reader needs it to use or change the code safely.
+- Put each fact in one place, and link to it from other places.
+- Use full sentences and plain words. Use the same term for the same thing.
+- Change the documentation in the same commit as the code that it describes.
+
+Each page in `docs/` starts with a title and one or two sentences that say
+what the page covers. Use sentence case for the headings below the title. Add
+new pages to `docs/SUMMARY.md`, and check the result with `make docs-serve`.
+
+For the comments that `unsafe` code needs, see [Unsafe Code](docs/unsafe.md).
 
 ## Commit messages
 
-Every commit message is a single [Conventional Commits](https://www.conventionalcommits.org/)
-subject line, and nothing else:
+Every commit message is a single
+[Conventional Commits](https://www.conventionalcommits.org/) subject line, and
+nothing else:
 
 ```text
 fix(make): always rebuild user programs
@@ -56,7 +73,7 @@ by the hook.
 Keep each commit to one logical change, so that the subject line can describe
 all of it.
 
-## Layout
+## Repository layout
 
 - `kernel/`, `shared/`, `syscalls/`: the kernel's cargo workspace (root
   `Cargo.toml`); the kernel is built for `x86_64-unknown-none`.

@@ -1,56 +1,69 @@
 # Building
 
-In this section, we'll walk you through building a KidneyOS ISO from source on your computer.
+This page explains how to build a KidneyOS ISO and run it.
 
-## Creating a Build Environment
+## Get the source
 
-First, we need to prepare an environment with the necessary dependencies. There are multiple approaches you can take. (Your instructor may have provided guidance on which of these options to choose.) **After choosing _one_ of these methods and completing the steps, return to this page and proceed to the next section.**
+Clone the repository. If your instructor gave you another URL, use that one.
 
-- You can use a Nix devshell. This is the recommended approach. This method can only be used directly on `x86_64-linux` and `aarch64-linux` hosts (but you can still use it indirectly on other host systems via [WSL](https://learn.microsoft.com/en-us/windows/wsl) or a virtual machine). Once you've installed the [Nix package manager](https://nixos.org), we'll use it to create the build environment with a single command. Click [here](./building/nix.md) for instructions.
-- You can run the build tools inside a Docker container. This method is likely the simplest if you're familiar with Docker, but it comes with some overhead on MacOS and Windows, and can be somewhat awkward as graphical development tools can't be run inside Docker, so you'll have to install them manually on your host system. Click [here](./building/docker.md) for instructions.
-- You can install all the dependencies manually by using your package manager and building things from source when necessary. This method is not recommended as it is the most difficult and may result in build failures if you install different versions of tools than those used by KidneyOS maintainers. Click [here](./building/from-source.md) for instructions.
+```sh
+git clone https://github.com/lance1416/KidneyOS
+cd KidneyOS
+```
 
-## Building KidneyOS
+Run all the commands in this book from the root of the repository.
 
-Once you have a build environment ready, simply run:
+## Set up a build environment
+
+Choose **one** of these methods, complete its page, and then return here.
+
+| Method | Hosts | Notes |
+| --- | --- | --- |
+| [Nix](./building/nix.md) | Linux (x86-64 and ARM), or Windows with WSL | Recommended. One command installs every tool. |
+| [Docker](./building/docker.md) | Linux, macOS and Windows | QEMU runs on the host, so you install it separately. |
+| [From source](./building/from-source.md) | Linux (x86-64 and ARM), [macOS (Apple Silicon)](./building/macos.md), or Windows with WSL | You install each tool yourself. |
+
+## Build
 
 ```sh
 make
 ```
 
-...from within your build environment, at the root of the KidneyOS repository. This will compile the various pieces of KidneyOS, and produce an ISO at `build/kidneyos.iso`.
+This builds the kernel and the user programs, and writes the ISO to
+`build/kidneyos.iso`. `make help` lists all the targets and variables.
 
-## Running KidneyOS
-
-To run the ISO you've just built, run:
+## Run
 
 ```sh
-make run-qemu
+make run-qemu      # in a window
+make run-qemu-ng   # in the terminal; press Ctrl-A, then X, to quit
 ```
 
-There are two things to note here:
+Both commands first rebuild the ISO if a source file has changed. If you build
+with Docker, run `make` in the container and then `make run-qemu` on the host.
 
-1. If you're building KidneyOS with Docker, this command should be run on the host system, not in the container build environment.
-2. If you're building KidneyOS with any of the other methods, you don't have to run `make` first after modifying the source code. `make run-qemu` will also automatically rebuild the ISO if any of the KidneyOS source files have changed.
+KidneyOS uses `build/disk.img` as its disk. `make reset-disk` restores the
+original contents.
 
-## Testing
+## Build options
 
-[Testing](./testing.md) describes every kind of test, the full set that each branch must pass, and how to add a test. In short:
+Pass these variables to `make`, for example
+`make run-qemu-ng KIDNEYOS_INIT=bss`.
 
-`make test` runs the unit tests, as x86-64 Linux programs (so only on x86-64 Linux, natively, or with QEMU's user-mode emulation in the Nix devshell on `aarch64-linux`).
+| Variable | Effect |
+| --- | --- |
+| `PROFILE=release` | Builds the kernel with optimizations. The default is `dev`. |
+| `KIDNEYOS_INIT=<name>,...` | Chooses the user programs that the kernel starts. The default is `pipes`. |
+| `KIDNEYOS_TRACE_SYSCALLS=1` | Logs each system call with its arguments and its result. |
+| `KIDNEYOS_TEST=<name>` | Builds a [boot-time test](./testing.md#boot-time-tests). |
+| `SYSCALL_INSN=syscall` | Builds the user programs with the [`syscall` instruction](./syscalls.md#choosing-the-instruction). The default is `int`. |
+| `QEMU_DEBUG=<items>` | Logs QEMU events, for example `int,cpu_reset`. `qemu-system-x86_64 -d help` lists the items. |
+| `BOCHS_DISPLAY=<library>` | Chooses the display library of Bochs. |
 
-`make smoke-test` boots KidneyOS in QEMU and checks that it reads the disk, mounts the root file system, preempts threads, runs its init program (pipes) successfully, and gets to the shell prompt. `make smoke-programs` boots once for each of the other test programs, and checks their exit codes. `make ktest` boots a kernel that runs the kernel tests (tests of code that needs the hardware) and ends QEMU with their result. To boot with other programs, set `KIDNEYOS_INIT` to their names, separated by commas: for example, `make run-qemu-ng KIDNEYOS_INIT=bss`.
+Settings for your own machine, such as `CROSS_PREFIX` and `GRUB_MKRESCUE`, go
+in a file named `local.mk` in the root of the repository. Git ignores it.
 
-`make KIDNEYOS_TEST=pagefault smoke-test` builds a kernel that also makes a page fault on purpose, and checks that the page fault handler reports it (with the faulting address) and recovers.
+## Build this book
 
-`make KIDNEYOS_TEST=smep smoke-test` checks SMEP: the kernel turns it on at boot if the CPU has it, and then the kernel must not be able to run code from a user page. The test calls a `ret` in a user page, and passes only if that is a page fault (an instruction fetch) that panics.
-
-`make KIDNEYOS_TEST=smap smoke-test` checks SMAP the same way: with it on, the kernel can read and write user pages only in the user copies (`kernel/src/mem/user.rs`). The test reads a user page directly, and passes only if that is a page fault (a protection violation) that panics. QEMU runs with `-cpu Haswell,+rdrand,+smap`, since Haswell has SMEP but not SMAP.
-
-Three more tests boot with user programs that misbehave, and check that only they suffer: a program started after them must still run, and a kernel panic fails the test. `make KIDNEYOS_TEST=usergp smoke-test` raises general protection faults from user mode (`cli`, `hlt`, `int3` and a non-canonical address), `make KIDNEYOS_TEST=protfault smoke-test` makes protection faults on present pages (executing the stack and writing to a read-only mapping), and `make KIDNEYOS_TEST=badsyscall smoke-test` makes system calls with bad arguments and checks their results.
-
-One difference from Linux remains: `read`, `getdents` and `getrandom` check the whole buffer (up to 128 KiB) before they transfer anything, so a large count into a short buffer gives `EFAULT` instead of a short result. Pages of a mapping that are not faulted in yet also give `EFAULT` in system calls. Both change when the kernel faults in user pages during copies.
-
-`make PROFILE=release smoke-test` boots a kernel built with optimizations. The compiler relies on the kernel not having undefined behaviour (such as two `&mut` references to the same thing) much more when it optimizes, so this catches mistakes that a debug build still runs through.
-
-To see each system call that user programs make, with its arguments and its result, build with `KIDNEYOS_TRACE_SYSCALLS=1`: for example, `make run-qemu-ng KIDNEYOS_TRACE_SYSCALLS=1`. The default build doesn't trace.
+`make docs` writes the book to `build/docs`. `make docs-serve` serves it
+locally and rebuilds it after each change.

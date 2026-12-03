@@ -1,36 +1,71 @@
 # The File System Layer
 
-The kernel joins the mounted file systems into one tree. The code is in
-`kernel/src/fs/fs_manager/`:
+The kernel joins the mounted file systems into one tree. This page describes
+the layer that does so, the file systems, and the interface for a new one.
 
-- `mount.rs`: the mount table, the mounted file systems by id.
-- `manager.rs`: one mounted file system. It keeps the open files, the
-  references to inodes (open files, working directories, memory mappings),
-  and it checks the inode types before it calls the file system.
-- `dcache.rs`: the dentry cache, the directory entries that the kernel has
-  read. It changes only after the file system call succeeds.
-- `resolve.rs`: path resolution, with the resolver in `kernel/src/vfs/path.rs`.
-  It follows at most 40 symbolic links (then `ELOOP`), and `..` goes up out
-  of a mounted file system.
-- `open_file.rs`: open files and the operations on them.
+## Structure
 
-All of it is behind the `root_filesystem` sleep lock (see
-[Kernel Locking](./kernel-locking.md)). Pipes (`kernel/src/fs/pipe.rs`) take
-no file system lock.
+The code of the layer is in `kernel/src/fs/fs_manager/`:
+
+| File | Contents |
+| --- | --- |
+| `mount.rs` | The mount table |
+| `manager.rs` | One mounted file system: its open files and the references to its inodes |
+| `dcache.rs` | The directory entries that the kernel has read |
+| `resolve.rs` | Path resolution, with the resolver in `kernel/src/vfs/path.rs` |
+| `open_file.rs` | Open files and the operations on them |
+
+The `root_filesystem` sleep lock guards all of it (see
+[Kernel Locking](./kernel-locking.md)). Pipes (`kernel/src/fs/pipe.rs`) don't
+use this lock.
+
+A file that is unlinked while it is open or memory-mapped stays readable until
+the last reference to it is gone.
+
+## File systems
+
+The paths are relative to `kernel/src/`.
+
+| File system | Path | Access | Used by |
+| --- | --- | --- | --- |
+| TempFS | `vfs/tempfs.rs` | Read and write, in memory | The root file system, and `mount` |
+| FAT-16 and FAT-32 | `fs/fat/` | Read only | Host tests |
+| VSFS | `fs/vsfs/` | Read only | Host tests |
+
+The kernel can't mount a file system from a disk.
+
+`mount` needs an empty directory as its target. `unmount` gives `EBUSY` while
+a process uses the file system.
+
+## Adding a file system
+
+Implement one of the traits in `kernel/src/vfs/mod.rs`:
+
+- `SimpleFileSystem` identifies files by inode number. Most methods have a
+  default that returns `Error::Unsupported`, so you can implement them one at
+  a time.
+- `FileSystem` has a file handle type, for a file system that keeps state for
+  each open file. Every `SimpleFileSystem` is also a `FileSystem`.
+
+Methods return a `vfs::Error`, which the kernel converts to an `Errno`.
+`vfs/read_only_test.rs` has a host test that compares a file system with a
+directory on the host.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Mounted file systems | 256 |
+| Length of a file name | 255 bytes |
+| Length of the target of a symbolic link | 4095 bytes |
+| Symbolic links in one path | 40 (then `ELOOP`) |
+| Open files of one process | 1024 |
+| Contents of a pipe | 64 KiB. Writes of up to 4096 bytes are atomic. |
 
 ## Differences from Linux
-
-These system calls do less than on Linux, or give a different error:
 
 | Call | KidneyOS | Linux |
 | --- | --- | --- |
 | `rename` of a directory | Fails with `EPERM`. | Moves the directory. |
-| `rename` onto an existing name | Fails with `EEXIST`, unless both names are the same file. | Replaces the destination. |
-| `open` with `O_CREAT` of a symbolic link that leads nowhere | Fails with `EEXIST`. | Creates the target of the link. |
-
-Other errors follow Linux. For example, `link` of a directory gives `EPERM`,
-`open` of a directory with `O_CREAT` gives `EISDIR`, `symlink` with an empty
-target gives `ENOENT`, and `rmdir` of a mount point gives `EBUSY`.
-
-A file that is unlinked while it is open (or memory-mapped) stays readable
-until the last reference goes.
+| `rename` to an existing name | Fails with `EEXIST`, unless both names are the same file. | Replaces the destination. |
+| `open` with `O_CREATE` of a symbolic link whose target doesn't exist | Fails with `EEXIST`. | Creates the target. |

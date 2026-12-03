@@ -5,10 +5,12 @@ language = "en"
 
 [build]
 build-dir = "../build/docs"
-create-missing = true
+create-missing = false
 
 [rust]
 edition = "2024"
 
 [output.html]
-git-repository-url = "https://github.com/lance1416/KidneyOS/tree/main/docs"
+site-url = "/KidneyOS/"
+git-repository-url = "https://github.com/lance1416/KidneyOS"
+edit-url-template = "https://github.com/lance1416/KidneyOS/edit/main/docs/{path}"

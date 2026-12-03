@@ -1,8 +1,9 @@
 # Testing
 
-KidneyOS has four kinds of tests. Each one checks behaviour through a result
-that the test itself sets (an assertion, an exit code or an explicit marker),
-not through the kernel's debug output.
+This page describes the kinds of tests, the checks that each branch must pass,
+and how to add a test. Each test checks behaviour through a result that the
+test itself sets (an assertion, an exit code or an explicit marker), not
+through the kernel's debug output.
 
 | Kind | Runs | Use it for | Run with |
 | --- | --- | --- | --- |
@@ -11,8 +12,8 @@ not through the kernel's debug output.
 | Boot-time test | a whole boot, in QEMU | behaviour that needs a special boot: other init programs, an extra disk, something before the threads start | `make KIDNEYOS_TEST=<name> smoke-test` |
 | Program test | a user program as init, in QEMU | system calls and processes, as user programs see them | `make smoke-programs` |
 
-Prefer the first kind that can check what you want: a host test is the
-fastest and the easiest to debug, and a ktest needs one boot for all of them.
+Prefer the first kind that can check what you want: a host test is the fastest
+and the easiest to debug, and a ktest needs one boot for all of them.
 
 ## The full gate
 
@@ -23,11 +24,9 @@ branch must pass the full gate, which CI also runs
 ```sh
 make check
 git diff --exit-code   # the build changed no committed file
+make docs
 make smoke-test smoke-programs
-make KIDNEYOS_TEST=pagefault smoke-test   # and the same for usergp,
-                                          # protfault, badsyscall, sleep,
-                                          # printstorm, ata, sleeplock,
-                                          # smep and smap
+make KIDNEYOS_TEST=<name> smoke-test      # for each boot-time test below
 make PROFILE=release KIDNEYOS_TEST=smep smoke-test
 make PROFILE=release KIDNEYOS_TEST=smap smoke-test
 make SYSCALL_INSN=syscall smoke-programs  # the programs with `syscall`
@@ -35,6 +34,11 @@ make ktest
 make PROFILE=release smoke-test
 make PROFILE=release ktest
 ```
+
+`make smoke-test` boots the default kernel. It checks that the kernel reads
+the disk, mounts the root file system, preempts threads, runs its init program
+and shows the shell prompt. The release builds matter because the optimizer
+relies on the kernel having no undefined behaviour.
 
 The build generates some committed files, for example the C header of the
 system calls (`syscalls/include/kidneyos.h`). `git diff --exit-code` fails if
@@ -47,10 +51,13 @@ boot is in `build/smoke-test.log` (or `build/smoke-<program test>.log`).
 
 ## Host tests
 
-Host tests are ordinary Rust `#[test]` functions, in a `#[cfg(test)] mod
-tests` next to the code. `make test` runs them for every crate of the root
-workspace (except the system call stubs) as x86-64 Linux programs, with
-coverage instrumentation; `make report-coverage` then writes an HTML report.
+Host tests are ordinary Rust `#[test]` functions, in a
+`#[cfg(test)] mod tests` next to the code. `make test` runs them for every
+crate of the root workspace (except the system call stubs) as x86-64 Linux
+programs. They need an x86-64 Linux host, or the Nix devshell on
+`aarch64-linux`, which runs them with QEMU's user-mode emulation.
+`make report-coverage` writes a
+[coverage report](./useful-tools.md#code-coverage).
 
 To make code testable on the host, keep the logic apart from the hardware
 access: for example, the timer's `SleepQueue` decides which threads wake, and
@@ -58,12 +65,12 @@ only the timer interrupt handler that uses it touches the hardware. Modules
 that only make sense on the hardware are built with
 `#[cfg(target_os = "none")]`, so host tests can't use them.
 
-## Kernel tests (ktests)
+## Kernel tests
 
-A kernel test is a function that `kernel_test!` registers, in any module of the
-kernel crate:
+A kernel test is a function that `kernel_test!` registers, in any module of
+the kernel crate:
 
-```rust
+```rust,ignore
 kernel_test! {
     /// What it checks.
     fn timer_wakes_sleeper() {
@@ -83,8 +90,8 @@ kernel_test! {
   test in name order, in thread context with interrupts enabled. Then it ends
   QEMU with the success exit code.
 - A test fails by panicking. The panic ends QEMU at once with the failure exit
-  code, so the first failure ends the run. The log shows the name of the
-  test that was running (`ktest: <name> ...`).
+  code, so the first failure ends the run. The log shows the name of the test
+  that was running (`ktest: <name> ...`).
 - `make KIDNEYOS_TEST=ktest KIDNEYOS_KTEST_FILTER=<text> smoke-test` runs only
   the tests whose name (`kidneyos::module::path::name`) contains `<text>`. A
   filter that matches no test fails the run.
@@ -98,10 +105,24 @@ kernel_test! {
 The runner and the macro are in `kernel/src/ktest/mod.rs`. The linker script
 (`build-support/x86_64.ld`) collects the registered tests into one array.
 
-## Boot-time tests (`KIDNEYOS_TEST`)
+## Boot-time tests
 
-A boot-time test is a kernel built with `make KIDNEYOS_TEST=<name>`. To add
-one:
+A boot-time test is a kernel built with `make KIDNEYOS_TEST=<name>`:
+
+| Name | What it checks |
+| --- | --- |
+| `pagefault` | The handler reports a page fault in the kernel, and recovers from it. |
+| `usergp` | A general protection fault in user mode kills only its process. |
+| `protfault` | So does a protection fault on a present page. |
+| `badsyscall` | System calls with bad arguments fail with the correct errors. |
+| `sleep` | Sleeping threads wake in the correct order. |
+| `printstorm` | A thread, interrupt handlers and exception handlers can print at the same time. |
+| `ata` | The disk driver reads and writes a second disk. |
+| `sleeplock` | A thread that sleeps while it holds a spinlock panics (only in debug builds). |
+| `smep` | The kernel can't execute a user page. |
+| `smap` | The kernel can't read a user page outside the user-copy functions. |
+
+To add one:
 
 1. Add a branch for it to the `KIDNEYOS_TEST` chain in the `Makefile`, before
    the final `else`, and add its name to the error and help text. In the
@@ -109,8 +130,8 @@ one:
    - `SMOKE_EXPECT`: strings that must be in the serial output. `N*text` means
      at least `N` lines with `text`.
    - `SMOKE_EXIT := pass`, so that the test passes only when the kernel ends
-     QEMU with the success exit code (see below). New tests should use it.
-     A test that checks that the kernel panics uses `SMOKE_EXIT := fail`: it
+     QEMU with the success exit code (see below). New tests should use it. A
+     test that checks that the kernel panics uses `SMOKE_EXIT := fail`: it
      passes only on the failure exit code with all `SMOKE_EXPECT` strings.
    - `SMOKE_FATAL`: an extended regular expression that fails the test as soon
      as the output matches it. The default is a panic, a boot error or a
@@ -118,9 +139,10 @@ one:
    - `SMOKE_QEMU_FLAGS`: QEMU flags that only this test needs.
    - `override KIDNEYOS_INIT := ...`: the init programs, if the default
      (`pipes`) doesn't suit the test.
-2. Add one arm for it to the `match TEST` in `kmain` (`kernel/src/arch/x86_64/kmain.rs`),
-   and if it needs kernel threads, to the kernel thread list there.
-3. Add it to the full gate in this page and to the `smoke` job in
+2. Add one arm for it to the `match TEST` in `kmain`
+   (`kernel/src/arch/x86_64/kmain.rs`), and if it needs kernel threads, to the
+   kernel thread list there.
+3. Add it to the table in this section and to the `smoke` job in
    `.github/workflows/ci.yaml`.
 
 A kernel built with any `KIDNEYOS_TEST` ends QEMU with the failure exit code
@@ -138,10 +160,6 @@ and `build-support/qemu-smoke.bash` reads the exit code:
 | 33 | the kernel reported success |
 | 35 | the kernel reported a failure, or panicked |
 | other | QEMU stopped for another reason (for example a triple fault) |
-
-The smoke tests don't pass `-no-shutdown` to QEMU, because with it QEMU pauses
-instead of exiting. The `run-qemu` targets keep it (`QEMU_RUN_FLAGS`), so that
-the window stays open when you run KidneyOS yourself.
 
 ## Program tests
 
