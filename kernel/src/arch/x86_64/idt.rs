@@ -22,7 +22,7 @@ use core::{
     arch::{asm, global_asm},
     mem::{self, size_of},
     ptr,
-    sync::atomic::{AtomicPtr, AtomicU64, Ordering},
+    sync::atomic::{AtomicPtr, Ordering},
 };
 use kidneyos_shared::mem::USER_TOP;
 use kidneyos_shared::{eprintln, println};
@@ -249,13 +249,6 @@ pub unsafe fn init() {
     }
 }
 
-static TICKS: AtomicU64 = AtomicU64::new(0);
-
-/// The number of timer interrupts since boot.
-pub fn ticks() -> u64 {
-    TICKS.load(Ordering::Relaxed)
-}
-
 /// Handles a page fault on a kernel address. Returns false if it can't, which
 /// makes the page fault fatal.
 type PageFaultFixup = fn(cr2: u64, frame: &TrapFrame) -> bool;
@@ -352,10 +345,7 @@ fn irq(irq: u8) {
         return;
     }
     match irq {
-        0 => {
-            TICKS.fetch_add(1, Ordering::Relaxed);
-            timer::step_sys_clock();
-        }
+        0 => timer::step_sys_clock(),
         1 => keyboard::atkbd::on_keyboard_interrupt(),
         14 | 15 => ata_interrupt::on_ide_interrupt(irq),
         _ => {}

@@ -292,11 +292,11 @@ extern "C" fn preemption_test() -> i32 {
     let other = 1 - me;
     PREEMPTION_TEST_STARTED[me].store(true, Ordering::Relaxed);
 
-    let start = idt::ticks();
+    let start = timer::ticks();
     while !PREEMPTION_TEST_STARTED[other].load(Ordering::Relaxed) {
         spin_loop();
     }
-    let waited = idt::ticks() - start;
+    let waited = timer::ticks() - start;
 
     if waited > 0 {
         println!(
@@ -375,10 +375,10 @@ extern "C" fn printstorm_test() -> i32 {
     }
 
     // Wait for the handler to print the last scancodes.
-    let start = idt::ticks();
+    let start = timer::ticks();
     while atkbd::printed_scancodes() < PRINTSTORM_LINES {
         assert!(
-            idt::ticks() - start < PRINTSTORM_TIMEOUT_TICKS,
+            timer::ticks() - start < PRINTSTORM_TIMEOUT_TICKS,
             "printstorm: only {} of {PRINTSTORM_LINES} keyboard interrupts arrived",
             atkbd::printed_scancodes()
         );
@@ -404,11 +404,11 @@ const PS2_INPUT_FULL: u8 = 1 << 1;
 /// Waits until the keyboard interrupt handler has read the output buffer.
 /// Interrupts must be enabled.
 fn wait_for_keyboard_handler() {
-    let start = idt::ticks();
+    let start = timer::ticks();
     // SAFETY: Reading the status register changes nothing.
     while unsafe { inb(PS2_STATUS) } & PS2_OUTPUT_FULL != 0 {
         assert!(
-            idt::ticks() - start < PRINTSTORM_TIMEOUT_TICKS,
+            timer::ticks() - start < PRINTSTORM_TIMEOUT_TICKS,
             "printstorm: the keyboard handler did not read the last scancode"
         );
         spin_loop();
