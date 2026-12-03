@@ -23,7 +23,7 @@ pub fn cd(args: Vec<&str>) {
             cd_path = home_dir.to_string() + stripped;
         } else {
             let curr_path = process::current().pcb.lock().cwd.path.clone();
-            cd_path = curr_path + &new_path;
+            cd_path = curr_path + "/" + &new_path;
         }
 
         let ret = resolve_path(cd_path.clone());
@@ -77,4 +77,23 @@ fn resolve_path(path: String) -> Result<String, String> {
     }
 
     Ok(resolved_path)
+}
+
+kernel_test! {
+    /// A relative path starts at the working directory.
+    fn relative_path() {
+        let fs = root_filesystem();
+        let root = fs.lock().get_root().expect("the root is mounted");
+        for dir in ["/rush_cd", "/rush_cd/sub"] {
+            fs.lock().mkdir(root, dir).expect("the directory is new");
+        }
+        cd(alloc::vec!["/rush_cd"]);
+        cd(alloc::vec!["sub"]);
+        let path = process::current().pcb.lock().cwd.path.clone();
+        assert_eq!(path, "/rush_cd/sub");
+        cd(alloc::vec![]);
+        for dir in ["/rush_cd/sub", "/rush_cd"] {
+            fs.lock().rmdir(root, dir).expect("the directory is empty");
+        }
+    }
 }
