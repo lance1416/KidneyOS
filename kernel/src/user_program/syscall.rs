@@ -199,7 +199,7 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
             // The flags are ignored.
             let buf = UserSlice::<u8>::new(arg0, arg1).truncate(MAX_RANDOM);
             let mut data = vec![0; buf.len()];
-            let n = getrandom(&mut data);
+            let n = getrandom(&mut data).ok_or(Errno::ENOSYS)?;
             // The whole (truncated) buffer must be accessible, not only the part
             // that the call fills. Linux gives a short result instead of EFAULT.
             copy_to_user(buf, &data[..n])?;

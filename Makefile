@@ -323,6 +323,12 @@ PROGRAM_TESTS += syscall_insn
 PROGRAM_TEST_INIT_syscall_insn := syscall_insn
 PROGRAM_TEST_EXPECT_syscall_insn := 'Process 2 exited with code 0'
 
+# getrandom fails on a CPU without RDRAND.
+PROGRAM_TESTS += no_rdrand
+PROGRAM_TEST_INIT_no_rdrand := no_rdrand
+PROGRAM_TEST_EXPECT_no_rdrand := 'exited with code 0'
+PROGRAM_TEST_QEMU_FLAGS_no_rdrand := -cpu Haswell,-rdrand,+smap
+
 .PHONY: smoke-programs
 smoke-programs: $(DISK) $(RUST_PROGRAMS_DIR)/sse ## Run the program tests, each in its own boot
 	@# The sse test only tests something if the compiler used SSE.

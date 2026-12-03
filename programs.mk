@@ -33,7 +33,7 @@ PROGRAMS_CARGO_INPUTS := $(addprefix $(PROJECT_DIR)/programs/,Cargo.toml Cargo.l
 
 # The C and assembly programs.
 NATIVE_PROGRAMS_DIR := $(PROGRAMS_TARGET_DIR)/bin
-C_PROGRAMS := example_c basic mmap lazy_copy
+C_PROGRAMS := example_c basic mmap lazy_copy no_rdrand
 ASM_PROGRAMS := exit syscall_abi
 # -mstackrealign: the kernel aligns the stack for an entry point, but `_start` is
 # a C function, which expects a return address on it.
@@ -71,6 +71,7 @@ $(eval $(call c-program,example_c,example_c/main.c))
 $(eval $(call c-program,basic,fs/basic.c))
 $(eval $(call c-program,mmap,fs/mmap.c))
 $(eval $(call c-program,lazy_copy,fs/lazy_copy.c))
+$(eval $(call c-program,no_rdrand,no_rdrand/main.c))
 
 # $(call asm-program,NAME)
 define asm-program

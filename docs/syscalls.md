@@ -54,7 +54,7 @@ works as on Linux.
 | `0x9e` | `scheduler_yield()` | Linux's `sched_yield`. |
 | `0xa2` | `nanosleep(duration, remainder)` | Not implemented: gives `ENOSYS`. |
 | `0x109` | `clock_gettime(clock_id, timespec)` | Supports the realtime (0) and monotonic (1) clocks. |
-| `0x163` | `getrandom(buf, size, flags)` | |
+| `0x163` | `getrandom(buf, size, flags)` | Fails with `ENOSYS` if the CPU has no RDRAND. |
 | `0x200` | `spawn(path, argv, envp)` | Starts a program as a child process and returns its pid. Ignores `argv` and `envp`. |
 | `0x201` | `frames_in_use()` | Returns the number of physical frames in use, for leak tests. |
 
