@@ -438,6 +438,29 @@ fn chdir_errors_keep_the_working_directory() {
 }
 
 #[test]
+fn working_directory_path_has_no_links() {
+    let (mut root, cwd) = setup();
+    root.mkdir(cwd, "/a").unwrap();
+    root.mkdir(cwd, "/a/m").unwrap();
+    root.mount(cwd, "/a/m", TempFS::new()).unwrap();
+    root.mkdir(cwd, "/a/m/b").unwrap();
+    root.symlink(cwd, "/a/m/b", "/link").unwrap();
+    let mut wd = root.root_cwd().unwrap();
+    for (path, expected) in [
+        ("link", "/a/m/b"),
+        (".", "/a/m/b"),
+        ("..", "/a/m"),
+        ("..", "/a"),
+        ("/link/../b/", "/a/m/b"),
+        ("/..", "/"),
+    ] {
+        root.chdir(&mut wd, path).unwrap();
+        assert_eq!(wd.path, expected, "{path}");
+    }
+    root.release_cwd(wd);
+}
+
+#[test]
 fn removed_working_directory() {
     let (mut root, cwd) = setup();
     root.mkdir(cwd, "/dir").unwrap();

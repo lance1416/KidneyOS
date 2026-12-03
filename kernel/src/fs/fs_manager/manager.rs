@@ -37,6 +37,9 @@ pub(super) trait ManagedFileSystem: 'static + Send + Sync {
 
     /// The entry `name` of the directory `dir` (`..` gives the parent).
     fn lookup(&mut self, dir: INodeNum, name: &Path) -> Result<INodeNum>;
+    /// The parent of the directory `dir`, and the name of `dir` in it. `None` if
+    /// `dir` is the root or was removed.
+    fn parent_entry(&self, dir: INodeNum) -> Option<(INodeNum, &Path)>;
     /// Whether `inode` is a directory.
     fn is_directory(&self, inode: INodeNum) -> bool;
     /// If `inode` is a symbolic link, appends its target to `target` and
@@ -272,6 +275,12 @@ impl<F: 'static + FileSystem> ManagedFileSystem for FileSystemManager<F> {
                 .parent),
             _ => Ok(self.entry(dir, name)?.0),
         }
+    }
+
+    fn parent_entry(&self, dir: INodeNum) -> Option<(INodeNum, &Path)> {
+        let parent = self.directories.get(&dir)?.parent;
+        let entries = self.directories.get(&parent)?.entries.as_ref()?;
+        Some((parent, entries.name_of(dir)?))
     }
 
     fn is_directory(&self, inode: INodeNum) -> bool {

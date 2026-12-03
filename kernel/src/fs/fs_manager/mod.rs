@@ -17,7 +17,8 @@ pub use self::open_file::{Cwd, Mode, OpenFile, OpenFileId, SeekFrom};
 use self::mount::MountTable;
 use self::resolve::LastName;
 use crate::vfs::path::FollowLast;
-use crate::vfs::{Error, FileSystem, INodeNum, Path, Result};
+use crate::vfs::{Error, FileSystem, INodeNum, OwnedPath, Path, Result};
+use alloc::{format, vec};
 use core::sync::atomic::AtomicU64;
 
 /// All mounted file systems, as one tree.
@@ -163,36 +164,40 @@ impl RootFileSystem {
     /// Changes the working directory `cwd` to `path`. An error leaves `cwd`
     /// unchanged.
     pub fn chdir(&mut self, cwd: &mut Cwd, path: &Path) -> Result<()> {
-        let (fs_id, inode) = self.resolve(cwd.dir, path, FollowLast::Yes)?;
-        if !self.file_systems.get(fs_id).is_directory(inode) {
+        let dir = self.resolve(cwd.dir, path, FollowLast::Yes)?;
+        if !self.file_systems.get(dir.0).is_directory(dir.1) {
             return Err(Error::NotDirectory);
         }
-        self.increment_inode_ref_count(fs_id, inode);
-        let (prev_fs, prev_inode) = core::mem::replace(&mut cwd.dir, (fs_id, inode));
-        self.decrement_inode_ref_count(prev_fs, prev_inode);
-
-        if path.starts_with('/') {
-            cwd.path.clear();
+        if dir == cwd.dir {
+            // A removed working directory has no path, but stays usable.
+            return Ok(());
         }
-        for component in path.split('/') {
-            match component {
-                "" | "." => {}
-                ".." => match cwd.path.rfind('/') {
-                    Some(0) | None => cwd.path.truncate(1),
-                    Some(last_slash) => cwd.path.truncate(last_slash),
-                },
-                _ => {
-                    if !cwd.path.ends_with('/') {
-                        cwd.path.push('/');
-                    }
-                    cwd.path.push_str(component);
-                }
+        let path = self.path_of(dir)?;
+        self.increment_inode_ref_count(dir.0, dir.1);
+        let previous = core::mem::replace(cwd, Cwd { dir, path });
+        self.release_cwd(previous);
+        Ok(())
+    }
+
+    /// The absolute path to the directory `dir`, without symbolic links. Returns
+    /// [`Error::NotFound`] if the directory was removed.
+    fn path_of(&self, dir: FsLocation) -> Result<OwnedPath> {
+        let (mut fs_id, mut inode) = dir;
+        let mut names = vec![];
+        loop {
+            let fs = self.file_systems.get(fs_id);
+            if inode != fs.root() {
+                let (parent, name) = fs.parent_entry(inode).ok_or(Error::NotFound)?;
+                names.push(name);
+                inode = parent;
+            } else if let Some(mount_point) = fs.mount_point() {
+                (fs_id, inode) = mount_point;
+            } else {
+                break;
             }
         }
-        if cwd.path.is_empty() {
-            cwd.path.push('/');
-        }
-        Ok(())
+        names.reverse();
+        Ok(format!("/{}", names.join("/")))
     }
 
     pub fn mkdir(&mut self, cwd: FsLocation, path: &Path) -> Result<()> {

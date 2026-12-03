@@ -94,6 +94,12 @@ impl Entries {
         self.by_id.get(self.by_name.get(name)?)
     }
 
+    /// The first name of `inode`.
+    pub fn name_of(&self, inode: INodeNum) -> Option<&Path> {
+        let entry = self.by_id.values().find(|entry| entry.inode == inode)?;
+        Some(&entry.name)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.by_id.is_empty()
     }
