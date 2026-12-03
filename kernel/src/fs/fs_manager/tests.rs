@@ -495,8 +495,8 @@ fn dirents() {
     let dir = root.open(cwd, "/", Mode::ReadWrite).unwrap();
     let n = root.getdents(&dir, dirents.as_mut_bytes()).unwrap();
     let mut entries = parse_dirents(&dirents.as_bytes()[..n]);
-    // Seek back to the third entry: getdents goes on from there.
-    root.lseek(&dir, SeekFrom::Start, entries[2].1.offset)
+    // The offset of the second entry leads to the third one.
+    root.lseek(&dir, SeekFrom::Start, entries[1].1.offset)
         .unwrap();
     let n = root.getdents(&dir, dirents.as_mut_bytes()).unwrap();
     let rest = parse_dirents(&dirents.as_bytes()[..n]);
@@ -504,6 +504,9 @@ fn dirents() {
     let header = rest[0].1;
     assert_eq!(header.inode, entries[2].1.inode);
     assert_eq!(usize::from(header.reclen), n);
+    // The offset of the last entry leads to the end.
+    root.lseek(&dir, SeekFrom::Start, header.offset).unwrap();
+    assert_eq!(root.getdents(&dir, dirents.as_mut_bytes()), Ok(0));
     root.close(dir).unwrap();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let names: Vec<_> = entries

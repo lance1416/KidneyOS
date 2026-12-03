@@ -259,7 +259,7 @@ typedef struct Stat {
  */
 typedef struct Dirent {
   /**
-   * The offset of this entry, for `lseek` with `SEEK_SET`.
+   * The offset of the next entry, for `lseek` with `SEEK_SET`.
    */
   int64_t offset;
   uint32_t inode;

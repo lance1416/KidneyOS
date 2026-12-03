@@ -124,7 +124,7 @@ impl Entries {
             }
             let reclen = u16::try_from(length).map_err(|_| Error::NameTooLong)?;
             let header = UserDirentHeader {
-                offset: id.cast_signed(),
+                offset: (id + 1).cast_signed(),
                 inode: entry.inode,
                 reclen,
                 r#type: entry.r#type.to_u8(),

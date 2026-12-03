@@ -26,7 +26,7 @@ pub struct Stat {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Dirent {
-    /// The offset of this entry, for `lseek` with `SEEK_SET`.
+    /// The offset of the next entry, for `lseek` with `SEEK_SET`.
     pub offset: i64,
     pub inode: u32,
     /// The size of this entry in bytes, with its name.
