@@ -178,14 +178,16 @@ impl KernelAllocator {
 
     /// Frees frames that [`frame_alloc`](Self::frame_alloc) returned.
     ///
+    /// # Safety
+    ///
+    /// Nothing may use the frames afterwards.
+    ///
     /// # Panics
     ///
     /// If `ptr` isn't the start of frames that `frame_alloc` handed out.
-    pub fn frame_dealloc(&self, ptr: NonNull<u8>) {
-        // SAFETY: The frame allocator checks that `ptr` is the start of
-        // allocated frames.
-        // TODO: Make this an `unsafe fn`: the caller must not use the frames
-        // afterwards.
+    pub unsafe fn frame_dealloc(&self, ptr: NonNull<u8>) {
+        // SAFETY: Per the caller. The frame allocator checks that `ptr` is the
+        // start of allocated frames.
         self.with_subblocks(|subblocks| unsafe { subblocks.get_frame_allocator().dealloc(ptr) });
     }
 

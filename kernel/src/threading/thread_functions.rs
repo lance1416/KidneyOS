@@ -31,7 +31,8 @@ pub fn exit_thread(_exit_code: i32) -> ! {
 /// `dying_thread` must not be running: its page tables must not be loaded, and
 /// the current stack must not be its kernel stack.
 pub unsafe fn clean_up_thread(mut dying_thread: Box<ThreadControlBlock>) {
-    dying_thread.reap();
+    // SAFETY: Per the caller, the thread isn't running.
+    unsafe { dying_thread.reap() };
     let tid = dying_thread.tid;
     // This can free its page tables, which aren't loaded.
     drop(dying_thread);

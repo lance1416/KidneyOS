@@ -417,8 +417,12 @@ impl ThreadControlBlock {
         unsafe { self.kernel_stack.add(KERNEL_THREAD_STACK_SIZE) }
     }
 
-    /// Frees the kernel stack. The thread must be dying and not running.
-    pub fn reap(&mut self) {
+    /// Frees the kernel stack. The thread must be dying.
+    ///
+    /// # Safety
+    ///
+    /// The thread must not be running.
+    pub unsafe fn reap(&mut self) {
         assert_eq!(
             self.status,
             ThreadStatus::Dying,
@@ -432,7 +436,9 @@ impl ThreadControlBlock {
                 "only the kernel thread has no kernel stack of its own"
             );
         } else {
-            kernel_allocator().frame_dealloc(self.kernel_stack);
+            // SAFETY: Per the caller, the thread isn't running, and a dying
+            // thread doesn't run again. So nothing uses its stack.
+            unsafe { kernel_allocator().frame_dealloc(self.kernel_stack) };
             self.kernel_stack = NonNull::dangling();
         }
         self.kernel_stack_pointer = NonNull::dangling();
