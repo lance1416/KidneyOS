@@ -69,8 +69,10 @@ fn install(file: OpenFile) -> Result<usize, Errno> {
     let file = Arc::new(file);
     let result = process::current().pcb.lock().fds.insert(file.clone());
     // This closes the file if the insert failed.
-    put_file(file)?;
-    Ok(fd_result(result?))
+    let closed = put_file(file);
+    let fd = result?;
+    closed?;
+    Ok(fd_result(fd))
 }
 
 /// A new file descriptor as a system call result.
