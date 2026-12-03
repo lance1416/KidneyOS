@@ -167,13 +167,14 @@ impl Fat32Header {
     fn fat_size(&self) -> u32 {
         self.fat_size.into()
     }
-    fn fat_mirroring_enabled(&self) -> bool {
-        (u16::from(self.ext_flags) & (1 << 7)) != 0
-    }
+    /// The index of a FAT that is up to date.
     fn active_fat_index(&self) -> u32 {
-        if self.fat_mirroring_enabled() {
-            u32::from(self.ext_flags) & 0xf
+        let ext_flags = u32::from(self.ext_flags);
+        if ext_flags & (1 << 7) != 0 {
+            // Only this FAT is active.
+            ext_flags & 0xf
         } else {
+            // All FATs are the same.
             0
         }
     }
@@ -229,13 +230,12 @@ impl FatFS {
             FatType::Fat32
         };
         let disk_sectors_per_fat_sector = bytes_per_sector / BLOCK_SECTOR_SIZE_U32;
-        let mut fat_first_disk_sector = reserved_sector_count * disk_sectors_per_fat_sector;
-        if fat_type == FatType::Fat32 && !fat32_header.fat_mirroring_enabled() {
-            // Only one of the FATs is active.
-            fat_first_disk_sector += fat32_header.active_fat_index() * fat_size;
-        }
         // The size of one FAT, in disk sectors.
         let fat_disk_sector_count = fat_size * disk_sectors_per_fat_sector;
+        let mut fat_first_disk_sector = reserved_sector_count * disk_sectors_per_fat_sector;
+        if fat_type == FatType::Fat32 {
+            fat_first_disk_sector += fat32_header.active_fat_index() * fat_disk_sector_count;
+        }
         let fat = Fat::new(
             &mut block,
             cluster_count,
@@ -696,6 +696,46 @@ mod test {
     #[test]
     fn unaligned_reads_fat32() {
         unaligned_reads(FatType::Fat32);
+    }
+
+    /// The clusters in a [`fat32_image`]: the fewest that FAT-32 allows.
+    const CLUSTER_COUNT: u32 = 65525;
+    /// The FAT entry of the last cluster of a file.
+    const END: u32 = 0xFFF_FFFF;
+
+    /// The start of a FAT-32 volume with two FATs and 1024-byte sectors, up to
+    /// its first cluster, the empty root directory. Only the FAT `fat` has the
+    /// `entries`; the other one is empty.
+    fn fat32_image(ext_flags: u16, fat: usize, entries: &[(u32, u32)]) -> Vec<u8> {
+        const FAT_SECTORS: u32 = 256;
+        let mut image = vec![0; (1 + 2 * FAT_SECTORS as usize + 1) * 1024];
+        let mut set = |offset: usize, bytes: &[u8]| {
+            image[offset..offset + bytes.len()].copy_from_slice(bytes);
+        };
+        set(11, &1024u16.to_le_bytes()); // bytes per sector
+        set(13, &[1]); // sectors per cluster
+        set(14, &1u16.to_le_bytes()); // reserved sectors
+        set(16, &[2]); // FATs
+        set(32, &(1 + 2 * FAT_SECTORS + CLUSTER_COUNT).to_le_bytes()); // total sectors
+        set(36, &FAT_SECTORS.to_le_bytes());
+        set(40, &ext_flags.to_le_bytes());
+        set(44, &2u32.to_le_bytes()); // root cluster
+        set(510, &[0x55, 0xAA]);
+        for &(cluster, entry) in entries {
+            let fat_start = (1 + fat * FAT_SECTORS as usize) * 1024;
+            set(fat_start + 4 * cluster as usize, &entry.to_le_bytes());
+        }
+        image
+    }
+
+    #[test]
+    fn fat32_reads_the_active_fat() {
+        // Bits 0 to 3 give the active FAT only if bit 7 is set.
+        for (ext_flags, fat) in [(0, 0), (0x01, 0), (0x80, 0), (0x81, 1)] {
+            let image = fat32_image(ext_flags, fat, &[(2, END)]);
+            let result = FatFS::new(block_from_file(Cursor::new(image)));
+            assert_eq!(result.map(drop), Ok(()), "flags {ext_flags:#x}");
+        }
     }
 
     fn large_dir(r#type: FatType) {
