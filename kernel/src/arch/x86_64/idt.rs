@@ -343,6 +343,14 @@ pub(super) fn system_call(frame: &mut TrapFrame) {
 
 /// Handles IRQ `irq`: the timer, the keyboard or the disks.
 fn irq(irq: u8) {
+    if pic::is_spurious(irq) {
+        if irq == 15 {
+            // PIC2 raised it through IRQ 2 of PIC1, which isn't spurious.
+            // SAFETY: IRQ 2 is being handled.
+            unsafe { pic::send_eoi(2) };
+        }
+        return;
+    }
     match irq {
         0 => {
             TICKS.fetch_add(1, Ordering::Relaxed);
@@ -352,9 +360,7 @@ fn irq(irq: u8) {
         14 | 15 => ata_interrupt::on_ide_interrupt(irq),
         _ => {}
     }
-    // TODO: Don't acknowledge spurious IRQs 7 and 15 (15 only on the master
-    // PIC).
-    // SAFETY: This IRQ is being handled.
+    // SAFETY: This IRQ is being handled, and isn't spurious.
     unsafe { pic::send_eoi(irq) };
 
     // The timer preempts the running thread. A keyboard or disk interrupt can

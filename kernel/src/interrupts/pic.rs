@@ -27,6 +27,9 @@ unsafe fn out(port: u16, byte: u8) {
     unsafe { outb(port, byte) };
 }
 
+/// OCW3: the next read of the command port returns the IRQs in service.
+const OCW3_READ_IN_SERVICE: u8 = 0x0B;
+
 /// Initializes the PICs, with their IRQs at vectors `offset1..offset1 + 8`
 /// and `offset2..offset2 + 8`.
 ///
@@ -100,6 +103,23 @@ pub fn pit_count() -> u16 {
     }
 }
 
+/// Whether the interrupt of IRQ `irq` is spurious: its PIC had no IRQ for the
+/// CPU any more, and sent its last one (7 or 15).
+///
+/// Call it in the interrupt handler, before [`send_eoi`].
+pub fn is_spurious(irq: u8) -> bool {
+    let port = match irq {
+        7 => PIC1_CMD,
+        15 => PIC2_CMD,
+        _ => return false,
+    };
+    // SAFETY: Only reads the IRQs in service.
+    unsafe {
+        out(port, OCW3_READ_IN_SERVICE);
+        inb(port) & (1 << 7) == 0
+    }
+}
+
 /// Tells the PICs that IRQ `irq` has been handled.
 ///
 /// # Safety
@@ -120,4 +140,89 @@ pub unsafe fn send_eoi(irq: u8) {
 fn io_wait() {
     // SAFETY: Nothing uses port 0x80 (the POST code port).
     unsafe { outb(0x80, 0) };
+}
+
+#[cfg(target_os = "none")]
+mod ktests {
+    use super::{OCW3_READ_IN_SERVICE, PIC_EOI, PIC1_CMD, PIC2_CMD, inb, out, outb, send_eoi};
+    use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
+    use core::arch::asm;
+
+    /// The next read returns the pending IRQs.
+    const OCW3_READ_PENDING: u8 = 0x0A;
+    /// The next read puts the first pending IRQ in service, as the CPU does
+    /// when it takes an interrupt.
+    const OCW3_POLL: u8 = 0x0C;
+
+    fn read(port: u16, command: u8) -> u8 {
+        // SAFETY: The tests mask interrupts, and end the IRQs that a poll puts
+        // in service.
+        unsafe {
+            out(port, command);
+            inb(port)
+        }
+    }
+
+    fn wait_until_pending(port: u16, irqs: u8) {
+        while read(port, OCW3_READ_PENDING) & irqs == 0 {}
+    }
+
+    fn rtc_register(register: u8) -> u8 {
+        // SAFETY: The tests mask interrupts. Only the test uses the RTC's
+        // interrupt, whose flags a read can clear.
+        unsafe {
+            outb(0x70, register);
+            inb(0x71)
+        }
+    }
+
+    kernel_test! {
+        /// A spurious IRQ 7 doesn't end the IRQ that is in service.
+        fn spurious_irq_7_is_not_acknowledged() {
+            let _interrupts = hold_interrupts(IntrLevel::IntrOff);
+            wait_until_pending(PIC1_CMD, 1 << 0);
+            read(PIC1_CMD, OCW3_POLL);
+            assert_eq!(read(PIC1_CMD, OCW3_READ_IN_SERVICE), 1 << 0);
+            // SAFETY: The handler of IRQ 7, which no device has raised.
+            unsafe { asm!("int 0x27") };
+            let in_service = read(PIC1_CMD, OCW3_READ_IN_SERVICE);
+            // SAFETY: The poll put IRQ 0 in service.
+            unsafe { send_eoi(0) };
+            assert_eq!(in_service, 1 << 0);
+        }
+    }
+
+    kernel_test! {
+        /// A spurious IRQ 15 ends the IRQ of PIC1 that PIC2 raised, but not the
+        /// IRQ of PIC2 that is in service.
+        fn spurious_irq_15_is_acknowledged_on_pic1_only() {
+            const STATUS_B: u8 = 0x0B;
+            const STATUS_C: u8 = 0x0C;
+            const PERIODIC_INTERRUPT: u8 = 1 << 6;
+
+            let _interrupts = hold_interrupts(IntrLevel::IntrOff);
+            // Make the RTC raise IRQ 8, the first of PIC2.
+            rtc_register(STATUS_C);
+            let status_b = rtc_register(STATUS_B);
+            // SAFETY: `rtc_register` selected status register B.
+            unsafe { outb(0x71, status_b | PERIODIC_INTERRUPT) };
+            wait_until_pending(PIC2_CMD, 1 << 0);
+            rtc_register(STATUS_B);
+            // SAFETY: As above.
+            unsafe { outb(0x71, status_b) };
+
+            read(PIC1_CMD, OCW3_POLL);
+            read(PIC2_CMD, OCW3_POLL);
+            assert_ne!(read(PIC1_CMD, OCW3_READ_IN_SERVICE), 0);
+            assert_eq!(read(PIC2_CMD, OCW3_READ_IN_SERVICE), 1 << 0);
+            // SAFETY: The handler of IRQ 15, which no device has raised.
+            unsafe { asm!("int 0x2F") };
+            let in_service = [PIC1_CMD, PIC2_CMD].map(|port| read(port, OCW3_READ_IN_SERVICE));
+            // SAFETY: The poll put IRQ 8 in service, and the handler must have
+            // ended the IRQ of PIC1.
+            unsafe { out(PIC2_CMD, PIC_EOI) };
+            rtc_register(STATUS_C);
+            assert_eq!(in_service, [0, 1 << 0]);
+        }
+    }
 }
