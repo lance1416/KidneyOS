@@ -110,7 +110,7 @@ fn preprocess_args(args: Vec<&str>) -> Vec<String> {
 
     for arg in args {
         if arg.starts_with('-') {
-            if arg.len() > 2 {
+            if arg.len() > 2 && !arg.starts_with("--") {
                 for c in arg.chars().skip(1) {
                     new_args.push(format!("-{}", c).to_string());
                 }
@@ -123,4 +123,27 @@ fn preprocess_args(args: Vec<&str>) -> Vec<String> {
     }
 
     new_args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn options() {
+        for (args, expected) in [
+            (vec!["--all"], "Columns, files: All"),
+            (vec!["--almost-all"], "Columns, files: AlmostAll"),
+            (vec!["-la"], "Long, files: All"),
+            (vec!["-1", "-A", "dir"], "OneLine, files: AlmostAll"),
+        ] {
+            let config = LsConfig::from_args(args.clone()).to_string();
+            assert_eq!(
+                config,
+                format!("LsConfig {{ format: {expected} }}"),
+                "{args:?}"
+            );
+        }
+    }
 }
