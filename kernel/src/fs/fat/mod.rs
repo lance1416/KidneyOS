@@ -54,8 +54,8 @@ pub struct FatFS {
     /// The first disk sector of cluster 2, the first one.
     first_cluster_disk_sector: u32,
     fat: Fat,
-    /// The number of data clusters.
-    cluster_count: u32,
+    /// The end of the clusters, which start at 2.
+    cluster_end: u32,
     /// The files whose directory entries were read.
     file_info: BTreeMap<INodeNum, FatFileInfo>,
     /// The inodes of the empty files, by the position of their directory entry.
@@ -236,9 +236,12 @@ impl FatFS {
         if fat_type == FatType::Fat32 {
             fat_first_disk_sector += fat32_header.active_fat_index() * fat_disk_sector_count;
         }
+        let cluster_end = cluster_count
+            .checked_add(2)
+            .ok_or(Error::Corrupt("too many clusters"))?;
         let fat = Fat::new(
             &mut block,
-            cluster_count,
+            cluster_end,
             fat_type,
             fat_first_disk_sector..fat_first_disk_sector + fat_disk_sector_count,
         )?;
@@ -283,7 +286,7 @@ impl FatFS {
             disk_sectors_per_cluster,
             first_cluster_disk_sector,
             fat16_first_root_disk_sector,
-            cluster_count,
+            cluster_end,
             fat16_root_disk_sector_count,
         })
     }
@@ -311,10 +314,7 @@ impl FatFS {
             return Ok(inode);
         }
         let count = u32::try_from(self.empty_file_inodes.len()).map_err(|_| Error::NoSpace)?;
-        let inode = self
-            .cluster_count
-            .checked_add(count)
-            .ok_or(Error::NoSpace)?;
+        let inode = self.cluster_end.checked_add(count).ok_or(Error::NoSpace)?;
         self.empty_file_inodes.insert(position, inode);
         Ok(inode)
     }
@@ -350,7 +350,7 @@ impl SimpleFileSystem for FatFS {
         let mut entries = vec![];
         for entry in &fat_entries {
             let cluster = entry.info.inode;
-            if cluster >= self.cluster_count {
+            if cluster >= self.cluster_end {
                 return error!("file starts at invalid cluster");
             }
             let inode = if cluster == 0 {
@@ -736,6 +736,27 @@ mod test {
             let result = FatFS::new(block_from_file(Cursor::new(image)));
             assert_eq!(result.map(drop), Ok(()), "flags {ext_flags:#x}");
         }
+    }
+
+    #[test]
+    fn the_last_clusters_are_valid() {
+        let last = CLUSTER_COUNT + 1;
+        let mut image = fat32_image(0, 0, &[(2, END), (last - 1, last), (last, END)]);
+        // A file with the last two clusters, and an empty file.
+        let root = image.len() - 1024;
+        for (index, name, cluster) in [(0, b'A', last - 1), (1, b'B', 0)] {
+            let entry = &mut image[root + 32 * index..][..32];
+            entry[..11].copy_from_slice(b"           ");
+            entry[0] = name;
+            let cluster = cluster.to_le_bytes();
+            entry[20..22].copy_from_slice(&cluster[2..]);
+            entry[26..28].copy_from_slice(&cluster[..2]);
+        }
+        let mut fat = FatFS::new(block_from_file(Cursor::new(image))).unwrap();
+        let entries = fat.readdir(fat.root()).unwrap().to_sorted_vec();
+        assert_eq!(entries[0].inode, last - 1);
+        assert_eq!(fat.info(last - 1).unwrap().clusters, [last - 1, last]);
+        assert!(entries[1].inode > last);
     }
 
     fn large_dir(r#type: FatType) {

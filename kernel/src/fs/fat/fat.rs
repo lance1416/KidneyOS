@@ -8,8 +8,8 @@ use zerocopy::IntoBytes;
 pub struct Fat {
     r#type: FatType,
     data: Vec<u32>,
-    /// Clusters `2..cluster_count` are accepted.
-    cluster_count: u32,
+    /// The clusters are `2..cluster_end`.
+    cluster_end: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -34,7 +34,7 @@ impl Fat {
     /// Reads the FAT in `sectors` of `device`, and checks its entries.
     pub fn new(
         device: &mut Block,
-        cluster_count: u32,
+        cluster_end: u32,
         r#type: FatType,
         sectors: core::ops::Range<u32>,
     ) -> Result<Self> {
@@ -58,18 +58,18 @@ impl Fat {
 
         let fat_entry_count = u32::try_from(data.len()).expect("FAT length was computed from u32")
             * if r#type == FatType::Fat16 { 2 } else { 1 };
-        if fat_entry_count < cluster_count {
+        if fat_entry_count < cluster_end {
             return error!("FAT size is too small");
         }
         let fat = Self {
             data,
             r#type,
-            cluster_count,
+            cluster_end,
         };
         // The first two entries are reserved.
-        for i in 2..cluster_count {
+        for i in 2..cluster_end {
             if let FatEntry::HasNext(n) = fat.entry(i)
-                && (n < 2 || n >= cluster_count)
+                && (n < 2 || n >= cluster_end)
             {
                 return error!("invalid entry in FAT");
             }
@@ -82,7 +82,7 @@ impl Fat {
         if first_cluster == 0 {
             return Ok(vec![]);
         }
-        if first_cluster < 2 || first_cluster >= self.cluster_count {
+        if first_cluster < 2 || first_cluster >= self.cluster_end {
             return error!("file starts at invalid cluster");
         }
         let mut v = vec![first_cluster];
