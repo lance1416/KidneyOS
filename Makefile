@@ -85,6 +85,13 @@ SMOKE_EXPECT := 'KIDNEYOS_TEST=sleeplock: sleeping with a spinlock held' \
 	'sleeping while holding a spinlock (1 held)'
 SMOKE_FATAL := boot error|KIDNEYOS_TEST=sleeplock: failed
 SMOKE_EXIT := fail
+else ifeq ($(KIDNEYOS_TEST),masklock)
+# A kernel thread waits for a held spinlock with interrupts masked, and panics.
+override KIDNEYOS_INIT := exit
+SMOKE_EXPECT := 'KIDNEYOS_TEST=masklock: waiting for a held lock' \
+	'waiting for a spinlock with interrupts masked'
+SMOKE_FATAL := boot error|KIDNEYOS_TEST=masklock: failed
+SMOKE_EXIT := fail
 else ifeq ($(KIDNEYOS_TEST),smep)
 # The kernel calls code in a user page, and the page fault panics.
 override KIDNEYOS_INIT := exit
@@ -103,7 +110,7 @@ SMOKE_EXPECT := 'KIDNEYOS_TEST=smap: reading user memory' \
 SMOKE_FATAL := boot error|KIDNEYOS_TEST=smap: failed
 SMOKE_EXIT := fail
 else
-$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep, printstorm, ata, ktest, sleeplock, smep or smap))
+$(error Unknown KIDNEYOS_TEST: $(KIDNEYOS_TEST) (expected pagefault, usergp, protfault, badsyscall, sleep, printstorm, ata, ktest, sleeplock, masklock, smep or smap))
 endif
 
 KERNEL_TARGET := x86_64-unknown-none
@@ -139,7 +146,7 @@ help: ## Show this help
 	@echo
 	@echo 'Variables: PROFILE=dev|release, QEMU_DEBUG=<qemu -d items>,'
 	@echo '           BOCHS_DISPLAY=<bochs display_library>, KIDNEYOS_INIT=<program>[,<program>...],'
-	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm|ata|ktest|sleeplock|smep|smap,'
+	@echo '           KIDNEYOS_TEST=pagefault|usergp|protfault|badsyscall|sleep|printstorm|ata|ktest|sleeplock|masklock|smep|smap,'
 	@echo '           KIDNEYOS_KTEST_FILTER=<text>, KIDNEYOS_TRACE_SYSCALLS=1'
 
 .PHONY: iso

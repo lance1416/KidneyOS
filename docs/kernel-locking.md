@@ -50,6 +50,8 @@ This lock is a fair spinlock that leaves interrupts enabled.
 - Don't sleep while you hold it.
 - Never take it in an interrupt handler: if the interrupted thread holds it,
   the handler spins forever.
+- Don't wait for it with interrupts masked: the holder can't run, so the kernel
+  panics.
 
 ### Sleep locks
 

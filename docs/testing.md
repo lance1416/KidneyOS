@@ -119,6 +119,7 @@ A boot-time test is a kernel built with `make KIDNEYOS_TEST=<name>`:
 | `printstorm` | A thread, interrupt handlers and exception handlers can print at the same time. |
 | `ata` | The disk driver reads and writes a second disk. |
 | `sleeplock` | A thread that sleeps while it holds a spinlock panics (only in debug builds). |
+| `masklock` | A thread that waits for a `Mutex` with interrupts masked panics. |
 | `smep` | The kernel can't execute a user page. |
 | `smap` | The kernel can't read a user page outside the user-copy functions. |
 
