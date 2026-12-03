@@ -8,14 +8,12 @@ use core::sync::atomic::{AtomicI32, Ordering};
 /// A counting semaphore: [`acquire`](Self::acquire) takes one of `value`
 /// permits, sleeping until one is free, and [`post`](Self::post) adds one.
 ///
-/// Interrupt handlers may [`post`](Self::post) to it (it only wakes a thread);
-/// acquiring blocks, so only threads may do it.
+/// Interrupt handlers may [`post`](Self::post). Only threads may acquire.
 pub struct Semaphore {
     inner: Arc<SemaphoreInner>,
 }
 
-/// A permit taken from a [`Semaphore`], given back when it is dropped (or
-/// never, if it is [`forget`](Self::forget)-ed).
+/// A permit of a [`Semaphore`]. Dropping it gives the permit back.
 pub struct SemaphorePermit {
     forgotten: bool,
     inner: Arc<SemaphoreInner>,

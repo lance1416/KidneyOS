@@ -1,18 +1,11 @@
-//! Allocation of physical page frames from the memory reported by the
-//! bootloader.
+//! Allocation of physical page frames.
 
 use super::regions::{PhysRegion, RegionList, RegionListFull, largest_region};
 
 const FRAME_SIZE: u64 = super::PAGE_FRAME_SIZE as u64;
 
-/// Hands out physical page frames from a set of free regions, lowest address
-/// first.
-///
-/// This is meant for the kernel's own early allocations (page tables, stacks),
-/// which are never freed. Memory that should be managed by the frame allocator
-/// students implement is handed over as one contiguous region with
-/// [`take_largest`](Self::take_largest), since that interface only supports a
-/// single region.
+/// Allocates physical page frames from a set of free regions, the lowest address
+/// first. Frames can't be freed.
 #[derive(Clone, Debug, Default)]
 pub struct RegionFrameAllocator<const N: usize> {
     free: RegionList<N>,
@@ -25,7 +18,7 @@ impl<const N: usize> RegionFrameAllocator<N> {
         }
     }
 
-    /// Makes the whole frames within `region` available.
+    /// Adds the whole frames in `region`.
     pub fn add_region(&mut self, region: PhysRegion) -> Result<(), RegionListFull> {
         let start = region.start.next_multiple_of(FRAME_SIZE);
         let end = region.end - region.end % FRAME_SIZE;
@@ -35,8 +28,8 @@ impl<const N: usize> RegionFrameAllocator<N> {
         self.free.add(PhysRegion { start, end })
     }
 
-    /// Makes every frame that overlaps `region` unavailable, e.g. because the
-    /// kernel image or the bootloader's data is there.
+    /// Removes every frame that overlaps `region`, for example because the
+    /// kernel image is there.
     pub fn reserve(&mut self, region: PhysRegion) -> Result<(), RegionListFull> {
         let start = region.start - region.start % FRAME_SIZE;
         let end = region.end.saturating_add(FRAME_SIZE - 1);
@@ -44,7 +37,7 @@ impl<const N: usize> RegionFrameAllocator<N> {
         self.free.remove(PhysRegion { start, end })
     }
 
-    /// Allocates the lowest free frame that ends at or below `limit`, and
+    /// Allocates the lowest free frame, if it ends at or below `limit`, and
     /// returns its physical address.
     pub fn allocate_below(&mut self, limit: u64) -> Option<u64> {
         let frame = self
@@ -67,8 +60,8 @@ impl<const N: usize> RegionFrameAllocator<N> {
         self.allocate_below(u64::MAX)
     }
 
-    /// Removes the largest free region (the first one, if several are equally
-    /// large) and returns it.
+    /// Removes and returns the largest free region (the first, if several are
+    /// equally large).
     pub fn take_largest(&mut self) -> Option<PhysRegion> {
         let largest = largest_region(self.free.as_slice().iter().copied(), 0, u64::MAX)?;
         self.free.remove(largest).ok()?;

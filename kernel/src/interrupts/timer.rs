@@ -1,5 +1,4 @@
-//! The timer tick count, and sleeping until a tick: the timer interrupt
-//! wakes the threads whose time has come.
+//! The timer tick count, and sleeping until a tick.
 
 use super::mutex_irq::SpinLockIrq;
 use crate::threading::current_tid;
@@ -9,25 +8,24 @@ use alloc::collections::BTreeSet;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
-// PIT generates 3579545 / 3 Hz input signal which we wait to receive 0xffff (65535) of before sending a timer interrupt.
-// This gives us an interval of 0xffff * 3 / 3579545 seconds between each timer interrupt
-// https://wiki.osdev.org/Programmable_Interval_Timer
+/// The time between timer interrupts. The PIT's clock runs at 3579545 / 3 Hz,
+/// and it interrupts every 0xffff cycles (see
+/// <https://wiki.osdev.org/Programmable_Interval_Timer>).
 pub const TIMER_INTERRUPT_INTERVAL: Duration =
     Duration::from_micros((10u64).pow(6) * 0xffff * 3 / 3579545);
 
 /// The number of timer interrupts since boot.
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
-/// The threads sleeping until a tick. The timer interrupt takes it, so it is
-/// a `SpinLockIrq`.
+/// The threads that sleep until a tick.
 static SLEEPERS: SpinLockIrq<SleepQueue> = SpinLockIrq::new(SleepQueue::new());
 
-/// Counts a timer interrupt, and wakes the threads whose time has come. Only
-/// the timer interrupt handler calls it.
+/// Counts a timer interrupt, and wakes the threads whose deadline has come.
+/// Only the timer interrupt handler calls it.
 pub fn step_sys_clock() {
     let now = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
     loop {
-        // Not `while let`, which would hold the lock while waking.
+        // `while let` would hold the lock while it wakes the thread.
         let expired = SLEEPERS.lock().pop_expired(now);
         let Some(tid) = expired else { break };
         thread_wakeup(tid);
@@ -41,8 +39,7 @@ pub fn ticks() -> u64 {
 
 /// Blocks the running thread until the tick count reaches `deadline`.
 ///
-/// Thread context only, with interrupts enabled (so not in an interrupt
-/// handler, which runs with them masked): the timer interrupt must come.
+/// Call it in thread context with interrupts enabled.
 pub fn sleep_until(deadline: u64) {
     debug_assert_eq!(
         super::intr_get_level(),
@@ -56,8 +53,8 @@ pub fn sleep_until(deadline: u64) {
     let me = current_tid();
     loop {
         {
-            // With interrupts masked, the tick can't pass between the check
-            // and joining the queue.
+            // Interrupts are masked, so no tick comes between the check and
+            // the insertion.
             let mut sleepers = SLEEPERS.lock();
             if ticks() >= deadline {
                 // Still queued if this thread woke for another reason.
@@ -66,20 +63,16 @@ pub fn sleep_until(deadline: u64) {
             }
             sleepers.insert(deadline, me);
         }
-        // The timer's wakeup may come before this thread sleeps; then this
-        // returns at once (see `thread_sleep`).
+        // Returns at once if the wakeup has already come.
         thread_sleep();
     }
 }
 
-/// A wakeup that the timer interrupt gives thread `tid` (with
-/// [`thread_wakeup`]) when the tick count reaches `deadline`. Dropping it
-/// cancels the wakeup if it hasn't happened yet, so no path can forget to.
+/// A pending timer wakeup of thread `tid` at tick `deadline`. Dropping it
+/// cancels the wakeup.
 ///
-/// For timed waits, which arm it before they sleep on something else; see
-/// `WaitQueue::wait_until_timeout`. Never take `SLEEPERS` while you hold a
-/// `WaitQueue`'s waiters lock, or the other way around: arm and drop this
-/// with no other lock held.
+/// Timed waits arm it before they sleep on something else (see
+/// `WaitQueue::wait_until_timeout`). Arm and drop it with no other lock held.
 #[must_use = "dropping the guard cancels the wakeup"]
 pub(crate) struct TimedWakeup {
     deadline: u64,
@@ -100,24 +93,21 @@ impl Drop for TimedWakeup {
     }
 }
 
-/// Whether thread `tid` waits for a timer wakeup. For kernel tests.
+/// Whether thread `tid` is in the sleep queue.
 #[cfg(target_os = "none")]
 pub(crate) fn is_sleeping(tid: Tid) -> bool {
     SLEEPERS.lock().contains_thread(tid)
 }
 
-/// The tick count at which `duration` from now is over: the ticks it
-/// covers, rounded up, plus one, since the current tick is already partly
-/// over.
+/// The tick count at which `duration` from now is over. It counts one extra
+/// tick, since the current one is partly over.
 pub(crate) fn deadline_after(duration: Duration) -> u64 {
     ticks().saturating_add(ticks_for(duration).saturating_add(1))
 }
 
 /// Blocks the running thread for at least `duration`.
 ///
-/// It sleeps in whole ticks (about 55 ms each, see
-/// [`TIMER_INTERRUPT_INTERVAL`]): the ones `duration` covers, rounded up, plus
-/// one, since the current tick is already partly over.
+/// It sleeps in whole ticks (see [`deadline_after`]).
 pub fn sleep(duration: Duration) {
     if !duration.is_zero() {
         sleep_until(deadline_after(duration));
@@ -132,13 +122,11 @@ fn ticks_for(duration: Duration) -> u64 {
     u64::try_from(ticks).unwrap_or(u64::MAX)
 }
 
-/// Threads sleeping until a deadline (a tick count), in deadline order. It
-/// doesn't block or wake anything itself, so that it can be tested on the
-/// host.
+/// Sleeping threads, in deadline order. It doesn't block or wake threads, so
+/// host tests can use it.
 #[derive(Debug, Default)]
 pub struct SleepQueue {
-    /// (deadline, thread), so that the earliest deadline comes first. Threads
-    /// with the same deadline come in tid order.
+    /// (deadline, thread), so that the earliest deadline comes first.
     sleepers: BTreeSet<(u64, Tid)>,
 }
 
@@ -175,10 +163,8 @@ impl SleepQueue {
     }
 }
 
-/// `KIDNEYOS_TEST=sleep`: two kernel threads sleep for different times and
-/// must wake in deadline order. The long sleeper starts first, so only the
-/// sleep queue (not the order the threads went to sleep in) puts the short
-/// one first.
+/// `KIDNEYOS_TEST=sleep`: two kernel threads sleep for different times, and
+/// must wake in deadline order. The long sleeper starts first.
 #[cfg(not(test))]
 pub mod sleep_test {
     use super::{sleep, ticks, ticks_for};
@@ -212,7 +198,7 @@ pub mod sleep_test {
             FAILED.store(true, Ordering::Relaxed);
         }
 
-        // Don't interleave with what other threads print.
+        // Keep the lines below together.
         intr_disable();
         println!(
             "KIDNEYOS_TEST=sleep: the {name} sleeper woke after {slept} ticks, in place {place}"

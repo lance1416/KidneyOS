@@ -1,51 +1,37 @@
-//! Four-level (x86_64 long mode) page tables.
+//! Four-level page tables (see <https://wiki.osdev.org/Paging#64-Bit_Paging>).
 //!
-//! https://wiki.osdev.org/Paging#64-Bit_Paging
+//! - Functions that take `write` and `user` make writable pages non-executable,
+//!   and read-only pages executable (W^X). The `*_flags` functions take
+//!   [`PageFlags`].
+//! - Address spaces share the kernel half (PML4 entries 256..512), see
+//!   [`PageManager::share_kernel_half`].
+//! - Kernel pages in the kernel half are global: if CR4.PGE is on, a CR3 load
+//!   doesn't flush them from the TLB, so a change to one needs an `invlpg`.
+//! - A page can own its frame, see [`PageManager::map_owned`].
 //!
-//! The page tables are unit tested on the (x86_64 Linux) test host: only
-//! [`PageManager::load`] and [`PageManager::is_loaded`] touch the CPU, which
-//! the tests mustn't call, and dropping only checks that the page tables
-//! aren't loaded in the kernel.
-//!
-//! - Pages can be non-executable (the NX bit). `map`, `map_range` and friends,
-//!   which only take `write` and `user`, map writable pages as non-executable
-//!   and read-only pages as executable ("W^X"); the `*_flags` variants take
-//!   explicit [`PageFlags`].
-//! - Huge pages are 2MiB, and need both addresses to be 2MiB aligned.
-//! - [`PageManager::can_access`] rejects user accesses at or above [`USER_TOP`]
-//!   and non-canonical addresses before looking at the page tables.
-//! - Address spaces share the kernel's half (PML4 entries 256..512) with the
-//!   kernel's page tables, see [`PageManager::share_kernel_half`].
-//! - Pages in the kernel's half that aren't user pages are global (the G
-//!   bit): with CR4.PGE on, a CR3 load doesn't flush them from the TLB, so a
-//!   change to one needs an `invlpg`. User pages are never global.
-//!
-//! - A page can own its frame ([`PageManager::map_owned`]): [`PageManager::unmap`]
-//!   and dropping the PageManager then free the frame with its allocator.
-//!   Pages mapped with `map` and friends don't own their frames.
-//!
-//! Addresses can be passed as `u64` or `usize` (see [`Address`]).
+//! Host tests can use everything except [`PageManager::load`] and
+//! [`PageManager::is_loaded`].
 
 use core::{
     alloc::{Allocator, Layout},
     ptr::NonNull,
 };
 
-/// Size of a page (and of a page table).
+/// The size of a page, and of a page table.
 pub const PAGE_SIZE: u64 = 0x1000;
-/// Size of a huge page, mapped by a page directory entry.
+/// The size of a huge page.
 pub const HUGE_PAGE_SIZE: u64 = 0x20_0000;
-/// Exclusive upper bound of user virtual addresses: the end of the lower,
-/// canonical half of the address space.
+/// The exclusive upper bound of user addresses: the end of the lower canonical
+/// half.
 pub const USER_TOP: u64 = 0x0000_8000_0000_0000;
 
 const ENTRIES: usize = 512;
-/// The PML4 entries of the kernel's half of the address space.
+/// The PML4 entries of the kernel half.
 const KERNEL_HALF: core::ops::Range<usize> = 256..512;
-/// The first address of the kernel's half (PML4 entry 256).
+/// The first address of the kernel half.
 const KERNEL_HALF_START: u64 = 0xFFFF_8000_0000_0000;
 
-/// An address: `u64`, or `usize` (which is at most 64 bits wide).
+/// An address, as `u64` or `usize`.
 pub trait Address: Copy {
     fn to_u64(self) -> u64;
 }
@@ -65,8 +51,8 @@ const TABLE_LAYOUT: Layout = Layout::new::<PageTable>();
 /// The layout of a frame that a page owns (see [`PageManager::map_owned`]).
 pub const FRAME_LAYOUT: Layout = TABLE_LAYOUT;
 
-/// Whether `addr` is canonical, i.e. bits 63..47 are all equal. Using a
-/// non-canonical address faults with #GP (not #PF).
+/// Whether `addr` is canonical: bits 47 to 63 are equal. An access to a
+/// non-canonical address raises #GP, not #PF.
 pub const fn is_canonical(addr: u64) -> bool {
     let top = addr >> 47;
     top == 0 || top == 0x1_FFFF
@@ -91,7 +77,7 @@ pub struct PageFlags {
 }
 
 impl PageFlags {
-    /// `write` and `user` as given; executable iff not writable.
+    /// Executable if not writable.
     pub const fn w_xor_x(write: bool, user: bool) -> Self {
         Self {
             write,
@@ -110,13 +96,13 @@ impl PageTableEntry {
     const PRESENT: u64 = 1 << 0;
     const WRITABLE: u64 = 1 << 1;
     const USER: u64 = 1 << 2;
-    /// In a PDPT or PD entry: maps a huge page instead of pointing to a table.
+    /// In a PDPT or PD entry: it maps a huge page, and doesn't point to a table.
     const HUGE: u64 = 1 << 7;
     /// In an entry that maps a page: the page is global (see the module
     /// documentation).
     const GLOBAL: u64 = 1 << 8;
-    /// Ignored by the MMU (available to software): the frame of this page
-    /// belongs to the PageManager, which frees it.
+    /// The page owns its frame (see [`PageManager::map_owned`]). The CPU
+    /// ignores this bit.
     const OWNED: u64 = 1 << 9;
     const NO_EXECUTE: u64 = 1 << 63;
     const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
@@ -138,8 +124,8 @@ impl PageTableEntry {
         Self(bits)
     }
 
-    /// The entry that maps the page at `virt` to `addr`: global if it is a
-    /// kernel page in the kernel's half.
+    /// An entry that maps the page at `virt` to `addr`. It is global for a
+    /// kernel page in the kernel half.
     const fn leaf(addr: u64, flags: PageFlags, huge: bool, virt: u64) -> Self {
         let entry = Self::new(addr, flags, huge);
         if virt >= KERNEL_HALF_START && !flags.user {
@@ -169,14 +155,12 @@ impl PageTableEntry {
         self.0 & Self::HUGE != 0
     }
 
-    /// Whether the page is global (only meaningful in an entry that maps a
-    /// page).
+    /// Whether the page is global. Only for an entry that maps a page.
     pub const fn global(self) -> bool {
         self.0 & Self::GLOBAL != 0
     }
 
-    /// Whether the frame of this page belongs to the PageManager (see
-    /// [`PageManager::map_owned`]).
+    /// Whether the page owns its frame (see [`PageManager::map_owned`]).
     pub const fn owned(self) -> bool {
         self.0 & Self::OWNED != 0
     }
@@ -185,7 +169,7 @@ impl PageTableEntry {
         self.0 & Self::NO_EXECUTE == 0
     }
 
-    /// The physical address of the next level's table or of the page.
+    /// The physical address of the next table or of the page.
     pub const fn addr(self) -> u64 {
         self.0 & Self::ADDR_MASK
     }
@@ -197,29 +181,28 @@ struct PageTable([PageTableEntry; ENTRIES]);
 /// The result of a successful page table walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Translation {
-    /// Physical address the virtual address maps to.
+    /// The physical address.
     pub phys: u64,
-    /// What every level allows, like the MMU combines them.
+    /// The accesses that every level allows.
     pub flags: PageFlags,
-    /// Whether it is mapped by a huge page.
+    /// Whether a huge page maps it.
     pub huge: bool,
     /// Whether the page is global (see the module documentation).
     pub global: bool,
 }
 
-/// Wraps the four levels of page tables of one address space.
+/// The page tables of one address space.
 ///
-/// Page tables are allocated with `alloc`; a table the allocator returns at
-/// address `a` must be at physical address `a - phys_to_alloc_addr_offset`,
-/// and every physical table address `p` must be accessible at
-/// `p + phys_to_alloc_addr_offset`.
+/// `alloc` allocates them. The table at physical address `p` must be accessible
+/// at `p + phys_to_alloc_addr_offset`, which is also the address that `alloc`
+/// returns for it.
 #[derive(Debug)]
 pub struct PageManager<A: Allocator> {
     root: NonNull<PageTable>,
     alloc: A,
     phys_to_alloc_addr_offset: usize,
-    /// Whether the kernel half's tables belong to another PageManager, and so
-    /// must not be freed or changed through this one.
+    /// Whether the tables of the kernel half belong to another PageManager. This
+    /// one then must not change or free them.
     shares_kernel_half: bool,
 }
 
@@ -242,7 +225,7 @@ impl<A: Allocator> PageManager<A> {
     ) -> Self {
         let mut res = Self::new_in(alloc, phys_to_alloc_addr_offset);
         for range in mapping_ranges {
-            // SAFETY: res has not been loaded yet.
+            // SAFETY: `res` isn't loaded.
             unsafe {
                 res.map_range_flags(range.phys_start, range.virt_start, range.len, range.flags());
             }
@@ -250,41 +233,37 @@ impl<A: Allocator> PageManager<A> {
         res
     }
 
-    /// Physical address of the PML4, as loaded into cr3.
+    /// The physical address of the PML4, for CR3.
     pub fn root_phys(&self) -> u64 {
         self.phys_of(self.root)
     }
 
-    /// Loads these page tables into cr3.
+    /// Loads these page tables into CR3.
     ///
     /// # Safety
     ///
-    /// Swapping from the previously loaded page tables to these must not cause
-    /// any existing pointers (including the stack, the code being run and the
-    /// descriptor tables) to refer to anything they shouldn't.
+    /// Everything in use (such as the stack, the running code and the descriptor
+    /// tables) must be mapped in these page tables as it was before.
     pub unsafe fn load(&self) {
-        // SAFETY: The root is a valid PML4, and the caller guarantees that
-        // switching to it is sound.
+        // SAFETY: The root is a valid PML4, and the rest is per the caller.
         unsafe { core::arch::asm!("mov cr3, {}", in(reg) self.root_phys(), options(nostack)) };
     }
 
     /// Returns whether these page tables are loaded.
     pub fn is_loaded(&self) -> bool {
         let cr3: u64;
-        // SAFETY: Reading cr3 has no side effects.
+        // SAFETY: Only reads CR3.
         unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack)) };
         cr3 & PageTableEntry::ADDR_MASK == self.root_phys()
     }
 
-    /// Maps the page at `virt_addr` to the frame at `phys_addr`; both must be
-    /// `PAGE_SIZE` aligned. Writable pages are not executable, read-only pages
-    /// are (see [`PageFlags::w_xor_x`]).
+    /// Maps the page at `virt_addr` to the frame at `phys_addr`. Both must be
+    /// `PAGE_SIZE` aligned. The page is executable if it isn't writable.
     ///
     /// # Safety
     ///
-    /// Adding this mapping must not cause any existing pointers to refer to
-    /// anything they shouldn't. If these page tables are loaded, the caller is
-    /// responsible for the TLB.
+    /// The mapping must not change what any existing pointer refers to. If these
+    /// page tables are loaded, the caller must flush the TLB where needed.
     pub unsafe fn map(
         &mut self,
         phys_addr: impl Address,
@@ -292,7 +271,7 @@ impl<A: Allocator> PageManager<A> {
         write: bool,
         user: bool,
     ) {
-        // SAFETY: The same requirements, which the caller upholds.
+        // SAFETY: Per the caller.
         unsafe { self.map_flags(phys_addr, virt_addr, PageFlags::w_xor_x(write, user)) };
     }
 
@@ -300,7 +279,7 @@ impl<A: Allocator> PageManager<A> {
     ///
     /// # Safety
     ///
-    /// Same as `map`.
+    /// As for [`map`](Self::map).
     pub unsafe fn map_flags(
         &mut self,
         phys_addr: impl Address,
@@ -316,7 +295,7 @@ impl<A: Allocator> PageManager<A> {
         let pd = self.next_table(pdpt, l3, flags, virt_addr);
         let pt = self.next_table(pd, l2, flags, virt_addr);
 
-        // SAFETY: Page tables are only reachable through this PageManager.
+        // SAFETY: Only this PageManager accesses its page tables.
         let entry = unsafe { &mut (*pt.as_ptr()).0[l1] };
         assert!(
             !entry.present(),
@@ -325,24 +304,21 @@ impl<A: Allocator> PageManager<A> {
         *entry = PageTableEntry::leaf(phys_addr, flags, false, virt_addr);
     }
 
-    /// Allocates a frame for [`map_owned`](Self::map_owned) with this
-    /// PageManager's allocator. Its contents are undefined. Returns `None` if
-    /// the allocator is out of memory.
+    /// Allocates a frame for [`map_owned`](Self::map_owned), with undefined
+    /// contents. Returns `None` if there is no memory.
     pub fn allocate_frame(&self) -> Option<NonNull<u8>> {
         self.alloc.allocate(FRAME_LAYOUT).ok().map(NonNull::cast)
     }
 
-    /// Like [`map_flags`](Self::map_flags), but `frame` is the address the
-    /// allocator returned for the frame (not its physical address), and the
-    /// page owns the frame from now on: [`unmap`](Self::unmap) and dropping
-    /// this PageManager free it with this PageManager's allocator.
+    /// Like [`map_flags`](Self::map_flags), but the page owns its frame:
+    /// [`unmap`](Self::unmap) and dropping this PageManager free it. `frame` is
+    /// the address that the allocator returned, not the physical address.
     ///
     /// # Safety
     ///
-    /// Same as `map`. Also, `frame` must have been allocated with
-    /// [`FRAME_LAYOUT`] by this PageManager's allocator (or by one that it can
-    /// deallocate from, see [`Allocator`]), and nothing else may use or free
-    /// it afterwards, except through this mapping.
+    /// As for [`map`](Self::map). `frame` must come from this PageManager's
+    /// allocator (or from one whose memory it can free), with [`FRAME_LAYOUT`].
+    /// Afterwards, nothing may use or free it, except through this mapping.
     pub unsafe fn map_owned(
         &mut self,
         frame: NonNull<u8>,
@@ -350,20 +326,18 @@ impl<A: Allocator> PageManager<A> {
         flags: PageFlags,
     ) {
         let phys_addr = self.phys_of(frame.cast());
-        // SAFETY: The caller upholds `map_flags`'s requirements.
+        // SAFETY: Per the caller.
         unsafe { self.map_flags(phys_addr, virt_addr, flags) };
         let entry = self
             .leaf_entry(virt_addr.to_u64())
             .expect("the page was just mapped");
-        // SAFETY: Page tables are only reachable through this PageManager.
+        // SAFETY: Only this PageManager accesses its page tables.
         unsafe { (*entry.as_ptr()).0 |= PageTableEntry::OWNED };
     }
 
-    /// Removes the mapping of the page at `virt_addr`, which must be
-    /// `PAGE_SIZE` aligned, and frees its frame if the page owns it (see
-    /// [`map_owned`](Self::map_owned)). Returns whether the page was mapped.
-    /// The page tables that become empty stay allocated until the PageManager
-    /// is dropped.
+    /// Unmaps the page at `virt_addr`, which must be `PAGE_SIZE` aligned, and
+    /// frees its frame if the page owns it. Returns whether the page was mapped.
+    /// Empty page tables stay until the PageManager is dropped.
     ///
     /// # Panics
     ///
@@ -371,10 +345,9 @@ impl<A: Allocator> PageManager<A> {
     ///
     /// # Safety
     ///
-    /// Nothing may use the page afterwards. If these page tables are loaded,
-    /// the caller must flush the page from the TLB before anything can use
-    /// the freed frame again (in practice: before releasing the lock that
-    /// protects this PageManager).
+    /// Nothing may use the page afterwards. If these page tables are loaded, the
+    /// caller must flush the page from the TLB before anything can use the freed
+    /// frame again: before it releases the lock of this PageManager.
     pub unsafe fn unmap(&mut self, virt_addr: impl Address) -> bool {
         let virt_addr = virt_addr.to_u64();
         assert_eq!(virt_addr % PAGE_SIZE, 0, "virt_addr was not page-aligned");
@@ -382,30 +355,28 @@ impl<A: Allocator> PageManager<A> {
         let Some(entry) = self.leaf_entry(virt_addr) else {
             return false;
         };
-        // SAFETY: Page tables are only reachable through this PageManager.
+        // SAFETY: Only this PageManager accesses its page tables.
         let old = unsafe { entry.as_ptr().replace(PageTableEntry::default()) };
         if !old.present() {
             return false;
         }
         if old.owned() {
-            // SAFETY: The page owned the frame, which map_owned's caller
-            // allocated with this allocator, and the page is gone.
+            // SAFETY: The page owned the frame, and is gone.
             unsafe { self.free_frame(old.addr()) };
         }
         true
     }
 
-    /// Changes the flags of the page at `virt_addr`, which must be
-    /// `PAGE_SIZE` aligned, and keeps its frame (and whether it owns it).
-    /// Returns whether the page was mapped.
+    /// Changes the flags of the page at `virt_addr`, which must be `PAGE_SIZE`
+    /// aligned. Returns whether the page was mapped.
     ///
     /// # Panics
     ///
-    /// If the page is part of a huge page.
+    /// If the page is part of a huge page, or in a shared kernel half.
     ///
     /// # Safety
     ///
-    /// Same as `map`.
+    /// As for [`map`](Self::map).
     pub unsafe fn protect(&mut self, virt_addr: impl Address, flags: PageFlags) -> bool {
         let virt_addr = virt_addr.to_u64();
         assert_eq!(virt_addr % PAGE_SIZE, 0, "virt_addr was not page-aligned");
@@ -413,7 +384,7 @@ impl<A: Allocator> PageManager<A> {
         let Some(entry) = self.leaf_entry(virt_addr) else {
             return false;
         };
-        // SAFETY: Page tables are only reachable through this PageManager.
+        // SAFETY: Only this PageManager accesses its page tables.
         let entry = unsafe { &mut *entry.as_ptr() };
         if !entry.present() {
             return false;
@@ -424,12 +395,12 @@ impl<A: Allocator> PageManager<A> {
         true
     }
 
-    /// Like [`map`](Self::map), but maps a `HUGE_PAGE_SIZE` page; both
-    /// addresses must be `HUGE_PAGE_SIZE` aligned.
+    /// Like [`map`](Self::map), for a huge page. Both addresses must be
+    /// `HUGE_PAGE_SIZE` aligned.
     ///
     /// # Safety
     ///
-    /// Same as `map`.
+    /// As for [`map`](Self::map).
     pub unsafe fn huge_map(
         &mut self,
         phys_addr: impl Address,
@@ -437,7 +408,7 @@ impl<A: Allocator> PageManager<A> {
         write: bool,
         user: bool,
     ) {
-        // SAFETY: The same requirements, which the caller upholds.
+        // SAFETY: Per the caller.
         unsafe { self.huge_map_flags(phys_addr, virt_addr, PageFlags::w_xor_x(write, user)) };
     }
 
@@ -445,7 +416,7 @@ impl<A: Allocator> PageManager<A> {
     ///
     /// # Safety
     ///
-    /// Same as `map`.
+    /// As for [`map`](Self::map).
     pub unsafe fn huge_map_flags(
         &mut self,
         phys_addr: impl Address,
@@ -468,7 +439,7 @@ impl<A: Allocator> PageManager<A> {
         let pdpt = self.next_table(self.root, l4, flags, virt_addr);
         let pd = self.next_table(pdpt, l3, flags, virt_addr);
 
-        // SAFETY: Page tables are only reachable through this PageManager.
+        // SAFETY: Only this PageManager accesses its page tables.
         let entry = unsafe { &mut (*pd.as_ptr()).0[l2] };
         assert!(
             !entry.present(),
@@ -477,13 +448,12 @@ impl<A: Allocator> PageManager<A> {
         *entry = PageTableEntry::leaf(phys_addr, flags, true, virt_addr);
     }
 
-    /// Maps `virt_start..virt_start + len` to `phys_start..phys_start + len`,
-    /// using huge pages where both addresses allow it. Both addresses and `len`
-    /// must be `PAGE_SIZE` aligned.
+    /// Maps `len` bytes at `virt_start` to `phys_start`, with huge pages where
+    /// possible. The addresses and `len` must be `PAGE_SIZE` aligned.
     ///
     /// # Safety
     ///
-    /// Same as `map`.
+    /// As for [`map`](Self::map).
     pub unsafe fn map_range(
         &mut self,
         phys_start: impl Address,
@@ -492,7 +462,7 @@ impl<A: Allocator> PageManager<A> {
         write: bool,
         user: bool,
     ) {
-        // SAFETY: The same requirements, which the caller upholds.
+        // SAFETY: Per the caller.
         unsafe {
             self.map_range_flags(phys_start, virt_start, len, PageFlags::w_xor_x(write, user));
         }
@@ -502,7 +472,7 @@ impl<A: Allocator> PageManager<A> {
     ///
     /// # Safety
     ///
-    /// Same as `map`.
+    /// As for [`map`](Self::map).
     pub unsafe fn map_range_flags(
         &mut self,
         phys_start: impl Address,
@@ -519,8 +489,7 @@ impl<A: Allocator> PageManager<A> {
         let mut offset = 0;
         while offset < len {
             let (phys, virt) = (phys_start + offset, virt_start + offset);
-            // SAFETY: Part of the range, for which the caller upholds `map`'s
-            // requirements.
+            // SAFETY: Per the caller, for the whole range.
             unsafe {
                 if phys % HUGE_PAGE_SIZE == 0
                     && virt % HUGE_PAGE_SIZE == 0
@@ -536,11 +505,12 @@ impl<A: Allocator> PageManager<A> {
         }
     }
 
-    /// Like `map_range` with `phys_start` and `virt_start` both `start`.
+    /// Like [`map_range`](Self::map_range), with equal physical and virtual
+    /// addresses.
     ///
     /// # Safety
     ///
-    /// Same as `map`.
+    /// As for [`map`](Self::map).
     pub unsafe fn id_map_range(
         &mut self,
         start: impl Address,
@@ -548,16 +518,14 @@ impl<A: Allocator> PageManager<A> {
         write: bool,
         user: bool,
     ) {
-        // SAFETY: The same requirements, which the caller upholds.
+        // SAFETY: Per the caller.
         unsafe { self.map_range(start, start, len, write, user) };
     }
 
-    /// Makes the kernel half of this address space (PML4 entries 256..512) the
-    /// same as `kernel`'s, by pointing to the same page tables. Mappings that
-    /// `kernel` later adds below those entries are seen here too; for that,
-    /// `kernel` should have all of them (see
-    /// [`allocate_kernel_half`](Self::allocate_kernel_half)). Nothing can be
-    /// mapped in the kernel half through this PageManager afterwards.
+    /// Makes this address space use the kernel half of `kernel`, through the
+    /// same page tables. It also sees what `kernel` maps there later, if
+    /// [`allocate_kernel_half`](Self::allocate_kernel_half) was called for
+    /// `kernel`. This PageManager can't map pages there afterwards.
     ///
     /// # Safety
     ///
@@ -567,8 +535,8 @@ impl<A: Allocator> PageManager<A> {
             self.phys_to_alloc_addr_offset, kernel.phys_to_alloc_addr_offset,
             "page tables accessed at different offsets"
         );
-        // SAFETY: Page tables are only reachable through their PageManagers,
-        // and the kernel's are only read.
+        // SAFETY: Only the PageManagers access their page tables, and the kernel's
+        // are only read.
         unsafe {
             let ours = &mut (*self.root.as_ptr()).0;
             let theirs = &(*kernel.root.as_ptr()).0;
@@ -580,9 +548,8 @@ impl<A: Allocator> PageManager<A> {
         self.shares_kernel_half = true;
     }
 
-    /// Gives every PML4 entry of the kernel half a table, so that address
-    /// spaces that [share](Self::share_kernel_half) it see everything mapped
-    /// there later.
+    /// Allocates a table for every PML4 entry of the kernel half. Call it before
+    /// [`share_kernel_half`](Self::share_kernel_half).
     pub fn allocate_kernel_half(&mut self) {
         assert!(
             !self.shares_kernel_half,
@@ -598,7 +565,7 @@ impl<A: Allocator> PageManager<A> {
         }
     }
 
-    /// Walks the page tables for `virt`, like the MMU does.
+    /// Translates `virt` as the CPU does. Returns `None` if it isn't mapped.
     pub fn translate(&self, virt: impl Address) -> Option<Translation> {
         let virt = virt.to_u64();
         if !is_canonical(virt) {
@@ -612,7 +579,7 @@ impl<A: Allocator> PageManager<A> {
             exec: true,
         };
         for (level, &index) in indices.iter().enumerate() {
-            // SAFETY: Page tables are only reachable through this PageManager.
+            // SAFETY: Only this PageManager accesses its page tables.
             let entry = unsafe { (*table.as_ptr()).0[index] };
             if !entry.present() {
                 return None;
@@ -639,10 +606,9 @@ impl<A: Allocator> PageManager<A> {
         unreachable!("the last level always returns")
     }
 
-    /// Returns whether `pointer` is valid for reads if `write = false`, and
-    /// writes if `write = true`. If `user = true`, the access must also be
-    /// allowed from user mode, which is never the case at or above
-    /// [`USER_TOP`] (whatever the page tables say).
+    /// Returns whether `pointer` can be read, and written if `write`. If `user`,
+    /// user mode must be able to do it, which it never can at or above
+    /// [`USER_TOP`].
     pub fn can_access(&self, pointer: impl Address, write: bool, user: bool) -> bool {
         let pointer = pointer.to_u64();
         if user && pointer >= USER_TOP {
@@ -652,8 +618,7 @@ impl<A: Allocator> PageManager<A> {
             .is_some_and(|t| (!write || t.flags.write) && (!user || t.flags.user))
     }
 
-    /// Returns whether all of `pointer..pointer + count` is accessible, like
-    /// [`can_access`](Self::can_access).
+    /// Like [`can_access`](Self::can_access), for `count` bytes from `pointer`.
     pub fn can_access_range(
         &self,
         pointer: impl Address,
@@ -679,22 +644,22 @@ impl<A: Allocator> PageManager<A> {
         true
     }
 
-    /// Returns true if `pointer` is mapped.
+    /// Returns whether `pointer` is mapped.
     pub fn is_mapped(&self, pointer: impl Address) -> bool {
         self.can_access(pointer, false, false)
     }
 
-    /// Returns true if `count` bytes from `pointer` are mapped.
+    /// Returns whether `count` bytes from `pointer` are mapped.
     pub fn is_range_mapped(&self, pointer: impl Address, count: impl Address) -> bool {
         self.can_access_range(pointer, count, false, false)
     }
 
-    /// Returns true if `pointer` is writeable.
+    /// Returns whether `pointer` is writable.
     pub fn is_writeable(&self, pointer: impl Address) -> bool {
         self.can_access(pointer, true, false)
     }
 
-    /// Returns true if `count` bytes from `pointer` are writeable.
+    /// Returns whether `count` bytes from `pointer` are writable.
     pub fn is_range_writeable(&self, pointer: impl Address, count: impl Address) -> bool {
         self.can_access_range(pointer, count, true, false)
     }
@@ -717,7 +682,7 @@ impl<A: Allocator> PageManager<A> {
             panic!("allocation failed");
         };
         let table = table.cast::<PageTable>();
-        // SAFETY: Freshly allocated with the layout of a PageTable.
+        // SAFETY: It was just allocated with the layout of a PageTable.
         unsafe { table.as_ptr().write_bytes(0, 1) };
         table
     }
@@ -732,8 +697,8 @@ impl<A: Allocator> PageManager<A> {
             .expect("page table at a null address")
     }
 
-    /// Returns the table that `table[index]` points to, allocating it if
-    /// needed, and allows `flags` in that entry.
+    /// Returns the table of `table[index]`, and allocates it if needed. The
+    /// entry then allows `flags`.
     fn next_table(
         &mut self,
         table: NonNull<PageTable>,
@@ -741,7 +706,7 @@ impl<A: Allocator> PageManager<A> {
         flags: PageFlags,
         virt: u64,
     ) -> NonNull<PageTable> {
-        // SAFETY: Page tables are only reachable through this PageManager.
+        // SAFETY: Only this PageManager accesses its page tables.
         let entry = unsafe { (*table.as_ptr()).0[index] };
         let next = if entry.present() {
             assert!(
@@ -753,9 +718,8 @@ impl<A: Allocator> PageManager<A> {
             let next = self.allocate_table();
             self.phys_of(next)
         };
-        // An access must be allowed at every level, so the upper
-        // levels allow anything a mapping below them needs. Execution is only
-        // restricted in the last level.
+        // Every level must allow an access, so this entry allows what any page
+        // below it needs. Only the last level restricts execution.
         let allowed = PageFlags {
             write: flags.write || (entry.present() && entry.writable()),
             user: flags.user || (entry.present() && entry.user()),
@@ -766,7 +730,7 @@ impl<A: Allocator> PageManager<A> {
         self.table_at(next)
     }
 
-    /// Returns the last-level entry for `virt`, if the tables above it exist.
+    /// Returns the last-level entry of `virt`, if the tables above it exist.
     ///
     /// # Panics
     ///
@@ -775,7 +739,7 @@ impl<A: Allocator> PageManager<A> {
         let [l4, l3, l2, l1] = indices(virt);
         let mut table = self.root;
         for index in [l4, l3, l2] {
-            // SAFETY: Page tables are only reachable through this PageManager.
+            // SAFETY: Only this PageManager accesses its page tables.
             let entry = unsafe { (*table.as_ptr()).0[index] };
             if !entry.present() {
                 return None;
@@ -794,38 +758,37 @@ impl<A: Allocator> PageManager<A> {
     ///
     /// # Safety
     ///
-    /// A page that owned the frame (see [`map_owned`](Self::map_owned)) must
-    /// have been at `phys`, and that page must be gone.
+    /// A page must have owned the frame (see [`map_owned`](Self::map_owned)), and
+    /// must be gone.
     unsafe fn free_frame(&mut self, phys: u64) {
         let frame = self.table_at(phys).cast::<u8>();
-        // SAFETY: map_owned's caller allocated the frame with this allocator
-        // and FRAME_LAYOUT, and nothing maps it any more.
+        // SAFETY: Per `map_owned`, the frame comes from this allocator with
+        // FRAME_LAYOUT. Nothing maps it any more.
         unsafe { self.alloc.deallocate(frame, FRAME_LAYOUT) };
     }
 
-    /// Frees `table` and the tables below it, and the frames that their pages
-    /// own; `level` is 4 for the PML4.
+    /// Frees `table`, the tables below it, and the frames that their pages own.
+    /// `level` is 4 for the PML4.
     fn free_table(&mut self, table: NonNull<PageTable>, level: u8) {
         for index in 0..ENTRIES {
             if level == 4 && self.shares_kernel_half && KERNEL_HALF.contains(&index) {
                 continue;
             }
-            // SAFETY: Page tables are only reachable through this PageManager.
+            // SAFETY: Only this PageManager accesses its page tables.
             let entry = unsafe { (*table.as_ptr()).0[index] };
             if !entry.present() {
                 continue;
             }
             if level == 1 {
                 if entry.owned() {
-                    // SAFETY: The page owned the frame, and the whole table
-                    // is going away.
+                    // SAFETY: The page owned the frame, and its table is freed below.
                     unsafe { self.free_frame(entry.addr()) };
                 }
             } else if !entry.huge() {
                 self.free_table(self.table_at(entry.addr()), level - 1);
             }
         }
-        // SAFETY: Allocated by allocate_table with this allocator.
+        // SAFETY: `allocate_table` allocated it.
         unsafe { self.alloc.deallocate(table.cast(), TABLE_LAYOUT) };
     }
 }
@@ -869,8 +832,8 @@ mod tests {
     const KERNEL_HALF: u64 = 0xFFFF_8000_0000_0000_u64;
     const MB: u64 = 1 << 20;
 
-    // Physical addresses are host addresses here (offset 0), so the tables
-    // are ordinary heap memory; the addresses mapped are just numbers.
+    // The offset is 0, so the tables are ordinary heap memory. The mapped
+    // addresses are only numbers.
     fn page_manager() -> PageManager<Global> {
         PageManager::new_in(Global, 0)
     }

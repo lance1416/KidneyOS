@@ -1,3 +1,5 @@
+//! A parser for ELF files.
+
 use nom::bytes::complete::{tag, take};
 use nom::combinator::{map_opt, verify};
 use nom::error::Error;
@@ -7,7 +9,7 @@ use nom::{IResult, Parser};
 
 use alloc::vec::Vec;
 
-// Endianness of the fields within the Elf file.
+/// The byte order of the fields in the file.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ElfEndianness {
     Little,
@@ -23,24 +25,23 @@ impl ElfEndianness {
     }
 }
 
-// Intended purpose for the ELF file.
+/// The type of the file.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ElfUsage {
-    // Static Library
+    /// An object file.
     Relocatable,
-    // Executable
+    /// An executable.
     Executable,
-    // Dynamically Linked Library
+    /// A shared library, or a position-independent executable.
     Shared,
-    // Core Dump (from a crash)
+    /// A core dump.
     Core,
 }
 
-// Common Architectures from https://wiki.osdev.org/ELF
-// Our host architecture is x86.
+/// The machine of the file (see <https://wiki.osdev.org/ELF>).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ElfArchitecture {
-    // No architecture specified.
+    /// No machine.
     Generic,
 
     Sparc,
@@ -54,8 +55,8 @@ pub enum ElfArchitecture {
     Arm64,
 }
 
-/// Whether the file is a 32- or 64-bit ELF (EI_CLASS), which decides the
-/// size of addresses and offsets, and the layout of the program headers.
+/// Whether the file is a 32-bit or 64-bit ELF. The size of addresses and offsets
+/// and the layout of the program headers depend on it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ElfClass {
     Elf32,
@@ -63,8 +64,7 @@ pub enum ElfClass {
 }
 
 impl ElfClass {
-    /// Parses an address or offset field: 4 bytes in 32-bit ELFs, 8 bytes in
-    /// 64-bit ones.
+    /// Parses an address or offset: 4 bytes in 32-bit ELFs, 8 in 64-bit ones.
     fn word(self, endian: Endianness) -> impl Fn(&[u8]) -> IResult<&[u8], u64> {
         move |bytes| match self {
             ElfClass::Elf32 => u32(endian).map(u64::from).parse(bytes),
@@ -73,7 +73,7 @@ impl ElfClass {
     }
 }
 
-// 32- and 64-bit ELFs; addresses and offsets are u64 for both.
+/// The ELF header. Addresses and offsets are u64 for both classes.
 #[expect(dead_code, reason = "not every parsed field is used yet")]
 #[derive(Copy, Clone, Debug)]
 pub struct ElfHeader {
@@ -107,7 +107,6 @@ impl ElfHeader {
         })
         .parse(bytes)?;
 
-        // Endianness seems to reflect the endianness of the fields, not only the architecture
         let (bytes, endianness) = map_opt(u8, |value| match value {
             1 => Some(ElfEndianness::Little),
             2 => Some(ElfEndianness::Big),
@@ -186,8 +185,7 @@ impl ElfHeader {
     }
 }
 
-// Intended purpose for this program segment type.
-// We only really care about the "Load" type, but the other types can carry useful information.
+/// The type of a segment. Only `Load` segments are loaded.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ElfProgramType {
     Ignore,
@@ -199,28 +197,26 @@ pub enum ElfProgramType {
     OsSpecific(u32),
 }
 
+/// A program header, which describes a segment.
 #[expect(dead_code, reason = "not every parsed field is used yet")]
 #[derive(Copy, Clone, Debug)]
 pub struct ElfProgramHeader<'a> {
     pub program_type: ElfProgramType,
 
-    // Offset of the program data within the file.
+    /// The offset of the data in the file.
     pub file_offset: u64,
 
-    // Mount address, virtual address.
     pub virtual_address: u64,
 
-    // Typically ignored, unless our operating system cares about physical addresses.
-    // I find this is typically equal to the virtual_address field.
+    /// Unused.
     pub physical_address: u64,
 
-    // Content of the program section.
+    /// The data in the file.
     pub data: &'a [u8], // avoid copying large sections of the ELF
 
-    // Size that needs to be allocated, should be strictly greater than data.
+    /// The size in memory, which is at least the size of the data.
     pub memory_size: u64,
 
-    // Memory access flags.
     pub executable: bool,
     pub writable: bool,
     pub readable: bool,
@@ -229,10 +225,8 @@ pub struct ElfProgramHeader<'a> {
 }
 
 impl<'a> ElfProgramHeader<'a> {
-    // Parses a Program Header for a segment.
-    //  `bytes` is a slice pointing to the start of the ProgramHeader.
-    //  `endian` refers to the Endianness of the fields within the header (from the elf header).
-    //  `full_file` is a slice that contains the whole file. Used to grab a slice to segment data.
+    /// Parses the program header at the start of `bytes`. `full_file` is the
+    /// whole file, which has the segment's data.
     pub fn parse(
         bytes: &'a [u8],
         class: ElfClass,
@@ -245,8 +239,7 @@ impl<'a> ElfProgramHeader<'a> {
             2 => Some(ElfProgramType::Dynamic),
             3 => Some(ElfProgramType::Interpret),
             4 => Some(ElfProgramType::Note),
-            // Shared library information (reserved) and thread-local storage
-            // templates, which KidneyOS doesn't support.
+            // Reserved, and thread-local storage, which isn't supported.
             5 | 7 => Some(ElfProgramType::Ignore),
             6 => Some(ElfProgramType::ProgramHeaderTable),
             0x60000000.. => Some(ElfProgramType::OsSpecific(value)), // OS Specific Headers
@@ -254,8 +247,8 @@ impl<'a> ElfProgramHeader<'a> {
         })
         .parse(bytes)?;
 
-        // In 64-bit ELFs, the flags are the second field (to keep the 8-byte
-        // fields aligned); in 32-bit ones, the seventh.
+        // The flags are the second field in 64-bit ELFs, and the seventh in
+        // 32-bit ones.
         let (bytes, flags64) = match class {
             ElfClass::Elf32 => (bytes, 0),
             ElfClass::Elf64 => u32(endian).parse(bytes)?,
@@ -265,7 +258,7 @@ impl<'a> ElfProgramHeader<'a> {
         let (bytes, virtual_address) = word(bytes)?;
         let (bytes, physical_address) = word(bytes)?;
         let (bytes, file_size) = word(bytes)?;
-        // Protection, to make sure we map enough memory to contain the file data.
+        // The data must fit in the segment.
         let (bytes, memory_size) = verify(&word, |size| file_size <= *size).parse(bytes)?;
         let (bytes, flags) = match class {
             ElfClass::Elf32 => u32(endian).parse(bytes)?,
@@ -298,21 +291,19 @@ impl<'a> ElfProgramHeader<'a> {
     }
 }
 
-/// Converts an offset or size from the file to `usize`, failing the parse if
-/// it doesn't fit (it couldn't be within the file then anyway).
+/// Converts an offset or size from the file to `usize`. The parse fails if it
+/// doesn't fit.
 fn to_usize(value: u64, input: &[u8]) -> Result<usize, nom::Err<Error<&[u8]>>> {
     usize::try_from(value)
         .map_err(|_| nom::Err::Failure(Error::new(input, nom::error::ErrorKind::TooLarge)))
 }
 
+/// An ELF file, without its sections.
 #[derive(Clone, Debug)]
 pub struct Elf<'a> {
-    // Contains elf metadata.
     pub header: ElfHeader,
 
-    // And program segments.
     pub program_headers: Vec<ElfProgramHeader<'a>>,
-    // Sections (used for linking) are ignored in this parse method.
 }
 
 impl<'a> Elf<'a> {

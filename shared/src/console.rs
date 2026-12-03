@@ -1,23 +1,14 @@
-//! The kernel console: the VGA text screen and the serial port, behind one
-//! lock that masks interrupts.
+//! The kernel console: the VGA text screen and the serial port, behind one lock.
 //!
 //! The print macros ([`print!`](crate::print), [`println!`](crate::println),
-//! [`eprint!`](crate::eprint), [`eprintln!`](crate::eprintln)) go through
-//! [`_print`]. They work in every context: threads, interrupt handlers,
-//! exception handlers and the panic handler.
+//! [`eprint!`](crate::eprint), [`eprintln!`](crate::eprintln)) use it. They work
+//! in every context, also in interrupt handlers and the panic handler.
 //!
-//! # Rules
-//!
-//! - The lock masks interrupts while it is held, so an interrupt handler can
-//!   never wait for a thread that holds it, and the holder is never
-//!   preempted. Hold it only for short, non-blocking work.
-//! - KidneyOS runs on one CPU, so when the lock is already held, the holder is
-//!   this CPU, deeper in the same stack: an exception or NMI that arrived
-//!   while printing, or a `Display` implementation that prints. Waiting would
-//!   never end. The print macros write to the serial port directly instead
-//!   (see [`RawSerial`]), and skip the screen.
-//! - The panic handler uses [`force_lock`], which takes the console even when
-//!   it is held, because the holder never runs again.
+//! The lock masks interrupts, so hold it only for short work that doesn't block.
+//! There is one CPU, so if the lock is already held, the holder is the code that
+//! this code interrupted (for example, an exception while printing). Waiting
+//! would never end. The print macros then write to the serial port only (see
+//! [`RawSerial`]), and the panic handler takes the console with [`force_lock`].
 
 use crate::serial::{RawSerial, SerialWriter};
 use crate::video_memory::{Attribute, Colour, VideoMemoryWriter};
@@ -27,7 +18,7 @@ use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// The two outputs that every message goes to.
+/// The outputs of the kernel.
 pub struct Console {
     /// The VGA text screen.
     pub video: VideoMemoryWriter,
@@ -37,17 +28,14 @@ pub struct Console {
 
 impl Console {
     /// Writes `args` to the screen (in `attribute`, if given) and then to the
-    /// serial port.
-    ///
-    /// The screen comes first: it always works, while the serial port can
-    /// fail if the chip misbehaves.
+    /// serial port, which can fail.
     pub fn write_fmt_to_both(&mut self, attribute: Option<Attribute>, args: fmt::Arguments) {
         let previous = self.video.attribute;
         if let Some(attribute) = attribute {
             self.video.attribute = attribute;
         }
-        // Neither writer returns errors of its own; an error can only come
-        // from a `Display` implementation, and the message is then cut short.
+        // An error can come only from a `Display` implementation. The message is
+        // then incomplete.
         let _ = self.video.write_fmt(args);
         self.video.attribute = previous;
         let _ = self.serial.write_fmt(args);
@@ -61,15 +49,15 @@ impl Console {
     }
 }
 
-/// A spinlock that masks interrupts, for the console only.
+/// The lock of the console.
 struct ConsoleLock {
     locked: AtomicBool,
     console: UnsafeCell<Console>,
 }
 
-// SAFETY: The console is only reached through a `ConsoleGuard`, and `locked`
-// lets only one guard exist at a time (except in `force_lock`, whose caller
-// guarantees that the other guard is never used again).
+// SAFETY: Only a `ConsoleGuard` gives access to the console, and `locked` allows
+// one guard at a time (except in `force_lock`, whose caller guarantees that the
+// other guard isn't used again).
 unsafe impl Sync for ConsoleLock {}
 
 static CONSOLE: ConsoleLock = ConsoleLock {
@@ -80,9 +68,8 @@ static CONSOLE: ConsoleLock = ConsoleLock {
     }),
 };
 
-/// Exclusive access to the console. Interrupts stay masked until it is
-/// dropped. It is not `Send`: it must be dropped on the CPU (and in the
-/// thread) that took it, because that is where the interrupts were masked.
+/// Exclusive access to the console. Interrupts are masked until it is dropped,
+/// in the thread that took it.
 pub struct ConsoleGuard {
     interrupts: irq::Saved,
     _not_send: PhantomData<*const ()>,
@@ -111,8 +98,8 @@ impl Drop for ConsoleGuard {
     }
 }
 
-/// Takes the console, or returns `None` if it is held (which, on one CPU,
-/// means by this CPU deeper in the same stack; see the module docs).
+/// Takes the console, or returns `None` if it is held (see the module
+/// documentation).
 pub fn try_lock() -> Option<ConsoleGuard> {
     let interrupts = irq::Saved::disable();
     if CONSOLE
@@ -130,8 +117,7 @@ pub fn try_lock() -> Option<ConsoleGuard> {
     }
 }
 
-/// Takes the console. Panics if it is already held, since on one CPU waiting
-/// for it would never end (see the module docs).
+/// Takes the console. Panics if it is held (see the module documentation).
 pub fn lock() -> ConsoleGuard {
     try_lock().expect("the console is already held by this CPU (re-entrant use)")
 }
@@ -140,8 +126,8 @@ pub fn lock() -> ConsoleGuard {
 ///
 /// # Safety
 ///
-/// The holder of any other [`ConsoleGuard`] must never use it again (for
-/// example, because the CPU halts after this). Interrupts must be disabled.
+/// Any other [`ConsoleGuard`] must never be used again (for example, because the
+/// CPU halts). Interrupts must be disabled.
 pub unsafe fn force_lock() -> ConsoleGuard {
     if let Some(guard) = try_lock() {
         return guard;
@@ -160,15 +146,14 @@ pub fn init() {
     console.video.clear_screen();
 }
 
-/// Prints `args` to the console, in red if `error`. Used by the print macros.
+/// Prints `args`, in red if `error`. For the print macros.
 #[doc(hidden)]
 pub fn _print(error: bool, args: fmt::Arguments) {
     let attribute = error.then(|| Attribute::new(Colour::Red, Colour::Black));
     if let Some(mut console) = try_lock() {
         console.write_fmt_to_both(attribute, args);
     } else {
-        // Re-entered (see the module docs): the serial port only, without
-        // the writer's state.
+        // The console is held (see the module documentation).
         let _ = RawSerial.write_fmt(args);
     }
 }
@@ -184,7 +169,7 @@ pub unsafe fn emergency_print(args: fmt::Arguments) {
     console.write_fmt_to_both(Some(Attribute::new(Colour::Red, Colour::Black)), args);
 }
 
-/// Exclusive access to the screen; see [`video_memory_writer`].
+/// Exclusive access to the screen (see [`video_memory_writer`]).
 pub struct VideoGuard(ConsoleGuard);
 
 impl Deref for VideoGuard {
@@ -201,26 +186,23 @@ impl DerefMut for VideoGuard {
     }
 }
 
-/// Returns the screen, with the console held (and interrupts masked) until
-/// the guard is dropped.
+/// Takes the console, and returns its screen. Panics if the console is held.
 ///
 /// # Safety
 ///
-/// Kept `unsafe` for its old callers only (wave 2 of the modernization plan
-/// moves them to [`lock`]); it is safe to call. It panics if the console is
-/// already held by the caller.
+/// None: it is safe to call.
 pub unsafe fn video_memory_writer() -> VideoGuard {
     VideoGuard(lock())
 }
 
-/// Saving, masking and restoring the interrupt flag. On the host (in tests),
-/// a process cannot mask interrupts, and nothing interrupts the console.
+/// The interrupt flag. A host process can't mask interrupts, so this does nothing
+/// in host tests.
 mod irq {
     /// Whether interrupts were enabled before they were masked.
     pub struct Saved(bool);
 
     impl Saved {
-        /// Masks interrupts and returns whether they were enabled.
+        /// Masks interrupts, and saves whether they were enabled.
         pub fn disable() -> Self {
             Self(disable_and_save())
         }
@@ -236,8 +218,8 @@ mod irq {
     #[cfg(target_os = "none")]
     fn disable_and_save() -> bool {
         let flags: u64;
-        // SAFETY: Only reads the flags and clears IF. Not `nomem`: memory
-        // accesses must not move out of the masked section.
+        // SAFETY: Only reads the flags and clears IF. Not `nomem`, so that memory
+        // accesses stay between this and `enable`.
         unsafe { core::arch::asm!("pushfq", "pop {}", "cli", out(reg) flags) };
         // IF (interrupt enable flag)
         flags & (1 << 9) != 0
@@ -245,8 +227,8 @@ mod irq {
 
     #[cfg(target_os = "none")]
     fn enable() {
-        // SAFETY: Only sets IF, which was set before this section. Not
-        // `nomem`, as above.
+        // SAFETY: Only sets IF, which was set before `disable_and_save`. Not
+        // `nomem`, as there.
         unsafe { core::arch::asm!("sti", options(nostack)) };
     }
 
@@ -264,9 +246,7 @@ mod tests {
     use super::{CONSOLE, force_lock, try_lock};
     use core::sync::atomic::Ordering;
 
-    // One test, since the console is global and tests run in parallel. It
-    // also covers the panic path: `emergency_print` takes the console with
-    // `force_lock`, which must not wait when the console is held.
+    // One test, since the console is global and tests run in parallel.
     #[test]
     fn lock_rules() {
         let guard = try_lock().expect("free at first");

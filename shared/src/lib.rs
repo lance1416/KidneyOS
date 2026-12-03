@@ -1,9 +1,11 @@
+//! Parts of the kernel that do not depend on the rest of it.
+
 #![no_std]
 
 pub mod bit_array;
 pub mod console;
 
-// Re-exported so that `bitfield!` can be expanded in crates which do not depend on pastey.
+// `bitfield!` uses it in other crates.
 #[doc(hidden)]
 pub use pastey as __pastey;
 

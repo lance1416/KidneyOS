@@ -1,24 +1,17 @@
-//! [`ThreadQueues`]: where the threads that aren't running wait, and how a
-//! wakeup moves them. This is plain data (no hardware access), so that it can
-//! be tested on the host.
+//! The threads that aren't running, and how a wakeup moves them. There is no
+//! hardware access here, so host tests can use it.
 
 use super::scheduler::Scheduler;
 use crate::threading::process::Tid;
 use crate::threading::thread_control_block::{ThreadControlBlock, ThreadStatus};
 use alloc::{boxed::Box, collections::BTreeMap};
 
-/// The threads that aren't running: the ready ones in the scheduling policy
-/// `P`, and the blocked ones in a set of their own, so that the policy never
-/// has to skip them.
+/// The threads that aren't running: the ready ones in the policy `P`, and the
+/// blocked ones in a set.
 ///
-/// It is a [`Scheduler`] itself (the one the kernel keeps): [`push`] puts a
-/// blocked thread in the blocked set and a ready one in the policy, and
-/// [`remove`] and [`get_mut`] look in both. [`wake`] moves a thread from the
-/// blocked set back to the policy.
-///
-/// [`push`]: Scheduler::push
-/// [`remove`]: Scheduler::remove
-/// [`get_mut`]: Scheduler::get_mut
+/// It is the kernel's [`Scheduler`]. Its `push` looks at the thread's status,
+/// `pop` returns only ready threads, and `remove` and `get_mut` look in both
+/// places.
 pub struct ThreadQueues<P> {
     ready: P,
     blocked: BTreeMap<Tid, Box<ThreadControlBlock>>,
@@ -60,10 +53,9 @@ impl<P: Scheduler> Scheduler for ThreadQueues<P> {
     }
 }
 
-/// Wakes the thread `tid`, given the running thread and the waiting ones: a
-/// blocked thread becomes ready (at the back of the ready queue); a running
-/// or ready one gets a pending wakeup, so that its next sleep returns at once.
-/// Returns whether the thread exists.
+/// Wakes the thread `tid`. A blocked thread becomes ready. A running or ready
+/// thread gets a pending wakeup, so that its next sleep returns at once. Returns
+/// whether the thread exists.
 pub fn wake(
     running: Option<&mut ThreadControlBlock>,
     queues: &mut dyn Scheduler,
@@ -89,8 +81,8 @@ pub fn wake(
     true
 }
 
-/// Whether the running thread `thread` has a pending wakeup, which it uses up:
-/// if so, it must not block.
+/// Clears the pending wakeup of the running thread, and returns whether there
+/// was one. If so, the thread must not block.
 pub fn take_pending_wakeup(thread: &mut ThreadControlBlock) -> bool {
     core::mem::take(&mut thread.wake_pending)
 }
@@ -150,7 +142,7 @@ mod tests {
     fn waking_a_ready_thread_leaves_a_pending_wakeup() {
         let mut queues = queues(&[(1, Blocked)]);
         assert!(wake(None, &mut queues, 1));
-        // A second wakeup before it runs again is kept for its next sleep.
+        // The next sleep uses a second wakeup.
         assert!(wake(None, &mut queues, 1));
         let mut thread = queues.pop().expect("it is ready");
         assert_eq!(thread.status, Ready);
@@ -160,8 +152,8 @@ mod tests {
 
     #[test]
     fn a_wakeup_before_sleeping_is_not_lost() {
-        // The running thread joins a wait queue, and is woken before it gets
-        // to sleep: its sleep must return at once rather than block.
+        // The wakeup comes after the thread joins a wait queue, but before it
+        // sleeps.
         let mut running = ThreadControlBlock::new_for_test(7, Running);
         let mut queues = queues(&[]);
         assert!(wake(Some(&mut running), &mut queues, 7));

@@ -1,5 +1,4 @@
-//! Kernel tests (see `crate::ktest`) of the process model, for what needs a
-//! running kernel. The process tree itself has host tests (see process.rs).
+//! Kernel tests of processes. The process tree has host tests (see process.rs).
 
 use super::process::{self, INIT_PID, WaitFor};
 use super::process_functions::{parent_pid, wait_for_child};
@@ -8,8 +7,7 @@ use alloc::sync::Arc;
 use kidneyos_syscalls::defs::Errno;
 
 kernel_test! {
-    /// Kernel threads belong to the kernel process, which is init (pid 1)
-    /// and has no parent.
+    /// The process of the kernel threads is init, which has no parent.
     fn the_kernel_process_is_init() {
         assert_eq!(process::current().pid, INIT_PID);
         assert_eq!(parent_pid(), 0);
@@ -32,8 +30,7 @@ kernel_test! {
 }
 
 kernel_test! {
-    /// waitpid for a process that is not a child fails at once with ECHILD
-    /// (through the wait queue, without sleeping).
+    /// waitpid fails at once with ECHILD for a process that isn't a child.
     fn waitpid_for_a_non_child_fails() {
         assert_eq!(wait_for_child(WaitFor::Child(30_000)), Err(Errno::ECHILD));
         assert_eq!(wait_for_child(WaitFor::Child(INIT_PID)), Err(Errno::ECHILD));

@@ -1,7 +1,10 @@
+//! The allocator of the core map.
+
 use core::alloc::AllocError;
 use core::ptr::NonNull;
 use kidneyos_shared::mem::PAGE_FRAME_SIZE;
 
+/// Hands out frames from `start_address` on, and never frees them.
 pub struct DummyAllocatorSolution {
     start_address: usize,
     end_address: usize,
@@ -15,20 +18,9 @@ impl DummyAllocatorSolution {
         }
     }
 
-    /// Allocate a region of memory equals to "total_frames" * PAGE_FRAME_SIZE bytes for
-    /// the coremap
-    ///
-    /// This allocation should do two things:
-    ///
-    /// 1. Returns a piece of memory starting at "start_address" used to store the
-    ///    CoreMap Entries for actual frames
-    ///
-    /// 2. Increment "start_address" to point to the next free frame in memory
-    ///
-    /// The region of memory allocated to the coremap should never be freed; it should
-    /// remain there until the kernel stops running
+    /// Allocates `total_frames` frames at the start address, and moves the start
+    /// address past them.
     pub fn alloc(&mut self, total_frames: usize) -> Result<NonNull<[u8]>, AllocError> {
-        // Don't think this will ever happen, but good to have a check for it
         if self.start_address + (PAGE_FRAME_SIZE * total_frames) > self.end_address {
             return Err(AllocError);
         }

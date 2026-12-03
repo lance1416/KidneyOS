@@ -1,19 +1,9 @@
-//! A count of the spinlocks that the running thread holds, so that a debug
-//! build can catch a thread that sleeps while it holds one.
+//! Counts the spinlocks that the running thread holds. Debug builds assert
+//! that a thread that sleeps holds none (see `docs/kernel-locking.md`).
 //!
 //! Every guard of a [`Mutex`](super::mutex::Mutex), and so of every
-//! [`SpinLockIrq`](crate::interrupts::mutex_irq::SpinLockIrq), adds one while
-//! it lives. The sleep paths (the sleep locks, [`WaitQueue`] waits and the
-//! timer's sleeps) call [`debug_assert_none_held`]. A thread that sleeps with
-//! a spinlock held makes every other thread that wants the lock spin until it
-//! wakes, or forever if the waker needs the lock.
-//!
-//! KidneyOS runs on one CPU, so one counter is the per-CPU counter. A thread
-//! that holds a [`Mutex`](super::mutex::Mutex) can be preempted (the ticket
-//! lock doesn't mask interrupts), so the timer's preemption path keeps the
-//! preempted thread's count with [`PreemptedCount`] while other threads run.
-//!
-//! [`WaitQueue`]: super::wait_queue::WaitQueue
+//! [`SpinLockIrq`](crate::interrupts::mutex_irq::SpinLockIrq), counts while it
+//! lives.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -49,18 +39,16 @@ pub fn debug_assert_none_held() {
     }
 }
 
-/// The count of a thread that the timer preempts, kept on its own stack
-/// while other threads run. Dropping it (when the thread runs again) puts the
-/// count back.
+/// The count of a preempted thread, kept on its stack while other threads
+/// run. Dropping it restores the count.
 #[must_use = "dropping it at once restores the count before the switch"]
 pub struct PreemptedCount {
     held: usize,
 }
 
 impl PreemptedCount {
-    /// Takes the running thread's count, and sets the counter to 0 for the
-    /// thread that runs next. Call it with interrupts masked, right before
-    /// the thread is preempted.
+    /// Takes the running thread's count and sets the counter to 0. Call it
+    /// with interrupts masked, right before the thread is preempted.
     pub fn save() -> Self {
         Self {
             held: HELD.swap(0, Ordering::Relaxed),
@@ -70,8 +58,8 @@ impl PreemptedCount {
 
 impl Drop for PreemptedCount {
     fn drop(&mut self) {
-        // Whoever ran in between released everything that it took, or it
-        // was preempted in turn and keeps its own count.
+        // The threads that ran in between released their spinlocks, or were
+        // preempted and saved their own count.
         let between = HELD.swap(self.held, Ordering::Relaxed);
         debug_assert_eq!(
             between, 0,
@@ -136,9 +124,8 @@ mod ktests {
         }
     }
 
-    /// `KIDNEYOS_TEST=sleeplock`: a kernel thread sleeps while it holds a
-    /// ticket lock. A debug kernel must panic with "sleeping while holding
-    /// a spinlock".
+    /// `KIDNEYOS_TEST=sleeplock`: sleeps while it holds a ticket lock. A debug
+    /// kernel must panic.
     pub extern "C" fn sleep_under_lock_test() -> i32 {
         let mutex = Mutex::new(());
         let _held = mutex.lock();

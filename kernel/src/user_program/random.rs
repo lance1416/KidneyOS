@@ -1,6 +1,8 @@
+//! Random numbers from the CPU.
+
 use core::arch::asm;
 
-/// Generates a random int using the CPU's RDRAND instruction.
+/// Returns a random number from RDRAND, or `None` if it has none ready.
 fn generate_random_i32() -> Option<i32> {
     let mut random_int: i32;
     let success: u8;
@@ -19,10 +21,8 @@ fn generate_random_i32() -> Option<i32> {
     (success == 1).then_some(random_int)
 }
 
-/// Fills a buffer with random bytes from the CPU's RDRAND instruction.
-/// Returns the number of bytes written.
-/// Currently no flags are implemented, if there is no random data available,
-/// the random data generated so far is returned.
+/// Fills `buffer` with random bytes, and returns their number. It is less than
+/// the buffer's length if RDRAND has no more random numbers ready.
 pub fn getrandom(buffer: &mut [u8]) -> usize {
     let mut bytes_written: usize = 0;
 

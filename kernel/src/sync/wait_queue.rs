@@ -1,10 +1,5 @@
-//! [`WaitQueue`]: the one way for a thread to block until something happens.
-//!
-//! The sleep locks ([`SleepMutex`](super::mutex::sleep::SleepMutex),
-//! [`RwLock`](super::rwlock::sleep::RwLock) and
-//! [`Semaphore`](super::semaphore::Semaphore)) are built on it. It is in turn
-//! built on [`thread_sleep`] and [`thread_wakeup`], which don't lose a wakeup
-//! that comes between a thread joining the queue and going to sleep.
+//! [`WaitQueue`], which blocks threads until a condition is true. The sleep
+//! locks are built on it.
 
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::interrupts::timer;
@@ -16,10 +11,10 @@ use crate::threading::thread_sleep::{thread_sleep, wake_thread};
 use alloc::collections::VecDeque;
 use core::time::Duration;
 
-/// Threads waiting for a condition, woken in the order they started waiting.
+/// Threads that wait for a condition, in arrival order.
 ///
-/// Thread context only (waiting blocks); [`wake_one`](Self::wake_one) and
-/// [`wake_all`](Self::wake_all) may also be called from interrupt handlers.
+/// Only threads may wait. Interrupt handlers may call
+/// [`wake_one`](Self::wake_one) and [`wake_all`](Self::wake_all).
 pub struct WaitQueue {
     waiters: SpinLockIrq<WaitList>,
 }
@@ -33,12 +28,11 @@ impl WaitQueue {
 
     /// Blocks the running thread until `condition` returns true.
     ///
-    /// `condition` is checked first, and again each time the thread is woken
-    /// (or wakes for another reason). It is called with this queue's lock held
-    /// and interrupts masked, so it must be short and must not block; it is
-    /// where the waiter takes what it waited for (for example, a lock),
-    /// atomically with the check. Whoever makes `condition` true must call
-    /// [`wake_one`](Self::wake_one) or [`wake_all`](Self::wake_all) afterwards.
+    /// `condition` is checked first, and again after each wakeup. It runs with
+    /// this queue's lock held and interrupts masked, so it must be short and
+    /// must not block. It also takes what the thread waits for (for example, a
+    /// lock). The code that makes it true must then call
+    /// [`wake_one`](Self::wake_one) or [`wake_all`](Self::wake_all).
     pub fn wait_until(&self, mut condition: impl FnMut() -> bool) {
         held_spinlocks::debug_assert_none_held();
         let me = current_tid();
@@ -52,18 +46,14 @@ impl WaitQueue {
                 }
                 waiters.push(me);
             }
-            // A wakeup that comes after the lock is released, but before this
-            // thread sleeps, makes `thread_sleep` return at once.
+            // Returns at once if a wakeup came after the lock was released.
             thread_sleep();
         }
     }
 
-    /// Like [`wait_until`](Self::wait_until), but gives up when `timeout`
-    /// has passed (in whole timer ticks, rounded up). Returns whether
-    /// `condition` returned true.
-    ///
-    /// On return, by either path, the thread is neither in this queue nor in
-    /// the timer's sleep queue. Thread context only, with interrupts enabled.
+    /// Like [`wait_until`](Self::wait_until), but gives up after `timeout` (in
+    /// whole timer ticks, rounded up). Returns whether `condition` returned
+    /// true. Call it in thread context with interrupts enabled.
     pub fn wait_until_timeout(
         &self,
         timeout: Duration,
@@ -77,16 +67,13 @@ impl WaitQueue {
         held_spinlocks::debug_assert_none_held();
         let me = current_tid();
         let deadline = timer::deadline_after(timeout);
-        // Lock rule: never hold the waiters lock and the timer's `SLEEPERS`
-        // together. The timer's wakeup is armed here, before this thread
-        // joins the queue, and the guard cancels it after the loop, when the
-        // waiters lock is released. Any wakeup makes the loop check again.
+        // Arm the wakeup before taking the waiters lock: that lock and the
+        // timer's `SLEEPERS` must never be held together.
         let _wakeup = timer::TimedWakeup::arm(deadline, me);
         loop {
             {
                 let mut waiters = self.waiters.lock();
-                // The condition is checked before the deadline, so a wakeup
-                // that comes at the same time as the timeout is not lost.
+                // Check the condition first, so that a wakeup at the deadline counts.
                 if condition() {
                     waiters.remove(me);
                     return true;
@@ -119,9 +106,8 @@ impl Default for WaitQueue {
     }
 }
 
-/// The bookkeeping of a [`WaitQueue`]: the waiting threads in arrival order.
-/// It doesn't block or wake anything itself, so that it can be tested on the
-/// host.
+/// The waiting threads of a [`WaitQueue`], in arrival order. It doesn't block
+/// or wake threads, so host tests can use it.
 #[derive(Debug, Default)]
 pub struct WaitList {
     waiters: VecDeque<Tid>,
@@ -134,8 +120,7 @@ impl WaitList {
         }
     }
 
-    /// Adds `tid` at the end, unless it is waiting already (it keeps its
-    /// place then).
+    /// Adds `tid` at the end, unless it is waiting already.
     pub fn push(&mut self, tid: Tid) {
         if !self.waiters.contains(&tid) {
             self.waiters.push_back(tid);
@@ -148,9 +133,8 @@ impl WaitList {
         position.map(|index| self.waiters.remove(index)).is_some()
     }
 
-    /// Takes waiters from the front and passes them to `wake` until it
-    /// returns true (it returns false for a thread that no longer exists,
-    /// which is dropped). Returns the thread woken.
+    /// Removes waiters from the front and passes them to `wake` until it
+    /// returns true. Returns the thread woken.
     pub fn wake_one(&mut self, mut wake: impl FnMut(Tid) -> bool) -> Option<Tid> {
         while let Some(tid) = self.waiters.pop_front() {
             if wake(tid) {
@@ -172,16 +156,13 @@ impl WaitList {
     }
 }
 
-/// How long the kernel tests below let `wait_until_timeout` wait, in timer
-/// ticks.
+/// The longest wait in the kernel tests below, in timer ticks.
 #[cfg(target_os = "none")]
 const KTEST_TIMEOUT_TICKS: u32 = 20;
 
 kernel_test! {
-    /// A thread that `wait_until_timeout` queued is woken before the timeout
-    /// (here by the timer interrupt, through a wakeup armed for an earlier
-    /// tick) and finds the condition true. It returns true at once, not at
-    /// the timeout, and the thread is in neither queue afterwards.
+    /// A wakeup before the timeout makes `wait_until_timeout` check the
+    /// condition, and the thread leaves both queues.
     fn wait_until_timeout_wakes_before_the_timeout() {
         const WAKE_AFTER_TICKS: u64 = 2;
         let queue = WaitQueue::new();
@@ -211,9 +192,8 @@ kernel_test! {
 }
 
 kernel_test! {
-    /// When nothing makes the condition true, `wait_until_timeout` returns
-    /// false after the timeout, and the thread is in neither queue
-    /// afterwards.
+    /// `wait_until_timeout` returns false after the timeout, and the thread
+    /// leaves both queues.
     fn wait_until_timeout_times_out() {
         const TIMEOUT_TICKS: u32 = 3;
         let queue = WaitQueue::new();
@@ -278,7 +258,7 @@ mod tests {
 
     #[test]
     fn wake_one_skips_threads_that_are_gone() {
-        // A thread that was killed while waiting mustn't take the wakeup.
+        // A thread that no longer exists must not take the wakeup.
         let mut waiters = list(&[5, 6, 7]);
         assert_eq!(waiters.wake_one(|tid| tid != 5), Some(6));
         assert_eq!(waiters.tids(), [7]);
@@ -309,8 +289,7 @@ mod tests {
 
     #[test]
     fn a_timed_out_waiter_is_not_woken() {
-        // `wait_until_timeout` removes a waiter that timed out, so a later
-        // wakeup goes to the next waiter, and nothing wakes it twice.
+        // `wait_until_timeout` removes a waiter that timed out.
         let mut waiters = list(&[1, 2]);
         assert!(waiters.remove(1));
         assert_eq!(waiters.wake_one(|_| true), Some(2));

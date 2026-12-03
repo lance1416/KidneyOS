@@ -1,19 +1,12 @@
-//! Processes: what a process owns, the process tree, and pids.
+//! Processes, the process tree and pids. See `docs/process-model.md`.
 //!
-//! A process ([`Process`]) owns its resources in its [`ProcessControlBlock`]:
-//! the address space, the VMAs, the file descriptors and the working
-//! directory. Its threads refer to it (and to its address space) through
-//! `Arc`s. When the last thread of a process exits, the process gives its
-//! resources back ([`Process::release_resources`]) and becomes a zombie: only
-//! its pid and exit status are left, in the [`ProcessTree`], until its parent
-//! reaps it with `waitpid`. The children of a process that exits go to init
-//! (the kernel process, pid [`INIT_PID`]), which reaps them as soon as they
-//! exit.
+//! A process ([`Process`]) owns its resources in its [`ProcessControlBlock`].
+//! When it exits, it releases them ([`Process::take_resources`]) and becomes a
+//! zombie: the [`ProcessTree`] keeps its pid and exit status until its parent
+//! reaps it. The children of a process that exits go to init, which reaps them
+//! as soon as they exit.
 //!
-//! Lock order (see `docs/kernel-locking.md`): the root file system, then a
-//! PCB, then the waiters of a wait queue, then the process tree, then the
-//! address space. The tree and the address space are `SpinLockIrq` leaf
-//! locks (only the allocators come after them).
+//! The lock order is in `docs/kernel-locking.md`.
 
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::{Cwd, OpenFile};
@@ -33,19 +26,17 @@ pub type Pid = u16;
 pub type Tid = u16;
 pub type AtomicTid = AtomicU16;
 
-/// The pid of the kernel process, which is init: the parent of the first
-/// user programs, and of every process whose parent exits first.
+/// The pid of the kernel process, which is init.
 pub const INIT_PID: Pid = 1;
 
-/// The address space of a process: its page tables. The threads of the
-/// process hold it too, so that it stays until none of them runs.
+/// The page tables of a process. The threads of the process hold it too, so it
+/// is freed after the last of them.
 pub struct AddressSpace {
     page_manager: SpinLockIrq<PageManager>,
 }
 
-// SAFETY: The page manager owns its page tables (and the frames mapped with
-// `map_owned`) like a `Box`, so it can move between threads; the lock makes
-// sharing it safe.
+// SAFETY: The page manager owns its page tables and frames like a `Box`, and the
+// lock makes sharing it safe.
 unsafe impl Send for AddressSpace {}
 // SAFETY: See above.
 unsafe impl Sync for AddressSpace {}
@@ -63,13 +54,13 @@ impl AddressSpace {
         }
     }
 
-    /// The page tables, locked (interrupts are masked meanwhile).
+    /// Locks the page tables, and masks interrupts meanwhile.
     pub fn lock(&self) -> crate::interrupts::mutex_irq::SpinLockIrqGuard<'_, PageManager> {
         self.page_manager.lock()
     }
 }
 
-/// What a process owns. Reached through [`Process::pcb`].
+/// The resources of a process (see [`Process::pcb`]).
 pub struct ProcessControlBlock {
     pub cwd: Cwd,
     pub vmas: VMAList,
@@ -78,18 +69,14 @@ pub struct ProcessControlBlock {
     pub address_space: Option<Arc<AddressSpace>>,
 }
 
-/// A process. See the module documentation.
-///
-/// A user process has one thread (there is no system call that makes
-/// another). The kernel process has all the kernel threads, and never exits.
+/// A process. A user process has one thread. The kernel process has all the
+/// kernel threads, and never exits.
 pub struct Process {
     pub pid: Pid,
-    /// The threads of this process that wait in `waitpid`. Woken when a child
-    /// exits.
+    /// The threads that wait in `waitpid`. A child's exit wakes them.
     pub child_exited: WaitQueue,
-    /// The process's resources. Never held across blocking work (I/O, a
-    /// sleep lock, a user copy): copy what you need out of it, or clone the
-    /// `Arc`s, and let go of it.
+    /// Don't hold it across blocking work (I/O, a sleep lock, a user copy):
+    /// copy what you need, or clone the `Arc`s.
     pub pcb: Mutex<ProcessControlBlock>,
 }
 
@@ -110,7 +97,7 @@ impl Process {
         }
     }
 
-    /// A process with nothing in it, for the host tests.
+    /// An empty process, for host tests.
     #[cfg(test)]
     pub fn new_for_test() -> Self {
         Self::new(
@@ -127,7 +114,7 @@ impl Process {
         )
     }
 
-    /// Takes the resources of a process that exits. The PCB is left empty.
+    /// Takes the resources, and leaves the PCB empty.
     pub fn take_resources(&self) -> ReleasedResources {
         self.pcb.lock().take_resources()
     }
@@ -145,7 +132,7 @@ impl ProcessControlBlock {
     }
 }
 
-/// The resources of a process that exits, for [`Self::release`].
+/// The resources of a process that exits. Call [`release`](Self::release).
 pub struct ReleasedResources {
     pub files: Vec<Arc<OpenFile>>,
     pub vmas: VMAList,
@@ -154,13 +141,12 @@ pub struct ReleasedResources {
 }
 
 impl ReleasedResources {
-    /// Closes the files, and gives up the references on the working
-    /// directory and the mapped files. The address space goes when the last
-    /// thread that uses it is freed. Takes the root file system lock, so no
-    /// lock may be held.
+    /// Closes the files and releases the references to the working directory,
+    /// the mapped files and the address space. Takes the root file system lock,
+    /// so the caller must hold no lock.
     pub fn release(self) {
         for file in self.files {
-            // A close error (from a write-back, say) has no one to go to.
+            // Nothing can handle a close error.
             let _ = put_file(file);
         }
         let mut root = root_filesystem().lock();
@@ -171,13 +157,12 @@ impl ReleasedResources {
     }
 }
 
-/// Hands out small ids (pids, tids) that are not in use, starting at 1,
-/// and keeps a value for each.
+/// Values with small unique ids (pids, tids), which start at 1.
 #[derive(Debug)]
 pub struct IdMap<V> {
     entries: BTreeMap<u16, V>,
-    /// Where the search for a free id starts: the one after the last given
-    /// out, so that ids aren't reused soon.
+    /// Where the search for a free id starts: after the last new id, so that
+    /// ids aren't reused soon.
     next: u16,
 }
 
@@ -189,8 +174,8 @@ impl<V> IdMap<V> {
         }
     }
 
-    /// Adds `make(id)` with an unused id (never 0), and returns the id, or
-    /// `None` if every id is in use.
+    /// Adds `make(id)` with an unused id, and returns the id, or `None` if
+    /// every id is in use.
     pub fn insert_new(&mut self, make: impl FnOnce(u16) -> V) -> Option<u16> {
         let id = (self.next..=u16::MAX)
             .chain(1..self.next)
@@ -228,12 +213,12 @@ impl<V> Default for IdMap<V> {
     }
 }
 
-/// A process in the tree: alive, or a zombie that waits to be reaped.
+/// A process in the tree.
 #[derive(Debug)]
 struct TreeEntry<P> {
     process: P,
     parent: Pid,
-    /// The exit status, once the process is a zombie.
+    /// The exit status, if the process is a zombie.
     exit_status: Option<i32>,
 }
 
@@ -244,13 +229,12 @@ pub enum WaitFor {
     Child(Pid),
 }
 
-/// Why `waitpid` can't wait.
+/// The error when there is no child to wait for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoSuchChild;
 
-/// Every process that hasn't been reaped, with its parent and, once it has
-/// exited, its exit status. `P` is what is kept for each one (the process,
-/// in the kernel). It doesn't lock or block, so it is tested on the host.
+/// Every process that hasn't been reaped, with the value `P` for each. It doesn't
+/// lock or block, so host tests can use it.
 #[derive(Debug)]
 pub struct ProcessTree<P> {
     processes: IdMap<TreeEntry<P>>,
@@ -263,7 +247,7 @@ impl<P> ProcessTree<P> {
         }
     }
 
-    /// Adds a process (made by `make` from its new pid) with the parent
+    /// Adds the process that `make` returns for its new pid, as a child of
     /// `parent`. Returns the pid, or `None` if every pid is in use.
     pub fn add(&mut self, parent: Pid, make: impl FnOnce(Pid) -> P) -> Option<Pid> {
         self.processes.insert_new(|pid| TreeEntry {
@@ -282,9 +266,9 @@ impl<P> ProcessTree<P> {
         self.processes.get(pid).map(|entry| entry.parent)
     }
 
-    /// Marks `pid` as exited with `status`, and gives its children to init.
-    /// Returns what is reaped at once: `pid` itself if its parent is init,
-    /// and its children that were zombies already (init reaps them).
+    /// Makes `pid` a zombie with `status`, and gives its children to init.
+    /// Returns the processes that init reaps: the zombies among the children,
+    /// and `pid` itself if its parent is init.
     pub fn exit(&mut self, pid: Pid, status: i32) -> Vec<P> {
         let mut reaped = Vec::new();
         let Some(entry) = self.processes.get_mut(pid) else {
@@ -312,9 +296,9 @@ impl<P> ProcessTree<P> {
         reaped
     }
 
-    /// Reaps a zombie child of `parent` that `wait_for` asks for, and
-    /// returns its pid, exit status and value. `Ok(None)` means that there
-    /// is such a child, but it hasn't exited yet.
+    /// Reaps a zombie child of `parent` that `wait_for` selects, and returns its
+    /// pid, exit status and process. Returns `Ok(None)` if no such child has
+    /// exited yet.
     pub fn try_reap(
         &mut self,
         parent: Pid,
@@ -371,10 +355,10 @@ pub fn current() -> Arc<Process> {
         .clone()
 }
 
-/// The process and thread bookkeeping of the kernel (in `SystemState`).
+/// The kernel's process tree and tids.
 pub struct ProcessState {
     pub tree: SpinLockIrq<ProcessTree<Arc<Process>>>,
-    /// The live threads. A tid is free again once its thread is freed.
+    /// The tids in use.
     tids: SpinLockIrq<IdMap<()>>,
 }
 
@@ -386,12 +370,12 @@ pub fn create_process_state() -> ProcessState {
 }
 
 impl ProcessState {
-    /// A new tid, or `None` if every one is in use.
+    /// Returns a new tid, or `None` if every tid is in use.
     pub fn allocate_tid(&self) -> Option<Tid> {
         self.tids.lock().insert_new(|_| ())
     }
 
-    /// Makes `tid` free again, once its thread is freed.
+    /// Makes `tid` free again. Its thread must have been freed.
     pub fn release_tid(&self, tid: Tid) {
         self.tids.lock().remove(tid);
     }
@@ -427,7 +411,7 @@ mod tests {
         assert_eq!(ids.insert_new(|_| ()), None);
     }
 
-    /// init (1) with the children 2 and 3; 3 has the child 4.
+    /// init (1) with the children 2 and 3. 3 has the child 4.
     fn tree() -> ProcessTree<&'static str> {
         let mut tree = ProcessTree::new();
         assert_eq!(tree.add(0, |_| "init"), Some(INIT_PID));
@@ -452,7 +436,7 @@ mod tests {
         );
         // A process without children.
         assert_eq!(tree.try_reap(4, WaitFor::Any).err(), Some(NoSuchChild));
-        // A child that runs still.
+        // A child that is still running.
         assert_eq!(tree.try_reap(3, WaitFor::Child(4)), Ok(None));
         assert_eq!(tree.try_reap(3, WaitFor::Any), Ok(None));
     }

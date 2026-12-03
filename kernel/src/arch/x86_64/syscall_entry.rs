@@ -1,21 +1,20 @@
-//! The `syscall` instruction: a second way into the system calls, next to
-//! `int 0x80` (see `idt.rs`). Both build the same [`TrapFrame`] and call the
+//! The entry point of the `syscall` instruction.
+//!
+//! It builds the same [`TrapFrame`] as `int 0x80` (see `idt.rs`) and calls the
 //! same `system_call`.
 //!
-//! `syscall` doesn't switch stacks: it only puts the user rip in rcx and the
-//! user rflags in r11, loads the kernel code segment and masks rflags with
-//! FMASK. The entry stub switches to the thread's kernel stack itself, with
-//! the per-CPU area that `swapgs` makes GS point at.
+//! `syscall` puts the user rip in rcx and the user rflags in r11, loads the
+//! kernel code segment, and clears the FMASK bits of rflags. It doesn't switch
+//! stacks: the entry stub does, with the per-CPU area that GS points at after
+//! `swapgs`.
 //!
-//! The GS rule: only the entry stub below uses GS, between its two `swapgs`.
-//! It swaps back before it enables interrupts or calls Rust code, so no Rust
-//! code and no interrupt handler ever runs with the kernel's GS base, and
-//! nothing else needs `swapgs`. Interrupts are masked in that window (FMASK
-//! clears IF), and an NMI there runs on its own stack (IST) and doesn't use
-//! GS.
+//! The GS rule: only the entry stub uses GS, between its two `swapgs`, with
+//! interrupts masked. Rust code and interrupt handlers never run with the
+//! kernel's GS base. An NMI can come in that window, but it has its own stack
+//! (IST) and doesn't use GS.
 //!
-//! The return is `sysretq` when [`can_sysret`] allows it, and the `iretq` of
-//! `interrupt_common` otherwise.
+//! The return is through `sysretq` if [`can_sysret`] allows it, and through
+//! the `iretq` of `interrupt_common` otherwise.
 
 use super::gdt::{USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 #[cfg(target_os = "none")]
@@ -28,14 +27,13 @@ use core::{
 };
 use kidneyos_shared::mem::USER_TOP;
 
-/// The per-CPU area that GS points at in the entry stub (the GS rule).
+/// The per-CPU area of the entry stub (see the GS rule).
 #[cfg(target_os = "none")]
 #[repr(C)]
 struct PerCpu {
-    /// The top of the running thread's kernel stack: the same value as
-    /// TSS.rsp0, which `gdt::set_kernel_stack` sets.
+    /// The top of the running thread's kernel stack, as in TSS.rsp0.
     kernel_stack_top: AtomicU64,
-    /// The user stack pointer, kept here while the stub switches stacks.
+    /// Holds the user stack pointer while the stub switches stacks.
     user_stack_pointer: AtomicU64,
 }
 
@@ -45,14 +43,13 @@ static PER_CPU: PerCpu = PerCpu {
     user_stack_pointer: AtomicU64::new(0),
 };
 
-/// Sets the kernel stack of `syscall` (see `gdt::set_kernel_stack`, which
-/// calls it with interrupts disabled).
+/// Sets the kernel stack of `syscall`. Only `gdt::set_kernel_stack` calls it.
 #[cfg(target_os = "none")]
 pub fn set_kernel_stack(top: u64) {
     PER_CPU.kernel_stack_top.store(top, Ordering::Relaxed);
 }
 
-/// rflags bits.
+// rflags bits.
 const RFLAGS_TF: u64 = 1 << 8;
 const RFLAGS_IF: u64 = 1 << 9;
 const RFLAGS_DF: u64 = 1 << 10;
@@ -61,23 +58,17 @@ const RFLAGS_RF: u64 = 1 << 16;
 const RFLAGS_VM: u64 = 1 << 17;
 const RFLAGS_AC: u64 = 1 << 18;
 
-/// The rflags bits that `syscall` clears: interrupts stay masked until
-/// `system_call` enables them (after the stack switch and the second
-/// `swapgs`), no single-step trap in the stub, the direction flag clear as
-/// the ABI wants, and AC clear (the AC rule: this path doesn't go through
-/// the `clac` of `interrupt_common`).
+/// The rflags bits that `syscall` clears. IF stays clear until `system_call`
+/// enables interrupts. AC is cleared here because this path doesn't run the
+/// `clac` of `interrupt_common` (see [`super::allow_user_access`]).
 const FMASK: u64 = RFLAGS_IF | RFLAGS_TF | RFLAGS_DF | RFLAGS_AC | RFLAGS_NT;
 
-/// Whether `sysretq` can return to the user frame with code segment `cs`,
-/// stack segment `ss`, instruction pointer `rip` and flags `rflags`; if not,
-/// the return is through `iretq`.
+/// Returns whether `sysretq` can return to the frame.
 ///
 /// `sysretq` loads the fixed user selectors and doesn't check rip: on Intel
-/// CPUs, a non-canonical rcx makes it raise #GP in ring 0, on the user stack.
-/// So it is only used for an ordinary return to user code: the user
-/// selectors, rip canonical and below `USER_TOP`, interrupts enabled (as in
-/// user mode) and no trap or virtual-8086 flags. A frame that a handler
-/// changed in another way returns through `iretq`.
+/// CPUs, a non-canonical rip raises #GP in ring 0 on the user stack. So the
+/// frame must have the user selectors, a canonical rip below `USER_TOP`,
+/// interrupts enabled, and no trap, resume or virtual-8086 flag.
 pub fn can_sysret(cs: u64, ss: u64, rip: u64, rflags: u64) -> bool {
     let canonical = !(1 << 47..0xFFFF_8000_0000_0000).contains(&rip);
     cs == u64::from(USER_CODE_SELECTOR)
@@ -88,8 +79,8 @@ pub fn can_sysret(cs: u64, ss: u64, rip: u64, rflags: u64) -> bool {
         && rflags & (RFLAGS_RF | RFLAGS_TF | RFLAGS_VM) == 0
 }
 
-/// Called by `syscall_entry` with the frame, with interrupts disabled.
-/// Returns whether to return with `sysretq`.
+/// Called by `syscall_entry`, with interrupts disabled. Returns whether to
+/// return through `sysretq`.
 #[cfg(target_os = "none")]
 extern "C" fn syscall_dispatch(frame: &mut TrapFrame) -> bool {
     idt::system_call(frame);
@@ -190,17 +181,19 @@ mod msr {
 #[cfg(target_os = "none")]
 fn read_msr(msr: u32) -> u64 {
     let (low, high): (u32, u32);
-    // SAFETY: Only reads an MSR that every x86_64 CPU has (the callers'),
-    // which changes nothing.
+    // SAFETY: Reads an MSR that every x86_64 CPU has, without side effects.
     unsafe {
         asm!("rdmsr", in("ecx") msr, out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags))
     };
     u64::from(high) << 32 | u64::from(low)
 }
 
+/// Writes `value` to `msr`.
+///
 /// # Safety
 ///
-/// Writing `value` to `msr` must not break the code that runs after.
+/// `value` must be valid for `msr`, and must not break the code that runs
+/// after.
 #[cfg(target_os = "none")]
 unsafe fn write_msr(msr: u32, value: u64) {
     #[expect(
@@ -214,12 +207,11 @@ unsafe fn write_msr(msr: u32, value: u64) {
     };
 }
 
-/// Turns on `syscall`, with `syscall_entry` as its entry point.
+/// Turns on `syscall`, with `syscall_entry` as the entry point.
 ///
 /// # Safety
 ///
-/// Must be called once, after `gdt::init` (whose selectors STAR names), with
-/// interrupts disabled.
+/// Must be called once, after `gdt::init`, with interrupts disabled.
 #[cfg(target_os = "none")]
 pub unsafe fn init() {
     unsafe extern "C" {
@@ -233,10 +225,9 @@ pub unsafe fn init() {
     let star = u64::from(super::gdt::KERNEL_DATA_SELECTOR) << 48
         | u64::from(super::gdt::KERNEL_CODE_SELECTOR) << 32;
     let per_cpu = &raw const PER_CPU as u64;
-    // SAFETY: The GS rule: user mode starts with GS base 0, and only the
-    // entry stub swaps in the per-CPU area. STAR names the GDT's selectors
-    // (checked above). LSTAR is the entry stub, which follows the GS rule
-    // and masks with FMASK. Nothing runs in user mode yet.
+    // SAFETY: User mode starts with GS base 0, and only the entry stub swaps in
+    // the per-CPU area. STAR names the GDT's selectors (checked above), and
+    // LSTAR the entry stub. Nothing runs in user mode yet.
     unsafe {
         write_msr(msr::STAR, star);
         write_msr(msr::LSTAR, syscall_entry as *const () as u64);

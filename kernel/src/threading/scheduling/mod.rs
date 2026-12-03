@@ -1,3 +1,5 @@
+//! The scheduler, and the ways to give up the CPU.
+
 mod fifo_scheduler;
 mod scheduler;
 pub mod thread_queues;
@@ -15,35 +17,33 @@ use crate::arch;
 use crate::interrupts::{IntrLevel, intr_get_level, mutex_irq::hold_interrupts};
 use crate::system::threads;
 
-/// The scheduler the kernel keeps (in `ThreadState::scheduler`): the FIFO
-/// policy for the ready threads, plus the blocked ones.
+/// Creates the kernel's scheduler, which uses the FIFO policy.
 pub fn create_scheduler() -> Box<dyn Scheduler + Send> {
     assert_eq!(intr_get_level(), IntrLevel::IntrOff);
 
     Box::new(ThreadQueues::<FIFOScheduler>::new())
 }
 
-/// Voluntarily relinquishes control of the CPU to another processor in the scheduler.
+/// Gives up the CPU to another thread.
 ///
-/// If no other thread can run, a thread that can continue just does. One that
-/// can't (it is blocking or dying) waits for an interrupt to make one runnable,
-/// with interrupts enabled. Such an interrupt preempts it like any other thread
-/// (it is still running, after all), so it may get here again after a while.
+/// If no other thread is ready, a `Ready` thread continues. A blocking or dying
+/// one waits, with interrupts enabled, until an interrupt makes a thread ready.
+/// Such an interrupt can preempt it, since it is still the running thread.
 fn scheduler_yield(status_for_current_thread: ThreadStatus) {
     // Restores this thread's interrupt state when it runs again.
     let _guard = hold_interrupts(IntrLevel::IntrOff);
 
     loop {
-        // With interrupts disabled, nothing can wake this thread between this
-        // check and it being marked as blocked by `switch_threads`.
+        // Interrupts are disabled, so no wakeup comes between this check and the
+        // switch, which marks the thread as blocked.
         if status_for_current_thread == ThreadStatus::Blocked && take_wakeup() {
             return;
         }
 
         let switch_to = threads().scheduler.lock().pop();
         if let Some(switch_to) = switch_to {
-            // SAFETY: Threads and Scheduler must be initialized and active.
-            // Interrupts must be disabled.
+            // SAFETY: Interrupts are disabled, and `switch_to` comes from the
+            // scheduler.
             unsafe { switch_threads(status_for_current_thread, switch_to) };
             return;
         }
@@ -55,13 +55,13 @@ fn scheduler_yield(status_for_current_thread: ThreadStatus) {
     }
 }
 
-// Voluntarily relinquishes control of the CPU and marks current thread as ready.
+/// Gives up the CPU. The running thread stays ready.
 pub fn scheduler_yield_and_continue() {
     crate::sync::held_spinlocks::debug_assert_none_held();
     scheduler_yield(ThreadStatus::Ready);
 }
 
-/// Voluntarily relinquishes control of the CPU and marks the current thread to die.
+/// Gives up the CPU. The running thread dies.
 pub fn scheduler_yield_and_die() -> ! {
     crate::sync::held_spinlocks::debug_assert_none_held();
     scheduler_yield(ThreadStatus::Dying);
@@ -69,9 +69,8 @@ pub fn scheduler_yield_and_die() -> ! {
     panic!("A thread was rescheduled after dying.");
 }
 
-/// Voluntarily relinquishes control of the CPU and marks the current thread
-/// as blocked, unless it has a pending wakeup. Use
-/// [`thread_sleep`](super::thread_sleep::thread_sleep), which says so.
+/// Gives up the CPU and blocks the running thread, unless it has a pending
+/// wakeup. Call it through [`thread_sleep`](super::thread_sleep::thread_sleep).
 pub fn scheduler_yield_and_block() {
     crate::sync::held_spinlocks::debug_assert_none_held();
     scheduler_yield(ThreadStatus::Blocked);

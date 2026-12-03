@@ -24,15 +24,12 @@ pub struct SystemState {
 
 impl core::fmt::Debug for SystemState {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        // probably isn't very helpful to show all the fields here.
         write!(f, "<SystemState>")
     }
 }
 
-/// The kernel state, set once by [`init_system`] when the threads are about to
-/// start. Boxed: `SystemState` is several KiB, and moving it through
-/// `Once::call_once` takes several copies on the boot stack in debug builds,
-/// which overflows it.
+/// The kernel state. It is boxed because moving the large `SystemState`
+/// overflows the boot stack in debug builds.
 static SYSTEM: spin::Once<Box<SystemState>> = spin::Once::new();
 
 /// Sets the kernel state. Panics if it is already set.

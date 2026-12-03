@@ -1,12 +1,15 @@
+//! The clocks of `clock_gettime`.
+
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
 use core::arch::asm;
 use kidneyos_syscalls::Timespec;
 
-// QEMU default is 100 ticks per second
-// This will need to be changed when compiling for a real system
+/// The assumed rate of the time stamp counter.
+///
+/// TODO: Measure it. The counter runs at the CPU's clock rate.
 pub const TICKS_PER_SECOND: u64 = 100;
 
-// Convert the RTC time to a Unix timestamp (seconds since 1970-01-01 00:00:00 UTC)
+/// Converts a UTC date and time to seconds since 1970-01-01 00:00:00 UTC.
 fn rtc_to_unix_timestamp(
     year: i32,
     month: u8,
@@ -36,11 +39,11 @@ fn rtc_to_unix_timestamp(
         + i64::from(seconds)
 }
 
-// Check if a year is a leap year
 fn is_leap_year(year: i32) -> bool {
     (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
 }
 
+/// The time since boot, from the time stamp counter.
 pub fn get_tsc() -> Timespec {
     let mut tsc_high: u32;
     let mut tsc_low: u32;
@@ -66,6 +69,7 @@ pub fn get_tsc() -> Timespec {
     }
 }
 
+/// The date and time of the real-time clock (RTC).
 pub fn get_rtc() -> Timespec {
     let mut seconds: u8;
     let mut minutes: u8;
@@ -74,16 +78,13 @@ pub fn get_rtc() -> Timespec {
     let mut month: u8;
     let mut year: u8;
 
-    // Each CMOS read selects a register on port 0x70 and then reads it from
-    // port 0x71. Another thread that gets the CPU between the two can select
-    // a different register, so interrupts stay off for the whole sequence.
+    // A read selects a register on port 0x70 and then reads port 0x71. With
+    // interrupts disabled, no other thread selects a register in between.
     let _interrupts = hold_interrupts(IntrLevel::IntrOff);
 
-    // SAFETY: The blocks only use the CMOS ports (0x70 and 0x71) and write
-    // only al (and the flags). With interrupts off, no other caller of this
-    // function can use the ports between a select and its read.
+    // SAFETY: The blocks use only the CMOS ports (see above), al and the flags.
     unsafe {
-        // Wait for the RTC to not be updating
+        // Wait until the RTC isn't updating.
         asm!(
             "2:",
             "mov al, 0x0A",  // Load RTC register A

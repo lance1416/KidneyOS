@@ -1,3 +1,5 @@
+//! Threads, processes and scheduling.
+
 mod context_switch;
 #[cfg(target_os = "none")]
 mod ktests;
@@ -25,20 +27,18 @@ use alloc::sync::Arc;
 use kidneyos_shared::println;
 use thread_control_block::ThreadControlBlock;
 
-/// Both are used by every context switch, including from the timer interrupt,
-/// so holding one with interrupts enabled would deadlock.
+/// The threads, except for those that are being switched. Every context switch
+/// takes both locks, also in the timer interrupt, so they mask interrupts.
 pub struct ThreadState {
     pub running_thread: SpinLockIrq<Option<Box<ThreadControlBlock>>>,
     pub scheduler: SpinLockIrq<Box<dyn Send + Scheduler>>,
 }
 
+/// Creates the thread state, without a running thread.
 pub fn create_thread_state() -> ThreadState {
     assert_eq!(intr_get_level(), IntrLevel::IntrOff);
 
-    // Initialize the scheduler.
     let scheduler = SpinLockIrq::new(create_scheduler());
-
-    // SAFETY: Interrupts must be disabled.
 
     ThreadState {
         running_thread: SpinLockIrq::new(None), // Drop Option<> and set this to the IDLE thread?
@@ -57,34 +57,26 @@ pub fn current_tid() -> Tid {
 }
 
 /// The address space of the running thread. The `running_thread` lock is
-/// released before this returns, so a caller that locks the address space
-/// never holds both.
+/// released before this returns.
 pub fn current_address_space() -> Arc<AddressSpace> {
     let running = threads().running_thread.lock();
     let thread = running.as_ref().expect("no running thread");
     Arc::clone(&thread.address_space)
 }
 
-/// Thread system must have been previously enabled.
+/// Starts the thread system. The running code becomes the first thread of the
+/// kernel process (`kernel`), in its address space, and runs the kernel shell.
 ///
-/// The running code becomes the first thread of the kernel process
-/// (`kernel`), in its address space, and runs the kernel shell. `init_elfs`
-/// are the user programs to start, each as its own process (a child of the
-/// kernel process).
+/// Each program in `init_elfs` starts as a child of the kernel process.
 pub fn thread_system_start(
     kernel: Arc<Process>,
     kernel_space: Arc<AddressSpace>,
     init_elfs: &[&[u8]],
 ) -> ! {
     assert_eq!(intr_get_level(), IntrLevel::IntrOff);
-    // We must 'turn the kernel thread into a thread'.
-    // This amounts to just making a TCB that will be in control of the kernel stack and will
-    // never exit.
-    // This thread also does not need to enter the `run_thread` function.
-    // SAFETY: The kernel thread's stack will be set up by the context switch following.
+    // The running code keeps its stack, the boot stack.
     let kernel_tcb = ThreadControlBlock::new_kernel_thread(kernel, kernel_space, processes());
 
-    // SAFETY: Interrupts must be disabled.
     *threads().running_thread.lock() = Some(Box::new(kernel_tcb));
 
     for init_elf in init_elfs {
@@ -108,19 +100,5 @@ pub fn thread_system_start(
 
     intr_enable();
 
-    // Eventually, the scheduler may run the kernel thread again.
-    // We may later replace this with code to clean up the kernel resources.
-    // For now, we will act as the idle thread.
-    // idle_function();
     rush_loop();
-
-    // This function never returns.
 }
-
-// /// The function run by the idle thread.
-// /// Continually yields and should never die.
-// extern "C" fn idle_function() -> ! {
-//     loop {
-//         scheduler_yield_and_continue();
-//     }
-// }

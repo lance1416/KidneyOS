@@ -1,5 +1,4 @@
-//! CPU features: which ones the CPU has (`cpuid`), and the protections that
-//! the kernel turns on at boot.
+//! CPU feature detection, and the CPU features that the kernel turns on.
 
 use core::arch::{asm, x86_64::__cpuid_count};
 use core::sync::atomic::Ordering;
@@ -14,22 +13,20 @@ const CPUID_7_EBX_SMEP: u32 = 1 << 7;
 /// CPUID leaf 7, subleaf 0, EBX bit 20: SMAP.
 const CPUID_7_EBX_SMAP: u32 = 1 << 20;
 
-/// CR4 bit 7: Page Global Enable. With it, the TLB keeps entries of global
-/// pages (the kernel's, see `kidneyos_shared::paging`) when CR3 is loaded.
+/// CR4 bit 7: Page Global Enable. A CR3 load doesn't flush global pages from
+/// the TLB.
 pub const CR4_PGE: u64 = 1 << 7;
 
-/// CR4 bit 20: Supervisor Mode Execution Prevention. With it, the kernel
-/// can't execute code from a user page: an instruction fetch from a page with
-/// the user bit set, in ring 0, is a page fault.
+/// CR4 bit 20: Supervisor Mode Execution Prevention. An instruction fetch from
+/// a user page in ring 0 is a page fault.
 pub const CR4_SMEP: u64 = 1 << 20;
 
-/// CR4 bit 21: Supervisor Mode Access Prevention. With it, a kernel read or
-/// write of a page with the user bit set is a page fault, unless RFLAGS.AC is
-/// set (see [`super::allow_user_access`]).
+/// CR4 bit 21: Supervisor Mode Access Prevention. A kernel access to a user
+/// page is a page fault unless RFLAGS.AC is set (see
+/// [`super::allow_user_access`]).
 pub const CR4_SMAP: u64 = 1 << 21;
 
-/// EBX of CPUID leaf 7, subleaf 0 (the structured extended features), or 0
-/// if the CPU doesn't have leaf 7.
+/// EBX of CPUID leaf 7, subleaf 0, or 0 if the CPU doesn't have the leaf.
 fn extended_features() -> u32 {
     if __cpuid_count(0, 0).eax >= 7 {
         __cpuid_count(7, 0).ebx
@@ -66,24 +63,23 @@ unsafe fn set_cr4_bits(bits: u64) {
     }
 }
 
-/// Turns on global pages (see [`CR4_PGE`]) if the CPU has them, and logs it.
+/// Turns on global pages ([`CR4_PGE`]) if the CPU has them, and logs it.
 ///
 /// # Safety
 ///
-/// The kernel page tables must be loaded: their kernel pages are global, and
-/// every change to one is followed by an `invlpg` (see `paging.rs`).
+/// The kernel page tables must be loaded, and every later change to a global
+/// page must be followed by an `invlpg` (see `paging.rs`).
 pub unsafe fn enable_global_pages() {
     let pge = __cpuid_count(1, 0).edx & CPUID_1_EDX_PGE != 0;
     if pge {
-        // SAFETY: The CPU has PGE. Per the caller, every change to a global
-        // page flushes it with `invlpg`, so no stale entry survives a CR3
-        // load. Setting PGE flushes the whole TLB.
+        // SAFETY: The CPU has PGE. Per the caller, changes to global pages are
+        // flushed. Setting PGE flushes the whole TLB.
         unsafe { set_cr4_bits(CR4_PGE) };
     }
     println!("Global pages: {}", state(pge));
 }
 
-/// What to log for a protection.
+/// How a feature's state is logged.
 fn state(on: bool) -> &'static str {
     if on {
         "on"
@@ -92,26 +88,22 @@ fn state(on: bool) -> &'static str {
     }
 }
 
-/// Turns on SMEP (see [`CR4_SMEP`]) and SMAP (see [`CR4_SMAP`]) if the CPU
-/// has them, and logs them.
+/// Turns on SMEP ([`CR4_SMEP`]) and SMAP ([`CR4_SMAP`]) if the CPU has them,
+/// and logs it.
 ///
 /// # Safety
 ///
-/// No code that the kernel runs may be in a user page, and from here on, the
-/// kernel may touch user pages only through the user copies (in
-/// `mem::user`): the kernel page tables must be loaded, and no user page
-/// mapped yet.
+/// The kernel page tables must be loaded and map no user page. From here on,
+/// the kernel must not run code from user pages, and may access them only
+/// through the user copies (`mem::user`).
 pub unsafe fn enable_protections() {
     let features = extended_features();
     let smep = features & CPUID_7_EBX_SMEP != 0;
     let smap = features & CPUID_7_EBX_SMAP != 0;
     let bits = if smep { CR4_SMEP } else { 0 } | if smap { CR4_SMAP } else { 0 };
-    // SAFETY: Only features that the CPU has. Per the caller, the kernel
-    // doesn't execute from user pages, and only the user copies access them,
-    // with AC set; so SMEP and SMAP change nothing for code that runs
-    // correctly. AC is clear here: the boot code never sets it.
+    // SAFETY: The CPU has these features. Per the caller, the kernel follows
+    // their rules. AC is clear: the boot code never sets it.
     unsafe { set_cr4_bits(bits) };
-    // From here on, `stac` and `clac` exist.
     super::SMAP_ON.store(smap, Ordering::Relaxed);
     println!(
         "CPU protections: SMEP {}, SMAP {}",

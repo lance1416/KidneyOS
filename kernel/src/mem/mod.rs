@@ -1,6 +1,4 @@
-//! Memory management: the kernel's allocator (on top of the frame allocator
-//! and its placement algorithms, which the assignments replace) and the
-//! virtual memory areas of user processes.
+//! The kernel allocator, user memory access and virtual memory areas.
 
 mod dummy_allocator;
 mod frame_allocator;

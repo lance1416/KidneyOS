@@ -1,3 +1,5 @@
+//! The frame allocator. Its core map has one entry for each frame.
+
 pub mod placement_algorithms;
 
 use self::placement_algorithms::PlacementAlgorithm;
@@ -134,7 +136,7 @@ mod tests {
         assert!(!core_map[indices.end - 1].next());
     }
 
-    // All placement policies should allocate the same frames for the below allocations
+    // All placement algorithms give the same frames for these allocations.
     fn setup<A>(frame_allocator: &mut FrameAllocatorSolution<A>, region: &NonNull<[u8]>)
     where
         A: PlacementAlgorithm,

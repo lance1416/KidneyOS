@@ -1,12 +1,10 @@
 //! x86_64 support.
 //!
-//! `boot.s` takes the CPU from the multiboot2 entry into long mode in the
-//! higher half, and [`kmain`] sets up the descriptor tables ([`gdt`], [`idt`])
-//! and page tables ([`paging`]) before starting the architecture-independent
-//! kernel. The items below are what the rest of the kernel uses.
+//! `boot.s` enters long mode and the higher half. [`kmain`] then sets up the
+//! descriptor tables ([`gdt`], [`idt`]) and the page tables ([`paging`]), and
+//! starts the architecture-independent kernel.
 //!
-//! Only the parts that make sense in a host process are built for the host
-//! tests (`target_os` other than "none").
+//! Host tests build only the parts that need no hardware.
 
 #[cfg(target_os = "none")]
 mod boot;
@@ -37,35 +35,30 @@ use core::{
     sync::atomic::{AtomicBool, Ordering, compiler_fence},
 };
 
-/// Whether SMAP is on (set once at boot, see `cpu::enable_protections`).
-/// Without SMAP, the CPU doesn't have `stac` and `clac` either: they are
-/// invalid instructions. `interrupt_common` reads it too.
+/// Whether SMAP is on. Set once at boot by `cpu::enable_protections`. Without
+/// SMAP, `stac` and `clac` are invalid instructions.
 static SMAP_ON: AtomicBool = AtomicBool::new(false);
 
 /// RFLAGS.AC, the alignment check flag. With SMAP on, the kernel can access
 /// user pages only while it is set.
 const RFLAGS_AC: u64 = 1 << 18;
 
-/// Sets AC, so that the kernel can access user pages, if SMAP is on.
+/// Sets AC if SMAP is on, so that the kernel can access user pages.
 ///
-/// The AC rule: the kernel sets AC (`stac`) only in the user copies
-/// (`mem::user`), for one copy, and clears it (`clac`) right after.
-/// `interrupt_common` clears it at entry, and `iretq` restores the
-/// interrupted code's AC; so an interrupt handler, and a thread that one
-/// switches to, never runs with it set.
+/// The AC rule: AC is set only during one user copy (`mem::user`).
+/// `interrupt_common` clears it at entry and `iretq` restores it, so an
+/// interrupt handler, and a thread that it switches to, runs with AC clear.
 ///
 /// # Safety
 ///
-/// Per the AC rule, the caller must call [`forbid_user_access`] right after
-/// its access to user memory, before it calls code that doesn't expect to
-/// touch user memory.
+/// The caller must call [`forbid_user_access`] right after its access to user
+/// memory, before it calls any other code.
 #[inline(always)]
 #[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub unsafe fn allow_user_access() {
     if SMAP_ON.load(Ordering::Relaxed) {
-        // SAFETY: The CPU has `stac` (SMAP is on). Per the caller, AC is set
-        // only for a user copy. The asm is a compiler barrier for memory, so
-        // the copy isn't moved out of the AC window.
+        // SAFETY: SMAP is on, so the CPU has `stac`. The asm is a compiler
+        // barrier for memory, so the copy stays in the AC window.
         unsafe { asm!("stac", options(nostack)) };
     }
 }
@@ -75,15 +68,13 @@ pub unsafe fn allow_user_access() {
 #[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub fn forbid_user_access() {
     if SMAP_ON.load(Ordering::Relaxed) {
-        // SAFETY: The CPU has `clac` (SMAP is on), and clearing AC only takes
-        // a permission away. The asm is a compiler barrier for memory, so the
-        // copy isn't moved out of the AC window.
+        // SAFETY: SMAP is on, so the CPU has `clac`. The asm is a compiler
+        // barrier for memory, so the copy stays in the AC window.
         unsafe { asm!("clac", options(nostack)) };
     }
 }
 
-/// Returns whether AC is set: whether the kernel may access user pages now
-/// (with SMAP on).
+/// Returns whether AC is set (see [`allow_user_access`]).
 #[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub fn user_access_allowed() -> bool {
     let flags: u64;
@@ -122,18 +113,19 @@ pub fn disable_interrupts() {
     compiler_fence(Ordering::SeqCst);
 }
 
-/// With interrupts disabled, enables them until one has been handled. `sti`
-/// only takes effect after the next instruction, so none can slip in before
-/// the `hlt`.
+/// Enables interrupts, waits for one to be handled, and disables them again.
+///
+/// Call it with interrupts disabled. `sti` takes effect after the next
+/// instruction, so no interrupt can come before the `hlt`.
 #[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub fn wait_for_interrupt() {
     compiler_fence(Ordering::SeqCst);
-    // SAFETY: Handling interrupts is safe here, per the caller.
+    // SAFETY: Only waits; the IDT handles every interrupt.
     unsafe { asm!("sti", "hlt", "cli", options(nostack)) };
     compiler_fence(Ordering::SeqCst);
 }
 
-/// Halts the CPU for good.
+/// Halts the CPU forever.
 #[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub fn halt_forever() -> ! {
     loop {
@@ -143,7 +135,7 @@ pub fn halt_forever() -> ! {
     }
 }
 
-/// Drops to user mode, continuing at `ip` with the stack pointer `sp`.
+/// Enters user mode at `ip` with the stack pointer `sp`.
 ///
 /// # Safety
 ///
@@ -151,13 +143,13 @@ pub fn halt_forever() -> ! {
 /// stack must have been set with [`set_kernel_stack`].
 #[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub unsafe fn enter_user_mode(ip: core::ptr::NonNull<u8>, sp: core::ptr::NonNull<u8>) -> ! {
-    // Interrupts enabled in user mode (IF), and the reserved bit 1.
+    // IF, and the reserved bit 1.
     const USER_RFLAGS: u64 = 0x202;
     // SAFETY: Per the caller, user mode can run at ip and sp.
     unsafe {
         asm!(
-            // Data segments are mostly ignored in long mode, but iretq resets
-            // the ones with a privileged descriptor anyway.
+            // iretq clears the data segment registers that hold a kernel
+            // descriptor, so load the user's.
             "mov ds, {data:e}",
             "mov es, {data:e}",
             // The interrupt frame iretq returns with.

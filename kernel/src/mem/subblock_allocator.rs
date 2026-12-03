@@ -1,12 +1,9 @@
-//! Fixed-size subblocks carved out of frames, for small allocations.
+//! The heap: fixed-size subblocks of frames, for small allocations.
 //!
-//! Each subblock size has a free list. A frame is split into subblocks of one
-//! size when that size's list is empty. The allocator counts the subblocks in
-//! use in each frame, and gives a frame back to the frame allocator when none
-//! of its subblocks are in use any more, unless the frame's size would then
-//! have less than one frame's worth of free subblocks left (so that a size
-//! whose use goes up and down around a frame boundary doesn't split and free a
-//! frame each time).
+//! Each subblock size has a free list. If it is empty, a new frame is split
+//! into subblocks of that size. A frame whose subblocks are all free goes back
+//! to the frame allocator, if at least one frame's worth of free subblocks of
+//! that size is left.
 
 use super::FrameAllocator;
 use core::ptr::NonNull;
@@ -17,12 +14,11 @@ use core::{
 use kidneyos_shared::mem::PAGE_FRAME_SIZE;
 
 const SUBBLOCK_TYPE_COUNT: usize = 8;
-/// Allowed subblock sizes, which must be powers of 2.
+/// The subblock sizes. They must be powers of 2.
 const SUBBLOCK_SIZES: [usize; SUBBLOCK_TYPE_COUNT] = [16, 32, 64, 128, 256, 512, 1024, 2048];
 
-/// Returns the smallest subblock size that fits the given number of bytes
-/// in terms of its index in `SUBBLOCK_SIZES`. Returns SUBBLOCK_TYPE_COUNT
-/// if the requested size is larger than the largest subblock size.
+/// Returns the index in `SUBBLOCK_SIZES` of the smallest size that fits
+/// `layout`, or `SUBBLOCK_TYPE_COUNT` if none does.
 fn get_best_subblock_size_idx(layout: Layout) -> usize {
     let num_bytes = layout.size().max(layout.align());
 
@@ -47,30 +43,29 @@ struct ListNode {
 const _: () = assert!(size_of::<ListNode>() <= SUBBLOCK_SIZES[0]);
 const _: () = assert!(align_of::<ListNode>() <= SUBBLOCK_SIZES[0]);
 
+/// The subblock allocator, on top of a frame allocator.
 pub struct SubblockAllocatorSolution<F: FrameAllocator> {
     /// The free list of each subblock size.
     list_heads: [Option<NonNull<ListNode>>; SUBBLOCK_TYPE_COUNT],
     /// The length of each free list.
     free_counts: [usize; SUBBLOCK_TYPE_COUNT],
-    /// The start of the memory that the frame allocator hands out frames
-    /// from.
+    /// The start of the frame allocator's memory.
     region_start: usize,
-    /// For each frame of that memory, by frame number, the number of its
-    /// subblocks in use. Allocated from the frame allocator.
+    /// For each frame of that memory, the number of its subblocks in use.
+    /// Allocated from the frame allocator.
     in_use: NonNull<[u16]>,
     frame_allocator: F,
 }
 
 impl<F: FrameAllocator> SubblockAllocatorSolution<F> {
     /// Creates a subblock allocator on top of `frame_allocator`, which hands
-    /// out frames from `region`. The per-frame subblock counts take
-    /// `2 * region.len() / PAGE_FRAME_SIZE` bytes from `frame_allocator`.
+    /// out frames from `region`.
     pub fn new(mut frame_allocator: F, region: NonNull<[u8]>) -> Result<Self, AllocError> {
         let frames = region.len() / PAGE_FRAME_SIZE;
         let count_frames = (frames * size_of::<u16>()).div_ceil(PAGE_FRAME_SIZE).max(1);
         let counts = frame_allocator.alloc(count_frames)?.cast::<u16>();
-        // SAFETY: The frame allocator just handed out `count_frames` frames,
-        // which hold `frames` u16s, at a page-aligned address.
+        // SAFETY: These are new frames, which hold `frames` u16s at a
+        // page-aligned address.
         unsafe { counts.write_bytes(0, frames) };
 
         Ok(SubblockAllocatorSolution {
@@ -82,7 +77,7 @@ impl<F: FrameAllocator> SubblockAllocatorSolution<F> {
         })
     }
 
-    /// The subblock-in-use count of the frame that `subblock` is in.
+    /// The number of subblocks in use in the frame that contains `subblock`.
     fn in_use_count(&mut self, subblock: NonNull<ListNode>) -> &mut u16 {
         let frame = (subblock.as_ptr() as usize)
             .checked_sub(self.region_start)
@@ -97,8 +92,7 @@ impl<F: FrameAllocator> SubblockAllocatorSolution<F> {
     /// Pops a subblock off free list `index`.
     fn pop(&mut self, index: usize) -> Option<NonNull<ListNode>> {
         let node = self.list_heads[index]?;
-        // SAFETY: Nodes on the free lists are free subblocks that hold a
-        // ListNode.
+        // SAFETY: Nodes on the free lists hold a ListNode.
         self.list_heads[index] = unsafe { node.as_ref().next };
         self.free_counts[index] -= 1;
         *self.in_use_count(node) += 1;
@@ -111,8 +105,8 @@ impl<F: FrameAllocator> SubblockAllocatorSolution<F> {
     ///
     /// `node` must be a subblock of size index `index`, which nothing uses.
     unsafe fn push(&mut self, index: usize, node: NonNull<ListNode>) {
-        // SAFETY: The caller guarantees that the subblock is free; subblocks
-        // are aligned to their size, which is enough for a ListNode.
+        // SAFETY: Per the caller. Subblocks are aligned to their size, which is
+        // enough for a ListNode.
         unsafe {
             node.write(ListNode {
                 next: self.list_heads[index],
@@ -133,12 +127,12 @@ impl<F: FrameAllocator> SubblockAllocatorSolution<F> {
         Ok(())
     }
 
-    /// Takes the free subblocks of `frame` off free list `index`, and gives
-    /// the frame back to the frame allocator.
+    /// Removes the subblocks of `frame` from free list `index`, and gives the
+    /// frame back to the frame allocator.
     ///
     /// # Safety
     ///
-    /// No subblock of `frame` may be in use.
+    /// All subblocks of `frame` must be free and of size index `index`.
     unsafe fn release_frame(&mut self, index: usize, frame: usize) {
         let in_frame = |node: NonNull<ListNode>| {
             (frame..frame + PAGE_FRAME_SIZE).contains(&(node.as_ptr() as usize))
@@ -161,21 +155,13 @@ impl<F: FrameAllocator> SubblockAllocatorSolution<F> {
             current = next;
         }
         let frame = NonNull::new(frame as *mut u8).expect("frames are non-null");
-        // SAFETY: The frame came from this frame allocator, and nothing uses
-        // it any more (none of its subblocks are on a list or in use).
+        // SAFETY: The frame came from this frame allocator, and none of its
+        // subblocks are on a list or in use.
         unsafe { self.frame_allocator.dealloc(frame) };
     }
 
-    /// Allocate a fixed size block for the size requested by 'layout'
-    ///
-    /// Allocations always come from the head of each LinkedList - this is very similar to
-    /// LinkedList.pop() operation
-    ///
-    /// If the LinkedList is empty, a frame is allocated and dividing into chunks equal to
-    /// the size of the subblock size corresponding to that LinkedList
-    ///
-    /// If the allocation size is larger than the largest subblock size (2048 bytes), a frame(s)
-    /// is allocated instead of dividing into subblocks
+    /// Allocates a subblock for `layout`, or whole frames if it is larger than
+    /// the largest subblock.
     pub fn allocate(&mut self, layout: Layout) -> Result<*mut u8, AllocError> {
         let index = get_best_subblock_size_idx(layout);
 
@@ -191,24 +177,19 @@ impl<F: FrameAllocator> SubblockAllocatorSolution<F> {
         Ok(node.as_ptr().cast::<u8>())
     }
 
-    /// Deallocate the region of memory pointed to by 'ptr' with size 'layout'
-    ///
-    /// The subblock goes back on the head of its free list (like
-    /// linked_list.insert_head()). If that leaves its frame with no subblock
-    /// in use, the frame may go back to the frame allocator (see the module
-    /// documentation).
+    /// Frees the allocation at `ptr`.
     ///
     /// # Safety
     ///
-    /// `ptr` must have been returned by `allocate` with the same `layout`,
-    /// and not deallocated since.
+    /// `ptr` must have been returned by `allocate` with the same `layout`, and
+    /// not freed since. Nothing may use the memory afterwards.
     pub unsafe fn deallocate(&mut self, ptr: *mut u8, layout: Layout) {
         let index = get_best_subblock_size_idx(layout);
         let ptr = NonNull::new(ptr).expect("deallocated pointer is non-null");
 
         if index == SUBBLOCK_TYPE_COUNT {
-            // SAFETY: The caller guarantees that `allocate` got it from the
-            // frame allocator.
+            // SAFETY: Per the caller. `allocate` got it from the frame
+            // allocator.
             unsafe { self.frame_allocator.dealloc(ptr) };
             return;
         }
@@ -217,8 +198,7 @@ impl<F: FrameAllocator> SubblockAllocatorSolution<F> {
         let count = self.in_use_count(node);
         *count = count.checked_sub(1).expect("subblock freed twice");
         let frame_empty = *count == 0;
-        // SAFETY: The caller guarantees that the subblock is of this size and
-        // no longer used.
+        // SAFETY: Per the caller, the subblock has this size and is unused.
         unsafe { self.push(index, node) };
 
         if frame_empty && self.free_counts[index] >= 2 * subblocks_per_frame(index) {
@@ -228,32 +208,25 @@ impl<F: FrameAllocator> SubblockAllocatorSolution<F> {
         }
     }
 
-    /// Return a mutable reference to underlying frame allocator
-    ///
-    /// This function should be used for memory allocations that do not go through the kernel
-    /// allocator and instead requests directly from the frame allocator
+    /// Returns the frame allocator, to allocate whole frames.
     pub fn get_frame_allocator(&mut self) -> &mut F {
         &mut self.frame_allocator
     }
 
-    /// Uninitialize the subblock and frame allocator
+    /// Does nothing, and returns true.
     ///
-    /// Returns true if no leaks, false if leaks
-    /// TODO
+    /// TODO: Return whether everything has been freed.
     pub fn deinit(&mut self) -> bool {
         true
     }
 
-    /// Check to see if the allocator is empty or not
-    ///
-    /// Returns true on empty, false if not
+    /// Whether every free list is empty.
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.list_heads.iter().all(Option::is_none)
     }
 
-    /// Returns the length of the free list of `subblock_size`, which must be
-    /// one of `SUBBLOCK_SIZES`.
+    /// The length of the free list of `subblock_size`.
     #[cfg(test)]
     pub fn length_of_lst(&self, subblock_size: usize) -> usize {
         let index = SUBBLOCK_SIZES
@@ -287,8 +260,7 @@ mod tests {
 
     type Subblocks = SubblockAllocatorSolution<FrameAllocatorSolution<NextFit>>;
 
-    /// A subblock allocator over `frames` frames, of which the counts take
-    /// one.
+    /// A subblock allocator over `FRAMES` frames. The counts take one of them.
     fn allocator<const FRAMES: usize>() -> Result<Subblocks, Box<dyn Error>> {
         let core_map = [CoreMapEntry::default(); FRAMES];
         let layout = Layout::from_size_align(PAGE_FRAME_SIZE * FRAMES, PAGE_FRAME_SIZE)?;

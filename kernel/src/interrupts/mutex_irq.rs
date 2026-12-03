@@ -11,19 +11,17 @@ use core::{
     ops::{Deref, DerefMut},
 };
 
-/// Makes a type `!Send` (and `!Sync`) without the `negative_impls` feature: a
-/// raw pointer is neither. A guard of a lock that masks interrupts or that
-/// records its holder must be released by the thread that took it.
+/// Makes a type `!Send` and `!Sync`, for guards that the thread that took
+/// them must release.
 pub(crate) type NotSend = PhantomData<*const ()>;
 
-/// A guard for withholding interrupts, with whether they were enabled before.
+/// Restores the previous interrupt state when it is dropped.
 pub struct InterruptsGuard {
     were_enabled: bool,
     _not_send: NotSend,
 }
 
-/// Sets whether interrupts can occur until the `InterruptsGuard` is dropped.
-/// After it is dropped, the interrupts are returned to the previous state.
+/// Enables or disables interrupts until the guard is dropped.
 pub fn hold_interrupts(level: IntrLevel) -> InterruptsGuard {
     let guard = InterruptsGuard {
         were_enabled: intr_get_level() == IntrLevel::IntrOn,
@@ -49,19 +47,16 @@ impl Drop for InterruptsGuard {
 /// A spinlock that masks interrupts while it is held.
 ///
 /// It is the only lock that an interrupt handler may take. Hold it only for
-/// short sections that don't block (don't sleep, don't take a sleep lock).
-/// On one CPU, masking interrupts already makes the holder the only thing
-/// running, so the spinning only happens if a lock is taken twice (a bug).
+/// short sections that don't block.
 pub struct SpinLockIrq<T: ?Sized> {
     lock: Mutex<T>,
 }
 
-/// A guard of a [`SpinLockIrq`]: the data, with interrupts masked. It is
-/// `!Send` (through its [`InterruptsGuard`]).
+/// Access to the data of a [`SpinLockIrq`], with interrupts masked. It is
+/// `!Send`.
 pub struct SpinLockIrqGuard<'a, T: ?Sized + 'a> {
     guard: MutexGuard<'a, T>,
-    // Dropped after `guard`, so interrupts are only unmasked once the lock is
-    // free.
+    // Dropped after `guard`, so the lock is free when interrupts are restored.
     _interrupts: InterruptsGuard,
 }
 
@@ -74,7 +69,7 @@ impl<T> SpinLockIrq<T> {
 }
 
 impl<T: ?Sized> SpinLockIrq<T> {
-    /// Masks interrupts and takes the lock.
+    /// Takes the lock, and masks interrupts while it is held.
     #[inline(always)]
     pub fn lock(&self) -> SpinLockIrqGuard<'_, T> {
         loop {
@@ -85,8 +80,7 @@ impl<T: ?Sized> SpinLockIrq<T> {
         }
     }
 
-    /// Masks interrupts and takes the lock if it is free; otherwise restores
-    /// the interrupt level and returns `None`.
+    /// Takes the lock if it is free, and masks interrupts while it is held.
     #[inline(always)]
     pub fn try_lock(&self) -> Option<SpinLockIrqGuard<'_, T>> {
         if self.lock.is_locked() {

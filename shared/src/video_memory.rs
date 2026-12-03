@@ -1,18 +1,15 @@
 //! The VGA text screen.
 //!
-//! [`TextScreen`] has the logic (cursor, line breaks, scrolling) and works on
-//! any [`Cells`]; [`Vga`] is the memory-mapped hardware buffer, written with
-//! volatile accesses. The kernel reaches the screen through the console
-//! ([`crate::console`]).
+//! [`TextScreen`] has the logic, for any [`Cells`]. [`Vga`] is the hardware. The
+//! kernel uses the screen through the console ([`crate::console`]).
 
 use core::fmt;
 
 pub use crate::console::video_memory_writer;
 
-/// Physical address of the VGA text mode buffer.
+/// The physical address of the VGA text buffer.
 pub const VIDEO_MEMORY_PHYS: usize = 0xb8000;
-/// Virtual address the VGA text mode buffer is accessed at: through the
-/// direct map of physical memory.
+/// The address of the VGA text buffer in the direct map.
 pub const VIDEO_MEMORY_BASE: usize = VIDEO_MEMORY_PHYS + crate::mem::PHYS_MAP_OFFSET;
 pub const VIDEO_MEMORY_COLS: usize = 80;
 const VIDEO_MEMORY_LINES: usize = 25;
@@ -37,8 +34,8 @@ pub enum Colour {
     White = 15,
 }
 
-/// The colours of a character: the foreground in the low four bits, the
-/// background in the next three (the top bit is blink).
+/// The colours of a character: the foreground in bits 0 to 3, the background in
+/// bits 4 to 6. Bit 7 is blink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attribute(u8);
 
@@ -57,7 +54,7 @@ pub struct Character {
 }
 
 impl Character {
-    /// The cell as the hardware stores it: the character in the low byte.
+    /// The hardware format: the character is in the low byte.
     fn to_u16(self) -> u16 {
         u16::from(self.ascii) | u16::from(self.attribute.0) << 8
     }
@@ -92,10 +89,8 @@ impl Cells for [Character; VIDEO_MEMORY_SIZE] {
     }
 }
 
-/// The VGA text mode buffer and the VGA cursor.
-///
-/// Only the console has one (see [`VideoMemoryWriter::vga`]), so its cells
-/// are only reached through the console lock.
+/// The VGA text buffer and cursor. Only the console has one, so the console lock
+/// protects them.
 pub struct Vga(());
 
 impl Vga {
@@ -107,8 +102,8 @@ impl Vga {
 
 impl Cells for Vga {
     fn get(&self, index: usize) -> Character {
-        // SAFETY: The cell is in the VGA buffer, which the direct map maps,
-        // and only this (one) `Vga` accesses it. Volatile, since it is MMIO.
+        // SAFETY: The cell is in the VGA buffer, which the direct map maps, and only
+        // this `Vga` accesses it. Volatile, since it is MMIO.
         Character::from_u16(unsafe { Self::cell(index).read_volatile() })
     }
 
@@ -119,8 +114,7 @@ impl Cells for Vga {
 
     fn show_cursor(&mut self, index: usize) {
         use crate::serial::outb;
-        // The CRT controller's index and data ports, and its cursor location
-        // registers.
+        // The ports and cursor registers of the CRT controller.
         const INDEX: u16 = 0x3D4;
         const DATA: u16 = 0x3D5;
         const CURSOR_HIGH: u8 = 0x0E;
@@ -138,22 +132,21 @@ impl Cells for Vga {
     }
 }
 
-/// A text screen that is written like a terminal: line breaks on `\n` and
-/// at the end of each row, and scrolling at the bottom.
+/// A text screen that works like a terminal: it breaks lines at `\n` and at the
+/// end of a row, and scrolls at the bottom.
 pub struct TextScreen<C> {
     cells: C,
-    /// The cell the next character goes in. It is `VIDEO_MEMORY_SIZE` after
-    /// the bottom row is full, until the next character scrolls the screen.
+    /// The cell of the next character. It is `VIDEO_MEMORY_SIZE` when the bottom
+    /// row is full, and the next character then scrolls the screen.
     pub cursor: usize,
-    /// The colours of the characters written.
+    /// The colours of new characters.
     pub attribute: Attribute,
-    /// The last character filled the last column of its row, so the cursor
-    /// moved to the next row. A newline right after it only ends that row:
-    /// it does not add an empty row.
+    /// Whether the last character filled its row, which moved the cursor to the
+    /// next row. A newline then doesn't move it again.
     wrap_pending: bool,
 }
 
-/// The screen the kernel writes to.
+/// The screen of the kernel.
 pub type VideoMemoryWriter = TextScreen<Vga>;
 
 impl VideoMemoryWriter {
@@ -215,10 +208,9 @@ impl<C: Cells> TextScreen<C> {
         self.wrap_pending = self.cursor.is_multiple_of(VIDEO_MEMORY_COLS);
     }
 
-    /// Moves the cursor down `n` lines, to the start of a line, without
-    /// scrolling.
+    /// Moves the cursor down `n` lines, to the start of a line. Doesn't scroll.
     pub fn skip_lines(&mut self, mut n: usize) {
-        // A pending wrap already moved the cursor down one line.
+        // A pending wrap has already moved the cursor down one line.
         if core::mem::take(&mut self.wrap_pending) || !self.cursor.is_multiple_of(VIDEO_MEMORY_COLS)
         {
             self.cursor = self.cursor.next_multiple_of(VIDEO_MEMORY_COLS);
@@ -393,8 +385,7 @@ mod tests {
         for line in 0..LINES {
             writeln!(s, "line {line}").expect("no error");
         }
-        // The last newline leaves the cursor past the end, without
-        // scrolling yet.
+        // The last newline doesn't scroll yet.
         assert_eq!(s.cursor, SIZE);
         assert_eq!(row(&s, 0).as_str(), "line 0");
         write!(s, "next").expect("no error");
@@ -469,7 +460,7 @@ mod tests {
         };
         assert_eq!(c.to_u16(), 0x1E41);
         assert_eq!(Character::from_u16(0x1E41), c);
-        // The background only has three bits; the top bit is blink.
+        // The background has three bits.
         assert_eq!(Attribute::new(Colour::White, Colour::White).0, 0x7F);
     }
 }

@@ -21,11 +21,9 @@ const PIC_EOI: u8 = 0x20; /* End-of-interrupt command code */
 ///
 /// # Safety
 ///
-/// Same as [`pic_remap`]: it changes which interrupts come, and as which
-/// vectors.
+/// `byte` must be valid for the port at this point.
 unsafe fn out(port: u16, byte: u8) {
-    // SAFETY: The ports used here belong to the PICs and the PIT, which only
-    // affect interrupt delivery (per the caller).
+    // SAFETY: The ports belong to the PICs and the PIT. Per the caller.
     unsafe { outb(port, byte) };
 }
 
@@ -37,28 +35,27 @@ unsafe fn out(port: u16, byte: u8) {
 /// Interrupts must be disabled, and the IDT must handle the new vectors
 /// before they are enabled.
 pub unsafe fn pic_remap(offset1: u8, offset2: u8) {
-    // SAFETY: Per the caller. Each step is a byte of the PICs' initialization
-    // sequence, in order.
+    // SAFETY: Per the caller. The bytes are the PICs' initialization sequence.
     unsafe {
-        // Send command: Begin 3-byte initialization sequence.
+        // ICW1: start the initialization.
         out(PIC1_CMD, ICW1_INIT + ICW1_ICW4);
         io_wait();
         out(PIC2_CMD, ICW1_INIT + ICW1_ICW4);
         io_wait();
 
-        // Send data 1: Set interrupt offset.
+        // ICW2: the vector offset.
         out(PIC1_DATA, offset1);
         io_wait();
         out(PIC2_DATA, offset2);
         io_wait();
 
-        // Byte 2: Configure chaining between PIC1 and PIC2.
+        // ICW3: PIC2 is at IRQ 2 of PIC1.
         out(PIC1_DATA, 4);
         io_wait();
         out(PIC2_DATA, 2);
         io_wait();
 
-        // Send data 3: Set mode.
+        // ICW4: the mode.
         out(PIC1_DATA, ICW4_8086);
         io_wait();
         out(PIC2_DATA, ICW4_8086);
@@ -75,15 +72,14 @@ pub unsafe fn pic_remap(offset1: u8, offset2: u8) {
 pub unsafe fn init_pit() {
     // SAFETY: Per the caller.
     unsafe {
-        // program the PIT
-        // channel 0 (bit 6-7), lo/hi-byte (bit 4-5), rate generator (bit 1-3)
+        // Channel 0, low byte then high byte, mode 2 (rate generator).
         out(0x43, 0b00110100);
 
         // Reload value 0xffff, low byte first.
         out(0x40, 0xff);
         out(0x40, 0xff);
 
-        // unmask and activate all IRQs
+        // Unmask all IRQs.
         out(PIC1_DATA, 0x0);
         out(PIC2_DATA, 0x0);
     }
@@ -105,9 +101,8 @@ pub unsafe fn send_eoi(irq: u8) {
     }
 }
 
-/// Waits a little (an I/O cycle) for the PICs to take a command.
+/// Waits one I/O cycle, so that the PICs can process a command.
 fn io_wait() {
-    // http://wiki.osdev.org/Inline_Assembly/Examples#IO_WAIT
     // SAFETY: Nothing uses port 0x80 (the POST code port).
     unsafe { outb(0x80, 0) };
 }

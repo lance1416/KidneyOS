@@ -1,4 +1,4 @@
-//! User programs: loading them, and the system calls they make.
+//! Loading user programs, and their system calls.
 
 pub mod abi;
 pub mod elf;

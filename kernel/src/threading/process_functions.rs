@@ -37,8 +37,8 @@ pub fn load_program(data: &[u8]) -> Result<ProgramImage, Errno> {
 /// Starts `image` as a new process, a child of `parent`, with the working
 /// directory `cwd` and the files `fds`. Returns its pid.
 ///
-/// On failure, `cwd` and `fds` are released. Takes the root file system lock
-/// then, so the caller must hold no lock.
+/// On failure, `cwd` and `fds` are released. That takes the root file system
+/// lock, so the caller must hold no lock.
 pub fn start_user_process(
     image: ProgramImage,
     parent: Pid,
@@ -81,40 +81,36 @@ pub fn start_user_process(
     Ok(pid)
 }
 
-/// Releases what a process that never started would have owned.
+/// Releases the resources of a process that was never created.
 fn release_unused(mut pcb: ProcessControlBlock) {
     pcb.take_resources().release();
 }
 
-/// Starts the program at `path` (relative to the running process's working
-/// directory) as a child of the running process, which shares its files and
-/// working directory with it. Returns the child's pid.
+/// Starts the program at `path` as a child of the running process, with the same
+/// files and working directory. Returns the child's pid.
 pub fn spawn(path: &str) -> Result<Pid, Errno> {
     let me = process::current();
     let cwd = me.pcb.lock().cwd.clone();
     let data = crate::fs::read_file(cwd.dir, path)?;
     let image = load_program(&data)?;
     drop(data);
-    // The cwd may have changed meanwhile (not in a process with one thread,
-    // which is running this).
+    // `cwd` is still current: the process's only thread runs this.
     let fds = me.pcb.lock().fds.duplicate();
     let cwd = root_filesystem().lock().share_cwd(&cwd);
     start_user_process(image, me.pid, cwd, fds)
 }
 
 /// Replaces the program of the running process with the one at `path`. The
-/// process keeps its pid, files and working directory. Returns only on
-/// failure; on success, it runs the new program.
+/// process keeps its pid, files and working directory. Returns only on failure.
 pub fn execve(path: String) -> Errno {
     let entry = match replace_image(&path) {
         Ok(entry) => entry,
         Err(errno) => return errno,
     };
     drop(path);
-    // SAFETY: `entry` is the new program's entry point and
-    // USER_STACK_TOP_VIRT the top of its stack VMA, in the address space that
-    // `replace_image` loaded. Nothing on this stack needs to be dropped:
-    // `replace_image` has returned, and `path` is dropped.
+    // SAFETY: `replace_image` loaded the address space, where `entry` is the
+    // program's entry point and USER_STACK_TOP_VIRT the top of its stack VMA.
+    // Nothing on this stack needs to be dropped.
     unsafe {
         crate::arch::enter_user_mode(
             entry,
@@ -123,7 +119,7 @@ pub fn execve(path: String) -> Errno {
     }
 }
 
-/// Loads the program at `path` in place of the running process's, and
+/// Replaces the image of the running process with the program at `path`, and
 /// returns its entry point.
 fn replace_image(path: &str) -> Result<NonNull<u8>, Errno> {
     let me = process::current();
@@ -141,38 +137,35 @@ fn replace_image(path: &str) -> Result<NonNull<u8>, Errno> {
     let old_thread_space = {
         let mut running = threads().running_thread.lock();
         let thread = running.as_mut().expect("no running thread");
-        // SAFETY: Every address space maps the kernel half (where this code
-        // and its stack are) the same way. With the running thread's lock
-        // held (interrupts masked), no switch sees the thread with the old
-        // address space and the new one loaded.
+        // SAFETY: Every address space maps the kernel half the same way. The
+        // lock masks interrupts, so no switch comes before the thread has the
+        // new address space.
         unsafe { space.lock().load() };
         core::mem::replace(&mut thread.address_space, space)
     };
-    // Not loaded any more, so the old page tables and frames can go.
+    // The old address space isn't loaded any more.
     drop(old_thread_space);
     drop(old_space);
     root_filesystem().lock().release_vmas(&old_vmas);
     Ok(image.entry)
 }
 
-/// Ends the running process with `exit_code`: closes its files, gives up
-/// its memory, and leaves its exit status for its parent.
+/// Ends the running process with `exit_code`: releases its resources, and
+/// leaves its exit status for its parent.
 ///
-/// The caller must hold no lock (as at the start or the end of a system
-/// call, or in a fault handler for a fault in user mode): the thread never
-/// returns, so a lock that it holds would never be released.
+/// The caller must hold no lock, since the thread never returns.
 pub fn exit_process(exit_code: i32) -> ! {
     let process = process::current();
     assert_ne!(process.pid, INIT_PID, "the kernel process exits");
     println!("Process {} exited with code {exit_code}", process.pid);
     finish_exit(&process, exit_code);
-    // Nothing that this frame owns may be left when the thread dies.
+    // The thread never returns to drop it.
     drop(process);
     thread_functions::exit_thread(exit_code);
 }
 
-/// Releases the resources of `process`, whose only thread is the running
-/// one or never ran, makes it a zombie and tells its parent.
+/// Releases the resources of `process`, makes it a zombie and wakes its parent.
+/// Its only thread must be the running one, or must never have run.
 fn finish_exit(process: &Process, exit_code: i32) {
     process.take_resources().release();
     let (reaped, parent) = {
@@ -184,22 +177,21 @@ fn finish_exit(process: &Process, exit_code: i32) {
             .and_then(|parent| tree.get(parent).cloned());
         (reaped, parent)
     };
-    // Freed outside the tree lock (the allocators come after it).
+    // Freed without the tree lock.
     drop(reaped);
     if let Some(parent) = parent {
         parent.child_exited.wake_all();
     }
 }
 
-/// Ends the running process because of something it did wrong (like a page
-/// fault outside its memory), with exit code -1.
+/// Ends the running process with exit code -1, because of an error that it made.
 pub fn kill_process(reason: Arguments) -> ! {
     eprintln!("Process {} killed: {reason}", process::current().pid);
     exit_process(-1);
 }
 
-/// Waits for a child of the running process that `wait_for` asks for to
-/// exit, reaps it, and returns its pid and exit code.
+/// Waits until a child that `wait_for` selects exits, reaps it, and returns its
+/// pid and exit code.
 pub fn wait_for_child(wait_for: WaitFor) -> Result<(Pid, i32), Errno> {
     let me = process::current();
     let tree = &processes().tree;
@@ -210,8 +202,7 @@ pub fn wait_for_child(wait_for: WaitFor) -> Result<(Pid, i32), Errno> {
     });
     match result {
         Ok(Some((pid, status, child))) => {
-            // Freed outside the locks: the last reference to the child can
-            // be this one.
+            // Freed without the locks.
             drop(child);
             Ok((pid, status))
         }

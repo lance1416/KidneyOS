@@ -30,13 +30,11 @@ use kidneyos_shared::{
     serial::{inb, outb},
 };
 
-/// Set at build time with `make KIDNEYOS_TEST=...` to run one of
-/// the tests below while booting, or the kernel tests (`ktest`).
+/// The boot-time test to run, if any (see `docs/testing.md`).
 const TEST: Option<&str> = ktest::TEST;
 
-/// The address `KIDNEYOS_TEST=pagefault` writes to: unmapped, so the write
-/// faults, and the page fault handler maps a page there. It must be canonical
-/// (bit 47 clear in the lower half), or the write raises #GP instead.
+/// The unmapped address that `KIDNEYOS_TEST=pagefault` writes to. It must be
+/// canonical, or the write raises #GP.
 const PAGE_FAULT_TEST_ADDRESS: u64 = 0x0000_0BAD_BEEF_0128;
 
 /// The user address where `KIDNEYOS_TEST=smep` puts a `ret` instruction.
@@ -45,8 +43,8 @@ const SMEP_TEST_ADDRESS: usize = 0x0000_05EE_0000;
 /// The user address that `KIDNEYOS_TEST=smap` reads without the user copies.
 const SMAP_TEST_ADDRESS: usize = 0x0000_05AA_0000;
 
-/// Called by `_start` in boot.s, in long mode, with the multiboot2 magic and
-/// the physical address of the multiboot2 boot information.
+/// The Rust entry point. `_start` (boot.s) calls it in long mode, with the
+/// multiboot2 magic and the physical address of the boot information.
 #[unsafe(no_mangle)]
 extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     console::init();
@@ -66,14 +64,12 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     }
     println!("GDT, TSS, IDT and syscall loaded");
 
-    // SAFETY: Only changes how x87/SSE instructions behave, which the kernel
-    // doesn't use.
+    // SAFETY: The kernel uses no x87 or SSE instructions.
     unsafe { enable_sse() };
 
     // SAFETY: The bootloader passed the physical address of a valid boot
-    // information structure, which nothing has overwritten (nothing has
-    // allocated memory yet). The boot stub maps it in the direct map, as the
-    // assertion checks.
+    // information structure. Nothing has allocated memory, so it is intact.
+    // The boot stub's direct map covers it (checked below).
     let info = unsafe {
         let phys = multiboot2_info_phys as u64;
         assert!(phys < 1 << 30, "the multiboot2 information isn't mapped");
@@ -88,7 +84,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         .expect("no memory map in the multiboot2 information");
 
     // The frame allocator must not hand out the kernel image or the boot
-    // information (which the memory map is part of).
+    // information.
     let reserved = [image_region(), {
         let start = multiboot2_info_phys as u64;
         PhysRegion {
@@ -98,12 +94,10 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     }];
     let memory = paging::init_frames(memory_map, &reserved);
 
-    // SAFETY: Called once; the stack, the descriptor tables and everything
-    // else in use are in the kernel image.
+    // SAFETY: Called once. Everything in use is in the kernel image.
     unsafe { paging::init_kernel_page_tables(&memory) };
 
-    // SAFETY: The kernel page tables are loaded, they map no kernel code in a
-    // user page, and no user page yet.
+    // SAFETY: The kernel page tables are loaded, and they map no user page.
     unsafe { cpu::enable_protections() };
     // SAFETY: The kernel page tables are loaded.
     unsafe { cpu::enable_global_pages() };
@@ -113,32 +107,31 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         Some("pagefault") => page_fault_test(),
         Some("smep") => smep_test(),
         Some("smap") => smap_test(),
-        // Their kernel threads start below.
+        // They choose kernel threads below.
         Some("sleep" | "printstorm" | "ktest" | "sleeplock") => {}
-        // The IDE driver's thread runs it, see drivers/ata/ata_core.rs.
+        // The IDE driver's thread runs it (drivers/ata/ata_core.rs).
         Some("ata") => {}
-        // These only choose the init programs, see the Makefile.
+        // They only choose the init programs (see the Makefile).
         Some("usergp" | "protfault" | "badsyscall") => {}
         Some(test) => panic!("unknown KIDNEYOS_TEST {test:?}"),
     }
 
-    // The kernel heap gets one region; the frame allocator above keeps the
-    // rest.
+    // The kernel heap supports one region. The rest stays with `paging`.
     let heap = paging::take_largest_region();
     let to_usize = |addr| usize::try_from(addr).expect("physical addresses fit in usize");
-    // SAFETY: Single core, interrupts disabled; the region is free memory in
-    // the direct map that nothing else will hand out.
+    // SAFETY: Single core, interrupts disabled. The region is free memory in
+    // the direct map, and nothing else hands it out.
     unsafe { kernel_allocator().init(to_usize(heap.start)..to_usize(heap.end)) };
 
-    // The address space of the thread kmain becomes: the kernel's half only.
+    // The address space of the kernel threads: only the kernel half.
     let page_manager = PageManager::default();
-    // SAFETY: Same kernel half as the page tables loaded now, and nothing in
+    // SAFETY: It has the kernel half of the loaded page tables, and nothing in
     // use is in the user half.
     unsafe { page_manager.load() };
 
     println!("Setting up PIT");
-    // SAFETY: Interrupts are still disabled (until the threads start), and
-    // the IDT handles every IRQ.
+    // SAFETY: Interrupts are disabled until the threads start, and the IDT
+    // handles every IRQ.
     unsafe {
         pic::pic_remap(pic::PIC1_OFFSET, pic::PIC2_OFFSET);
         pic::init_pit();
@@ -155,12 +148,18 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     start_kernel(page_manager, INIT_PROGRAMS, kernel_threads)
 }
 
-/// Lets user programs use SSE (every x86_64 CPU has it): CR0.EM off (no x87
-/// emulation), CR0.MP on (wait/fwait honour CR0.TS), CR0.NE on (x87 errors
-/// raise #MF rather than the legacy external interrupt), and CR4.OSFXSR
-/// (fxsave/fxrstor and SSE instructions) and CR4.OSXMMEXCPT (unmasked SIMD
-/// floating-point exceptions raise #XM rather than #UD) on. Threads' register
-/// state is switched with `fxsave`/`fxrstor` (see `context::FpuState`).
+/// Enables x87 and SSE for user programs.
+///
+/// - CR0: EM off (no x87 emulation), MP on (`wait` honours TS), NE on (x87
+///   errors raise #MF).
+/// - CR4: OSFXSR on (`fxsave`, `fxrstor` and SSE), OSXMMEXCPT on (SIMD
+///   floating-point exceptions raise #XM).
+///
+/// `context::FpuState` holds each thread's registers.
+///
+/// # Safety
+///
+/// The kernel must not depend on the x87 and SSE state.
 unsafe fn enable_sse() {
     const CR0_MP: u64 = 1 << 1;
     const CR0_EM: u64 = 1 << 2;
@@ -187,8 +186,7 @@ unsafe fn enable_sse() {
     }
 }
 
-/// The physical memory the kernel image (including the boot stub) was loaded
-/// into.
+/// The physical memory that holds the kernel image and the boot stub.
 fn image_region() -> PhysRegion {
     unsafe extern "C" {
         static image_start_phys: u8;
@@ -202,8 +200,7 @@ fn image_region() -> PhysRegion {
 }
 
 /// `KIDNEYOS_TEST=pagefault`: writes to an unmapped address. The page fault
-/// handler prints the fault (with cr2), maps a page there and returns, so the
-/// write is retried and succeeds.
+/// fixup maps a page there, and the write is retried.
 fn page_fault_test() {
     fn map_test_page(cr2: u64, _frame: &TrapFrame) -> bool {
         // SAFETY: Nothing uses this address yet.
@@ -214,8 +211,8 @@ fn page_fault_test() {
     idt::set_page_fault_fixup(map_test_page);
 
     let pointer = PAGE_FAULT_TEST_ADDRESS as *mut u64;
-    // SAFETY: Faults, and the handler maps the page before the write is
-    // retried. Volatile, so that the write and read really happen.
+    // SAFETY: The fixup maps the page before the write is retried. Volatile,
+    // so that the accesses happen.
     let value = unsafe {
         pointer.write_volatile(0x1234_5678);
         pointer.read_volatile()
@@ -224,13 +221,11 @@ fn page_fault_test() {
     println!("KIDNEYOS_TEST=pagefault: passed, read back {value:#X} after the page fault");
 }
 
-/// `KIDNEYOS_TEST=smep`: maps a user page that holds a `ret` instruction,
-/// and calls it. With SMEP on, the call is a page fault (an instruction fetch
-/// from a user page, error code bit 4) that nothing handles, so the kernel
-/// panics: that is the pass. If the call returns, the kernel ran user code,
-/// and the test fails.
+/// `KIDNEYOS_TEST=smep`: calls a `ret` instruction in a user page. SMEP must
+/// turn the call into a fatal page fault, so the test passes when the kernel
+/// panics.
 fn smep_test() {
-    // A CPU without SMEP can't pass, even by accident.
+    // Without SMEP, another fault must not count as a pass.
     assert!(
         cpu::cr4() & cpu::CR4_SMEP != 0,
         "KIDNEYOS_TEST=smep: failed: SMEP is off"
@@ -248,21 +243,18 @@ fn smep_test() {
     unsafe { (phys_to_virt(frame) as *mut u8).write(0xC3) }; // ret
     println!("KIDNEYOS_TEST=smep: calling user code at {SMEP_TEST_ADDRESS:#X}");
 
-    // SAFETY: The page holds `ret`, so if the CPU runs it, the call returns
-    // at once and changes nothing.
+    // SAFETY: The page holds `ret`, so the call has no effect if it runs.
     let user_code = unsafe { core::mem::transmute::<usize, extern "C" fn()>(SMEP_TEST_ADDRESS) };
     user_code();
     println!("KIDNEYOS_TEST=smep: failed: the kernel ran code from a user page");
     crate::ktest::exit_qemu(crate::ktest::QemuExitCode::Failure);
 }
 
-/// `KIDNEYOS_TEST=smap`: maps a user page and reads it directly, as a bug
-/// that skips the user copies would. With SMAP on (and AC clear), the read is
-/// a page fault (a protection violation, error code bit 0) that nothing
-/// handles, so the kernel panics: that is the pass. If the read gives the
-/// byte, the kernel read user memory, and the test fails.
+/// `KIDNEYOS_TEST=smap`: reads a user page without the user copies. SMAP must
+/// turn the read into a fatal page fault, so the test passes when the kernel
+/// panics.
 fn smap_test() {
-    // A CPU without SMAP can't pass, even by accident.
+    // Without SMAP, another fault must not count as a pass.
     assert!(
         cpu::cr4() & cpu::CR4_SMAP != 0,
         "KIDNEYOS_TEST=smap: failed: SMAP is off"
@@ -280,9 +272,8 @@ fn smap_test() {
     unsafe { (phys_to_virt(frame) as *mut u8).write(0x5A) };
     println!("KIDNEYOS_TEST=smap: reading user memory at {SMAP_TEST_ADDRESS:#X}");
 
-    // SAFETY: The page is mapped and readable (without SMAP), and nothing
-    // else uses it. Volatile, so that the read really happens. This is the
-    // access that the AC rule forbids: it must fault.
+    // SAFETY: The page is mapped and readable, and nothing else uses it.
+    // Volatile, so that the read happens. It breaks the AC rule on purpose.
     let value = unsafe { (SMAP_TEST_ADDRESS as *const u8).read_volatile() };
     println!("KIDNEYOS_TEST=smap: failed: the kernel read {value:#X} from a user page");
     crate::ktest::exit_qemu(crate::ktest::QemuExitCode::Failure);
@@ -291,11 +282,8 @@ fn smap_test() {
 static PREEMPTION_TEST_THREADS: AtomicUsize = AtomicUsize::new(0);
 static PREEMPTION_TEST_STARTED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 
-/// Run by two kernel threads at startup, to show that the timer preempts
-/// threads: each spins without yielding until the other one has started. The
-/// first one to run only gets past that if it is preempted.
-// Kernel threads don't make system calls, so this checks the timer's
-// preemption on its own.
+/// Checks that the timer preempts threads. Two kernel threads run it, and each
+/// spins without yielding until the other has started.
 extern "C" fn preemption_test() -> i32 {
     let me = PREEMPTION_TEST_THREADS.fetch_add(1, Ordering::Relaxed) % 2;
     let other = 1 - me;
@@ -307,7 +295,6 @@ extern "C" fn preemption_test() -> i32 {
     }
     let waited = idt::ticks() - start;
 
-    // Each line is printed whole (the console lock masks interrupts).
     if waited > 0 {
         println!(
             "Preemption test: thread {me} was preempted while spinning, \
@@ -321,39 +308,28 @@ extern "C" fn preemption_test() -> i32 {
 
 /// How many lines `KIDNEYOS_TEST=printstorm` prints.
 const PRINTSTORM_LINES: usize = 300;
-/// The scancodes it injects, in turn: left Shift press and release. The
-/// keyboard handler only changes its Shift state for them, so the shell gets
-/// no input.
+/// The scancodes it injects, in turn: left Shift press and release. They give
+/// the shell no input.
 const PRINTSTORM_SCANCODES: [u8; 2] = [0x2A, 0xAA];
-/// The longest it waits for the keyboard handler, in timer ticks (about 18 a
-/// second).
+/// The longest wait for the keyboard handler, in timer ticks (30 seconds).
 const PRINTSTORM_TIMEOUT_TICKS: u64 = 18 * 30;
-/// The kernel address it writes to once: unmapped, in the higher half but
-/// below the kernel image (in its top-level page table entry, which every
-/// address space shares).
+/// The unmapped kernel address it writes to once. It is in the top-level page
+/// table entry of the kernel image, which every address space shares.
 const PRINTSTORM_FAULT_ADDRESS: u64 = 0xFFFF_FFA0_BADB_E000;
-/// The longest it waits for the keyboard controller while interrupts are
-/// masked (the timer does not tick then), in status reads.
+/// The longest wait for the keyboard controller with interrupts masked, in
+/// status reads.
 const PRINTSTORM_MASKED_SPINS: u32 = 10_000_000;
 
 /// `KIDNEYOS_TEST=printstorm`: a kernel thread prints many lines while
-/// interrupt and exception handlers print too. The paths it covers:
+/// interrupt and exception handlers print too.
 ///
-/// - The keyboard interrupt (IRQ 1). For each line, the thread makes the
-///   keyboard controller send a scancode while it holds the console. Thus the
-///   interrupt is pending (masked) while the line is printed, and it arrives
-///   when the console is released. The handler then prints the scancode.
-/// - The page fault exception. Once, the thread writes to an unmapped kernel
-///   address while it formats a line, thus while it holds the console. A
-///   page fault fixup maps a page there and prints. It finds the console
-///   held, so its message goes to the serial port directly.
-/// - The timer interrupt (IRQ 0) preempts the thread between lines. It does
-///   not print.
-///
-/// The panic path (`console::emergency_print`, which takes the console even
-/// when it is held) is covered by the `console` host test `lock_rules`.
-///
-/// It passes when it prints "printstorm: passed" without a fault or a hang.
+/// - Keyboard interrupt: the thread makes the keyboard controller send a
+///   scancode while it holds the console. The interrupt arrives when the
+///   console is released, and its handler prints the scancode.
+/// - Page fault: once, formatting a line writes to an unmapped kernel address,
+///   with the console held. The fixup maps a page and prints to the serial
+///   port directly.
+/// - Timer interrupt: preempts the thread between lines.
 extern "C" fn printstorm_test() -> i32 {
     /// Maps a page at `PRINTSTORM_FAULT_ADDRESS`, and prints.
     fn map_fault_page(cr2: u64, _frame: &TrapFrame) -> bool {
@@ -365,9 +341,8 @@ extern "C" fn printstorm_test() -> i32 {
         mapped
     }
 
-    /// Writes to an unmapped address while it is formatted, which is while
-    /// the console is held. The page fault happens only the first time: the
-    /// console formats the arguments once for each output.
+    /// Writes to an unmapped address while it is formatted. Only the first
+    /// write faults: the console formats the arguments once for each output.
     struct PageFault;
 
     impl fmt::Display for PageFault {
@@ -384,8 +359,7 @@ extern "C" fn printstorm_test() -> i32 {
     atkbd::print_scancodes(true);
     for line in 0..PRINTSTORM_LINES {
         let scancode = PRINTSTORM_SCANCODES[line % PRINTSTORM_SCANCODES.len()];
-        // The handler must have taken the previous scancode. Interrupts are
-        // enabled here, so it does.
+        // The handler must have taken the previous scancode.
         wait_for_keyboard_handler();
         let mut console = console::lock();
         send_scancode(scancode);
@@ -419,13 +393,13 @@ extern "C" fn printstorm_test() -> i32 {
 const PS2_DATA: u16 = 0x60;
 const PS2_STATUS: u16 = 0x64;
 const PS2_COMMAND: u16 = 0x64;
-/// Status bits: the output buffer (to us) is full, the input buffer (to the
-/// controller) is full.
+/// Status bits: the output buffer (to the CPU) is full, the input buffer (to
+/// the controller) is full.
 const PS2_OUTPUT_FULL: u8 = 1 << 0;
 const PS2_INPUT_FULL: u8 = 1 << 1;
 
-/// Waits until the keyboard interrupt handler has read the controller's
-/// output buffer. Interrupts must be enabled.
+/// Waits until the keyboard interrupt handler has read the output buffer.
+/// Interrupts must be enabled.
 fn wait_for_keyboard_handler() {
     let start = idt::ticks();
     // SAFETY: Reading the status register changes nothing.
@@ -438,9 +412,9 @@ fn wait_for_keyboard_handler() {
     }
 }
 
-/// Makes the PS/2 controller send `scancode` as if the keyboard had sent it,
+/// Makes the PS/2 controller send `scancode` as if it came from the keyboard,
 /// which raises IRQ 1. The output buffer must be empty (see
-/// [`wait_for_keyboard_handler`]). It can be called with interrupts masked.
+/// [`wait_for_keyboard_handler`]).
 fn send_scancode(scancode: u8) {
     /// "Write the next byte to the first port's output buffer".
     const WRITE_FIRST_PORT_OUTPUT: u8 = 0xD2;
@@ -458,12 +432,11 @@ fn send_scancode(scancode: u8) {
         }
     };
 
-    // The command and its byte must not be split by the handler reading the
-    // data port.
+    // The handler must not read the data port between the command and its
+    // byte.
     let _interrupts = hold_interrupts(IntrLevel::IntrOff);
     wait_for_controller();
-    // SAFETY: A controller command that only puts a byte in the output
-    // buffer.
+    // SAFETY: The command only puts a byte in the output buffer.
     unsafe { outb(PS2_COMMAND, WRITE_FIRST_PORT_OUTPUT) };
     wait_for_controller();
     // SAFETY: The byte for the command above.

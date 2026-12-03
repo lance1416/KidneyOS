@@ -1,3 +1,5 @@
+//! Threads, and loading programs for them.
+
 use super::thread_functions::ThreadFunction;
 use crate::arch::{FpuState, PrepareThreadContext, SwitchThreadsContext};
 use crate::threading::process::{AddressSpace, Process, ProcessState, Tid};
@@ -20,48 +22,42 @@ use core::{
 use kidneyos_shared::mem::{PAGE_FRAME_SIZE, PHYS_MAP_OFFSET, USER_TOP};
 use kidneyos_shared::paging::PageFlags;
 
-// The stack size choice is based on that of x86-64 Linux and 32-bit Windows
-// Linux: https://docs.kernel.org/next/x86/kernel-stacks.html
-// Windows: https://techcommunity.microsoft.com/t5/windows-blog-archive/pushing-the-limits-of-windows-processes-and-threads/ba-p/723824
+/// The size of a kernel stack in frames: 16 KiB, as on x86-64 Linux.
 pub const KERNEL_THREAD_STACK_FRAMES: usize = 4;
 const KERNEL_THREAD_STACK_SIZE: usize = KERNEL_THREAD_STACK_FRAMES * PAGE_FRAME_SIZE;
 pub const USER_THREAD_STACK_FRAMES: usize = 4 * 1024;
 pub const USER_THREAD_STACK_SIZE: usize = USER_THREAD_STACK_FRAMES * PAGE_FRAME_SIZE;
-/// The stack is at the top of the user half, ending at the last page below the
-/// non-canonical hole.
+/// The user stack ends one page below the non-canonical hole.
 pub const USER_STACK_BOTTOM_VIRT: usize = 0x7FFF_FFFF_F000 - USER_THREAD_STACK_SIZE;
-/// Where the user stack pointer starts: the top of the stack, which is
-/// 16-byte aligned as the System V ABI requires at the entry point.
+/// The initial user stack pointer. The System V ABI requires 16-byte alignment
+/// at the entry point.
 pub const USER_STACK_TOP_VIRT: usize = USER_STACK_BOTTOM_VIRT + USER_THREAD_STACK_SIZE;
 const _: () = assert!(USER_STACK_TOP_VIRT.is_multiple_of(16));
 
-/// Where a thread is in its life. Every thread has one of these from when it
-/// is created until it is freed.
+/// The state of a thread.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThreadStatus {
-    /// It is the running thread (`ThreadState::running_thread`).
+    /// It runs (it is in `ThreadState::running_thread`).
     Running,
-    /// It can run, and waits in the scheduler's ready queue.
+    /// It can run, and is in the scheduler's ready queue.
     Ready,
-    /// It sleeps until [`thread_wakeup`](super::thread_sleep::thread_wakeup)
-    /// (it is in the scheduler's blocked set).
+    /// It sleeps until [`thread_wakeup`](super::thread_sleep::thread_wakeup), in
+    /// the scheduler's blocked set.
     Blocked,
-    /// It has exited, and is freed by the next thread to run.
+    /// It has exited. The next thread that runs frees it.
     Dying,
 }
 
-/// The VMAs of a new user address space: the stack, and the guard page
-/// below it.
+/// The VMAs of a new user address space: the stack and its guard page.
 pub fn user_stack_vmas() -> VMAList {
     let mut vmas = VMAList::new();
-    // TODO: Handle stack section defined in the ELF file?
+    // TODO: Use the stack segment of the ELF file.
     let stack_avail = vmas.add_vma(
         VMA::new(VMAInfo::Stack, USER_THREAD_STACK_SIZE, true),
         USER_STACK_BOTTOM_VIRT,
     );
     assert!(stack_avail, "stack virtual address range not available");
-    // A stack overflow faults on the guard page (killing the process)
-    // rather than running into whatever is below.
+    // A stack overflow faults on the guard page, which kills the process.
     let guard_avail = vmas.add_vma(
         VMA::new(VMAInfo::Guard, PAGE_FRAME_SIZE, false),
         USER_STACK_BOTTOM_VIRT - PAGE_FRAME_SIZE,
@@ -70,41 +66,38 @@ pub fn user_stack_vmas() -> VMAList {
     vmas
 }
 
-/// A program loaded into a new address space, ready to run.
+/// A program in a new address space.
 pub struct ProgramImage {
     pub entry: NonNull<u8>,
     pub page_manager: PageManager,
 }
 
-// TODO: The kernel thread has no stack of its own to free, and no ip or sp;
-// make that impossible to get wrong when the TCB construction changes (WS-E).
+/// A thread.
 #[derive(Debug)]
 pub struct ThreadControlBlock {
     pub kernel_stack_pointer: NonNull<u8>,
-    // Kept so we can free the kernel stack later.
+    /// The lowest address of the kernel stack. It is dangling in the first
+    /// kernel thread, which runs on the boot stack.
     pub kernel_stack: NonNull<u8>,
 
-    // The user virtual address containing the user instruction pointer to
-    // switch to next time this thread is run.
+    /// Where the thread starts: a [`ThreadFunction`], or a user address.
     pub ip: NonNull<u8>,
-    // Like above, but the stack pointer.
+    /// The initial user stack pointer.
     pub sp: NonNull<u8>,
 
     pub tid: Tid,
     /// The process the thread belongs to.
     pub process: Arc<Process>,
-    // If true, we'll make an effort to run this thread in kernel mode.
-    // Otherwise, we'll run this thread in user mode.
+    /// Whether the thread runs in kernel mode only.
     pub is_kernel: bool,
     pub status: ThreadStatus,
-    /// Whether a wakeup came while the thread wasn't blocked, for its next
-    /// `thread_sleep` (see there). Always false while it is blocked.
+    /// Whether a wakeup came while the thread wasn't blocked. The next
+    /// `thread_sleep` then returns at once.
     pub wake_pending: bool,
-    /// The address space the thread runs in, loaded when it is switched
-    /// to. The thread holds it so that it isn't freed while the thread can
-    /// still run in it, even after its process has given it up.
+    /// The address space that the thread runs in. It stays until the thread is
+    /// freed, even if the process has released it.
     pub address_space: Arc<AddressSpace>,
-    /// The thread's floating-point and SIMD registers, while it isn't running.
+    /// The floating-point and SIMD registers, while the thread isn't running.
     pub fpu: FpuState,
 }
 
@@ -113,15 +106,13 @@ pub enum ThreadElfCreateError {
     UnsupportedArchitecture,
     NotExecutable,
     InvalidEntryPoint,
-    /// A loadable segment doesn't fit in the user part of the address space,
-    /// or overlaps another one.
+    /// A loadable segment isn't in the user half, or overlaps another one.
     InvalidSegment,
-    /// There isn't enough memory for the loadable segments.
+    /// There is no memory for the loadable segments.
     OutOfMemory,
 }
 
-/// A loadable segment of a program: the pages it is mapped at, and what they
-/// allow.
+/// The pages and page flags of a loaded segment.
 struct LoadedSegment {
     pages: Range<usize>,
     flags: PageFlags,
@@ -130,14 +121,13 @@ struct LoadedSegment {
 impl ThreadControlBlock {
     /// Loads the program `elf` into a new address space.
     pub fn load_program(elf: &Elf) -> Result<ProgramImage, ThreadElfCreateError> {
-        // Shared ELFs can count as a "Relocatable Executable" if the entry point is set.
+        // Position-independent executables have the type `Shared`.
         let executable = matches!(elf.header.usage, ElfUsage::Executable | ElfUsage::Shared);
 
         if !executable {
             return Err(ThreadElfCreateError::NotExecutable);
         }
 
-        // Only 64-bit x86-64 programs.
         if (elf.header.class, elf.header.architecture) != (ElfClass::Elf64, ElfArchitecture::X8664)
         {
             return Err(ThreadElfCreateError::UnsupportedArchitecture);
@@ -157,8 +147,7 @@ impl ThreadControlBlock {
             if program_header.program_type != ElfProgramType::Load {
                 continue;
             }
-            // On an error, dropping the page manager frees the frames loaded
-            // so far.
+            // On an error, dropping the page manager frees the loaded frames.
             Self::load_segment(program_header, &mut page_manager, &mut segments)?;
         }
 
@@ -168,11 +157,9 @@ impl ThreadControlBlock {
         })
     }
 
-    /// Maps a loadable segment in `page_manager` (in frames the page manager
-    /// owns) and fills it, adding it to `segments` (the ones loaded so far).
-    /// A page can hold the end of one segment and the start of the next; it
-    /// then allows what either segment needs, but never both writes and
-    /// execution.
+    /// Maps and fills a loadable segment in `page_manager`, and adds it to
+    /// `segments`. Two segments can share a page. It then has the flags of both,
+    /// but can't be both writable and executable.
     fn load_segment(
         program_header: &ElfProgramHeader,
         page_manager: &mut PageManager,
@@ -185,16 +172,14 @@ impl ThreadControlBlock {
         if memory_size == 0 {
             return Ok(());
         }
-        // The segment occupies `memory_size` bytes in memory, of which only
-        // the first `data.len()` (the file size) come from the file; the rest
-        // (e.g. .bss) must be zero. The parser guarantees
-        // memory_size >= data.len().
+        // The first `data.len()` bytes come from the file. The rest (for
+        // example, .bss) is zero. The parser checks that the data fits in
+        // `memory_size`.
         let end = start
             .checked_add(memory_size)
             .ok_or(ThreadElfCreateError::InvalidSegment)?;
         let data_end = start + program_header.data.len();
 
-        // The mapped pages must lie entirely in user space.
         let pages = start - start % PAGE_FRAME_SIZE
             ..end
                 .checked_next_multiple_of(PAGE_FRAME_SIZE)
@@ -202,14 +187,13 @@ impl ThreadControlBlock {
         if pages.end > USER_TOP {
             return Err(ThreadElfCreateError::InvalidSegment);
         }
-        // W^X: only read-only segments marked executable (normally .text)
-        // can be executed.
+        // W^X: a writable segment is never executable.
         let flags = PageFlags {
             write: program_header.writable,
             user: true,
             exec: program_header.executable && !program_header.writable,
         };
-        // Segments must not overlap, except in the pages at their ends.
+        // Segments may overlap only in the pages at their ends.
         if segments.iter().any(|segment| {
             let overlap_start = segment.pages.start.max(pages.start);
             let overlap_end = segment.pages.end.min(pages.end);
@@ -255,16 +239,14 @@ impl ThreadControlBlock {
                         .ok_or(ThreadElfCreateError::OutOfMemory)?;
                     // SAFETY: The frame was just allocated, for a page.
                     unsafe { write_bytes(frame.as_ptr(), 0, PAGE_FRAME_SIZE) };
-                    // SAFETY: The frame comes from the page manager's
-                    // allocator, the page is not mapped yet (see above), and
-                    // nothing runs in this address space yet.
+                    // SAFETY: The frame comes from the page manager's allocator, the
+                    // page isn't mapped, and nothing runs in this address space yet.
                     unsafe { page_manager.map_owned(frame, page, flags) };
                     frame.as_ptr()
                 }
             };
 
-            // Fill the part of the page in the segment: from the file, then
-            // zeros. A new frame is zero already, but a shared one isn't.
+            // Fill the segment's part of the page. A shared page isn't zero.
             let page_end = page + PAGE_FRAME_SIZE;
             let (part_start, part_end) = (start.max(page), end.min(page_end));
             let data_part_end = data_end.clamp(part_start, part_end);
@@ -272,8 +254,7 @@ impl ThreadControlBlock {
                 .data
                 .get(part_start - start..data_part_end - start)
                 .unwrap_or_default();
-            // SAFETY: Both parts are inside the page, which `kernel_page`
-            // maps.
+            // SAFETY: Both parts are inside the page, which `kernel_page` maps.
             unsafe {
                 let at = kernel_page.add(part_start - page);
                 copy_nonoverlapping(data.as_ptr(), at, data.len());
@@ -285,8 +266,8 @@ impl ThreadControlBlock {
         Ok(())
     }
 
-    /// A user thread of `process` that starts at `entry` in user mode, or
-    /// `None` if every tid is in use.
+    /// Creates a user thread of `process` that starts at `entry`. Returns `None`
+    /// if every tid is in use.
     pub fn new_user(
         entry: NonNull<u8>,
         process: Arc<Process>,
@@ -295,14 +276,13 @@ impl ThreadControlBlock {
     ) -> Option<Self> {
         let mut new_thread = Self::new(entry, false, process, address_space, state)?;
 
-        // Now, we must build the stack frames for our new thread.
         new_thread.push_to_stack(SwitchThreadsContext::new());
 
-        // Our thread can now be run via the `switch_threads` method.
         Some(new_thread)
     }
 
-    /// A kernel thread of `process` (the kernel process) that runs `entry`.
+    /// Creates a kernel thread of `process` (the kernel process) that runs
+    /// `entry`.
     pub fn new_with_setup(
         entry: ThreadFunction,
         process: Arc<Process>,
@@ -314,16 +294,12 @@ impl ThreadControlBlock {
         let mut new_thread =
             Self::new(ip, true, process, address_space, state).expect("a tid for a kernel thread");
 
-        // Now, we must build the stack frames for our new thread.
-        // In order (of creation), we have:
-        //  * prepare_thread frame
-        //  * switch_threads
+        // The first switch pops the second frame, and returns into the first.
         new_thread.push_to_stack(PrepareThreadContext::new(ip.as_ptr()));
         new_thread.push_to_stack(SwitchThreadsContext::new());
 
         new_thread.ip = ip; // !!!
 
-        // Our thread can now be run via the `switch_threads` method.
         new_thread
     }
 
@@ -338,7 +314,6 @@ impl ThreadControlBlock {
 
         let (kernel_stack, kernel_stack_pointer) = Self::map_stacks();
 
-        // Create our new TCB.
         Some(Self {
             kernel_stack_pointer,
             kernel_stack,
@@ -347,7 +322,7 @@ impl ThreadControlBlock {
             tid,
             process,
             is_kernel,
-            // It can run once the callers below have set up its stack.
+            // The caller sets up its stack before it can run.
             status: ThreadStatus::Ready,
             wake_pending: false,
             address_space,
@@ -355,12 +330,11 @@ impl ThreadControlBlock {
         })
     }
 
+    /// Allocates a kernel stack, and returns its lowest address and its top.
     fn map_stacks() -> (NonNull<u8>, NonNull<u8>) {
-        // Allocate a kernel stack for this thread. In x86 stacks grow downward,
-        // so we must pass in the top of this memory to the thread.
         let (kernel_stack, kernel_stack_pointer_top);
-        // SAFETY: The allocation is `KERNEL_THREAD_STACK_SIZE` bytes long and
-        // belongs to this thread only, so its end and its bytes are in bounds.
+        // SAFETY: The allocation has `KERNEL_THREAD_STACK_SIZE` bytes and belongs
+        // to this thread only.
         unsafe {
             kernel_stack = kernel_allocator()
                 .frame_alloc(KERNEL_THREAD_STACK_FRAMES)
@@ -372,10 +346,7 @@ impl ThreadControlBlock {
         (kernel_stack, kernel_stack_pointer_top)
     }
 
-    /// Creates the 'kernel thread'.
-    ///
-    /// # Safety
-    /// Should only be used once while starting the threading system.
+    /// Creates the first kernel thread from the running code. Call it once.
     pub fn new_kernel_thread(
         process: Arc<Process>,
         address_space: Arc<AddressSpace>,
@@ -396,21 +367,21 @@ impl ThreadControlBlock {
         }
     }
 
-    /// Pushes `value` onto this (not yet running) thread's kernel stack.
+    /// Pushes `value` onto the kernel stack of this thread, which hasn't run.
     fn push_to_stack<T>(&mut self, value: T) {
         let slot = self
             .allocate_stack_space(size_of::<T>())
             .expect("No Stack Space!")
             .as_ptr()
             .cast::<T>();
-        // The stack is page aligned, and everything pushed has a size that is
-        // a multiple of its alignment.
+        // The stack is page-aligned, and the size of everything pushed is a
+        // multiple of its alignment.
         assert!(slot.is_aligned(), "misaligned kernel stack pointer");
         // SAFETY: The slot was just allocated on this thread's stack.
         unsafe { slot.write(value) };
     }
 
-    /// If possible without stack-smashing, moves the stack pointer down and returns the new value.
+    /// Moves the stack pointer down by `bytes`, if they fit, and returns it.
     fn allocate_stack_space(&mut self, bytes: usize) -> Option<NonNull<u8>> {
         if !self.has_stack_space(bytes) {
             return None;
@@ -419,18 +390,18 @@ impl ThreadControlBlock {
         Some(self.shift_stack_pointer_down(bytes))
     }
 
-    /// Check if `bytes` bytes will fit on the kernel stack.
+    /// Whether `bytes` more bytes fit on the kernel stack.
     const fn has_stack_space(&self, bytes: usize) -> bool {
-        // SAFETY: Calculates the distance between the top and bottom of the kernel stack pointers.
+        // SAFETY: Both pointers are in the kernel stack's allocation.
         let available_space =
             unsafe { self.kernel_stack_pointer.offset_from(self.kernel_stack) as usize };
 
         available_space >= bytes
     }
 
-    /// Moves the stack pointer down and returns the new position.
+    /// Moves the stack pointer down by `amount`, which must fit, and returns it.
     fn shift_stack_pointer_down(&mut self, amount: usize) -> NonNull<u8> {
-        // SAFETY: `has_stack_space` must have returned true for this amount before calling.
+        // SAFETY: The caller checked with `has_stack_space` that it fits.
         unsafe {
             let raw_pointer = self.kernel_stack_pointer.as_ptr().cast::<u8>();
             let new_pointer =
@@ -440,12 +411,13 @@ impl ThreadControlBlock {
         }
     }
 
-    /// The initial (highest) address of this thread's kernel stack.
+    /// The top of the kernel stack.
     pub fn kernel_stack_top(&self) -> NonNull<u8> {
-        // SAFETY: `map_stacks` allocated KERNEL_THREAD_STACK_SIZE bytes at `kernel_stack`.
+        // SAFETY: `map_stacks` allocated KERNEL_THREAD_STACK_SIZE bytes.
         unsafe { self.kernel_stack.add(KERNEL_THREAD_STACK_SIZE) }
     }
 
+    /// Frees the kernel stack. The thread must be dying and not running.
     pub fn reap(&mut self) {
         assert_eq!(
             self.status,
@@ -453,21 +425,13 @@ impl ThreadControlBlock {
             "A thread must be dying to be reaped."
         );
 
-        // Most of the TCB (including the address space) is dropped
-        // automatically, but the kernel stack must be freed here. Every
-        // constructor except `new_kernel_thread` gets it from `map_stacks`
-        // (the frame allocator). The kernel thread runs on the boot stack,
-        // which isn't the frame allocator's, and its `kernel_stack` is
-        // dangling.
-        // TODO(WS-E): make who owns the kernel stack part of the type.
+        // TODO: Make the ownership of the kernel stack part of its type.
         if self.kernel_stack == NonNull::dangling() {
             debug_assert!(
                 self.is_kernel,
                 "only the kernel thread has no kernel stack of its own"
             );
         } else {
-            // The caller guarantees that the thread doesn't run, so nothing
-            // uses its kernel stack.
             kernel_allocator().frame_dealloc(self.kernel_stack);
             self.kernel_stack = NonNull::dangling();
         }
@@ -476,8 +440,7 @@ impl ThreadControlBlock {
         self.sp = NonNull::dangling();
     }
 
-    /// A thread with id `tid` and status `status`, for the scheduler tests:
-    /// it has no stack, and can't run.
+    /// A thread without a stack, for the scheduler tests. It can't run.
     #[cfg(test)]
     pub fn new_for_test(tid: Tid, status: ThreadStatus) -> Self {
         Self {
@@ -499,9 +462,6 @@ impl ThreadControlBlock {
     }
 }
 
-// SAFETY: A TCB owns what its pointers point to (its kernel stack; ip and sp
-// are addresses in its own address space, never dereferenced by the kernel),
-// so it can move between threads like a `Box`. It isn't `Sync`: it is only
-// reached through the `SpinLockIrq`s of `ThreadState`, or by the context
-// switch with interrupts masked.
+// SAFETY: A TCB owns its kernel stack, and the kernel doesn't dereference `ip`
+// and `sp`. So it can move between threads like a `Box`.
 unsafe impl Send for ThreadControlBlock {}

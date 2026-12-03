@@ -1,4 +1,4 @@
-//! A ticket-based mutex based on [spin](https://docs.rs/spin/latest/spin/).
+//! A ticket spinlock, based on the one in the `spin` crate.
 
 use crate::interrupts::IntrLevel;
 use crate::interrupts::mutex_irq::hold_interrupts;
@@ -9,27 +9,14 @@ use core::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-/// A [spinning mutex](https://en.m.wikipedia.org/wiki/Spinlock) with [ticketing](https://en.wikipedia.org/wiki/Ticket_lock).
-///
-/// A first-in-first-out ticketing queue: the thread that started waiting first gets the lock first.
-///
-/// # Example
-///
-/// ```
-/// let lock = sync::mutex::TicketMutex::<_>::new(0);
-///
-/// *lock.lock() = 1;
-/// assert_eq!(*lock.lock(), 1);
-/// ```
+/// A fair spinlock: threads get it in the order in which they started to wait.
 pub struct TicketMutex<T: ?Sized> {
     next_ticket: AtomicUsize,
     next_serving: AtomicUsize,
     data: UnsafeCell<T>,
 }
 
-/// A guard that provides access to the data protected by the mutex.
-///
-/// When the guard is dropped, the lock is released.
+/// Access to the data of a [`TicketMutex`].
 pub struct TicketMutexGuard<'a, T: ?Sized + 'a> {
     next_serving: &'a AtomicUsize,
     ticket: usize,
@@ -75,10 +62,8 @@ impl<T: ?Sized> TicketMutex<T> {
         let ticket = self.next_ticket.fetch_add(1, Ordering::Relaxed);
 
         while self.next_serving.load(Ordering::Acquire) != ticket {
-            // The holder can only be another thread, so let the timer preempt
-            // this one, even if interrupts are disabled here (they are again
-            // once _guard is dropped). `sti` only takes effect after the next
-            // instruction, which is why there has to be one.
+            // Enable interrupts while spinning, so that the timer can switch to
+            // the holder. `sti` takes effect after the next instruction.
             let _guard = hold_interrupts(IntrLevel::IntrOn);
 
             core::hint::spin_loop();
@@ -150,7 +135,7 @@ impl<T> From<T> for TicketMutex<T> {
 }
 
 impl<'a, T: ?Sized> TicketMutexGuard<'a, T> {
-    /// Leak the lock guard, yielding a mutable reference to the underlying data.
+    /// Keeps the lock taken forever, and returns the data.
     #[inline(always)]
     pub fn leak(this: Self) -> &'a mut T {
         let data = this.data as *mut _; // Keep it in pointer form temporarily to avoid double-aliasing

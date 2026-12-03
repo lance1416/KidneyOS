@@ -1,25 +1,24 @@
 //! The 64-bit GDT and TSS.
 //!
-//! https://wiki.osdev.org/GDT_Tutorial#Long_Mode_Setup
-//! https://wiki.osdev.org/Task_State_Segment#Long_Mode
+//! In long mode, a code segment selects only the privilege level and 64-bit
+//! mode. The TSS holds stack pointers: for interrupts from user mode (`rsp0`)
+//! and for the interrupt stack table (IST).
 //!
-//! In long mode segmentation is mostly gone: the code segments only select the
-//! privilege level and 64-bit mode, and the TSS only holds stack pointers, for
-//! interrupts from user mode (`rsp0`) and for the interrupt stack table (IST).
+//! See <https://wiki.osdev.org/GDT_Tutorial#Long_Mode_Setup> and
+//! <https://wiki.osdev.org/Task_State_Segment#Long_Mode>.
 
 use core::{cell::UnsafeCell, mem::size_of, ptr::NonNull, sync::atomic::AtomicBool};
 
 pub const KERNEL_CODE_SELECTOR: u16 = 0x08;
 pub const KERNEL_DATA_SELECTOR: u16 = 0x10;
-// User data before user code, in the order `sysret` expects them in (see
-// syscall_entry.rs).
+// `sysret` requires user data before user code (see syscall_entry.rs).
 pub const USER_DATA_SELECTOR: u16 = 0x18 | 3;
 pub const USER_CODE_SELECTOR: u16 = 0x20 | 3;
 pub const TSS_SELECTOR: u16 = 0x28;
 
-/// IST entry (1-based, as in IDT gates) used for double faults.
+/// The IST entry for double faults (1-based, as in IDT gates).
 pub const DOUBLE_FAULT_IST: u8 = 1;
-/// IST entry used for NMIs.
+/// The IST entry for NMIs.
 pub const NMI_IST: u8 = 2;
 
 /// Bits of a segment descriptor's access byte.
@@ -43,8 +42,7 @@ mod flags {
     pub const LONG_MODE: u8 = 1 << 1;
 }
 
-/// The descriptor of a flat segment (base 0, limit 0xFFFFF) with access byte
-/// `access` and flags `flags`.
+/// The descriptor of a flat segment (base 0, limit 0xFFFFF).
 const fn flat_segment(access: u8, flags: u8) -> u64 {
     const LIMIT: u64 = 0xF_FFFF;
     (LIMIT & 0xFFFF) | (access as u64) << 40 | (LIMIT >> 16) << 48 | (flags as u64 & 0xF) << 52
@@ -82,11 +80,11 @@ fn tss_descriptor(base: u64, limit: u32) -> [u64; 2] {
 #[repr(C, packed(4))]
 struct TaskStateSegment {
     _reserved0: u32,
-    /// Stack pointers loaded on interrupts from ring 3 (only rsp0 is used).
+    /// The stack pointers for interrupts to rings 0-2 (only rsp0 is used).
     rsp: [u64; 3],
     _reserved1: u64,
-    /// The interrupt stack table: IDT gates with a nonzero IST field always
-    /// switch to `ist[ist_field - 1]`.
+    /// The interrupt stack table. A gate with a nonzero IST field `n` always
+    /// switches to `ist[n - 1]`.
     ist: [u64; 7],
     _reserved2: u64,
     _reserved3: u16,
@@ -97,8 +95,8 @@ const TSS_SIZE: usize = size_of::<TaskStateSegment>();
 const _: () = assert!(TSS_SIZE == 104);
 
 impl TaskStateSegment {
-    /// A TSS with no stacks set and no I/O permission bitmap: an
-    /// `iomap_base` past its end means every port is denied to user mode.
+    /// A TSS without stacks and without an I/O permission bitmap
+    /// (`iomap_base` is past the end), so user mode can use no port.
     const fn new() -> Self {
         Self {
             _reserved0: 0,
@@ -113,16 +111,13 @@ impl TaskStateSegment {
     }
 }
 
-/// Memory that the CPU uses through a register (GDTR, TR, the IST): the
-/// kernel only reaches it through raw pointers, since the CPU can read it at
-/// any time and write it (the TSS descriptor's busy bit, the IST stacks).
-/// It is in writable memory because of the `UnsafeCell`.
+/// Memory that the CPU reads and writes through GDTR, TR or the IST. The
+/// kernel reaches it only through raw pointers.
 #[repr(transparent)]
 struct CpuOwned<T>(UnsafeCell<T>);
 
-// SAFETY: The contents are only written in `init` (once, with interrupts
-// disabled, on the only CPU) and in `set_kernel_stack` (with interrupts
-// disabled, see there); nothing makes Rust references to them.
+// SAFETY: Only `init` (once) and `set_kernel_stack` write the contents, both
+// with interrupts disabled, and nothing makes references to them.
 unsafe impl<T> Sync for CpuOwned<T> {}
 
 impl<T> CpuOwned<T> {
@@ -137,7 +132,7 @@ impl<T> CpuOwned<T> {
 
 const IST_STACK_SIZE: usize = 16 * 1024;
 
-/// A stack for the interrupt stack table, only used by the CPU.
+/// A stack for the interrupt stack table.
 #[repr(C, align(16))]
 struct IstStack(CpuOwned<[u8; IST_STACK_SIZE]>);
 
@@ -151,16 +146,15 @@ impl IstStack {
     }
 }
 
-/// Null, kernel code and data, user data and code, and the TSS (which takes
-/// two entries, set by `init`).
+/// Null, kernel code and data, user data and code, and the two entries of the
+/// TSS (set by `init`).
 const GDT_LEN: usize = 7;
 static GDT: CpuOwned<[u64; GDT_LEN]> =
     CpuOwned::new([0, KERNEL_CODE, KERNEL_DATA, USER_DATA, USER_CODE, 0, 0]);
 static TSS: CpuOwned<TaskStateSegment> = CpuOwned::new(TaskStateSegment::new());
 static DOUBLE_FAULT_STACK: IstStack = IstStack::new();
 static NMI_STACK: IstStack = IstStack::new();
-/// Set by `init`, so that a second call panics instead of changing the
-/// tables under the CPU.
+/// Whether `init` has run.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 #[repr(C, packed)]
@@ -169,19 +163,18 @@ struct DescriptorTablePointer {
     base: u64,
 }
 
-/// Loads the GDT and TSS, replacing the boot stub's GDT, and reloads every
-/// segment register. Panics if called twice.
+/// Loads the GDT and the TSS, and reloads every segment register. Panics if
+/// called twice.
 ///
 /// # Safety
 ///
-/// Must be called on the boot CPU, with interrupts disabled, while nothing
-/// depends on the boot stub's GDT.
+/// Interrupts must be disabled, and nothing may depend on the boot stub's GDT.
 #[cfg(target_os = "none")]
 pub unsafe fn init() {
     use core::{arch::asm, sync::atomic::Ordering};
 
     unsafe extern "C" {
-        /// The stack kmain runs on (see boot.s).
+        /// The stack of kmain (see boot.s).
         static kernel_stack_top: u8;
     }
 
@@ -191,9 +184,8 @@ pub unsafe fn init() {
     );
 
     let tss = TSS.get();
-    // SAFETY: Nothing uses the TSS yet (it is not loaded), and only this
-    // (first) call writes it. The fields are written in place, without
-    // references (the struct is packed).
+    // SAFETY: The TSS isn't loaded yet, and only this call writes it. The
+    // struct is packed, so the fields are written without references.
     unsafe {
         (*tss).rsp[0] = &raw const kernel_stack_top as u64;
         (*tss).ist[usize::from(DOUBLE_FAULT_IST - 1)] = DOUBLE_FAULT_STACK.top();
@@ -204,8 +196,7 @@ pub unsafe fn init() {
     let tss_index = usize::from(TSS_SELECTOR / 8);
     #[expect(clippy::cast_possible_truncation, reason = "checked above: 104")]
     let [low, high] = tss_descriptor(tss as u64, TSS_SIZE as u32 - 1);
-    // SAFETY: The CPU still uses the boot stub's GDT, and only this (first)
-    // call writes this one.
+    // SAFETY: This GDT isn't loaded yet, and only this call writes it.
     unsafe {
         (*gdt)[tss_index] = low;
         (*gdt)[tss_index + 1] = high;
@@ -216,15 +207,13 @@ pub unsafe fn init() {
         limit: size_of::<[u64; GDT_LEN]>() as u16 - 1,
         base: gdt as u64,
     };
-    // SAFETY: The GDT is static and complete, with the code and data
-    // segments the kernel runs in, and the TSS descriptor points at the
-    // static TSS. Per the caller, nothing depends on the old GDT, and no
-    // interrupt can see the segment registers half reloaded.
+    // SAFETY: The GDT is static, and has the kernel's segments and a valid TSS
+    // descriptor. Interrupts are disabled, so none can see the segment
+    // registers half reloaded.
     unsafe {
         asm!(
             "lgdt [{pointer}]",
-            // cs can only be changed by a far jump, call or return: return
-            // to the next instruction with the new selector.
+            // Only a far jump, call or return changes cs.
             "push {code}",
             "lea {tmp}, [rip + 2f]",
             "push {tmp}",
@@ -246,15 +235,13 @@ pub unsafe fn init() {
     }
 }
 
-/// Sets the stack the CPU switches to when an interrupt arrives in user mode.
-///
-/// Interrupts must be disabled: an interrupt from user mode reads this
-/// value, and must see the stack of the thread that runs.
+/// Sets the stack that the CPU switches to for interrupts and system calls
+/// from user mode. Interrupts must be disabled.
 ///
 /// # Safety
 ///
 /// `top` must be the 16-byte aligned top of a kernel stack that stays valid
-/// for as long as it is set, and that nothing else uses while in user mode.
+/// while it is set, and that nothing else uses in user mode.
 pub unsafe fn set_kernel_stack(top: NonNull<u8>) {
     #[cfg(target_os = "none")]
     assert!(
@@ -262,10 +249,10 @@ pub unsafe fn set_kernel_stack(top: NonNull<u8>) {
         "the TSS stack must only change with interrupts disabled"
     );
     let tss = TSS.get();
-    // SAFETY: In the static TSS, written in place without a reference (the
-    // struct is packed). With interrupts disabled (checked above), the CPU does not read it meanwhile.
+    // SAFETY: The struct is packed, so it is written without a reference.
+    // Interrupts are disabled (checked above), so the CPU doesn't read it.
     unsafe { (*tss).rsp[0] = top.as_ptr() as u64 };
-    // The same stack for `syscall`, which doesn't use the TSS.
+    // `syscall` doesn't use the TSS.
     #[cfg(target_os = "none")]
     super::syscall_entry::set_kernel_stack(top.as_ptr() as u64);
 }
@@ -277,7 +264,7 @@ mod tests {
     };
     use core::mem::offset_of;
 
-    /// The encodings in the AMD and Intel manuals (and the boot stub).
+    /// The encodings in the AMD and Intel manuals.
     #[test]
     fn flat_segments() {
         assert_eq!(KERNEL_CODE, 0x00AF_9A00_0000_FFFF);

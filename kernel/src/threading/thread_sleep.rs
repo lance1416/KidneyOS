@@ -1,13 +1,14 @@
+//! Blocking and waking threads.
+
 use super::scheduling::{scheduler_yield_and_block, thread_queues};
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
 use crate::system::threads;
 use crate::threading::process::Tid;
 
-/// Blocks the running thread until [`thread_wakeup`] is called for it, or
-/// doesn't if that already happened since it last slept. So a thread can tell
-/// others that it is waiting (say, by joining a wait queue) and then sleep,
-/// without missing a wakeup that comes in between. It may return early, so
-/// always check what you are waiting for again afterwards.
+/// Blocks the running thread until [`thread_wakeup`] is called for it. Returns at
+/// once if it was called since the thread last slept, so no wakeup is lost.
+///
+/// It may return early: check the condition again afterwards.
 pub fn thread_sleep() {
     scheduler_yield_and_block();
 }
@@ -23,8 +24,8 @@ pub fn wake_thread(tid: Tid) -> bool {
     let _guard = hold_interrupts(IntrLevel::IntrOff);
     let threads = threads();
 
-    // An interrupt handler may be waking the thread it interrupted. Lock
-    // order: the running thread, then the scheduler.
+    // Lock order: the running thread, then the scheduler. An interrupt handler
+    // may wake the thread that it interrupted.
     let mut running = threads.running_thread.lock();
     let mut scheduler = threads.scheduler.lock();
     thread_queues::wake(running.as_deref_mut(), &mut **scheduler, tid)

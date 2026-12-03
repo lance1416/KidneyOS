@@ -1,5 +1,5 @@
-//! Kernel tests (see `crate::ktest`) of the x86_64 hardware paths: context
-//! switches, the timer interrupt and the kernel's page tables.
+//! Kernel tests of context switches, the timer interrupt and the kernel's page
+//! tables.
 
 use super::{cpu, interrupts_enabled, paging};
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts, timer};
@@ -11,14 +11,9 @@ use core::{
     time::Duration,
 };
 
-/// An unmapped kernel address for `map_fresh_page`: in the higher half below
-/// the kernel image, like printstorm's (kmain.rs), but on another page.
+// Unmapped kernel addresses, one for each test that maps a page.
 const FRESH_PAGE_ADDRESS: u64 = 0xFFFF_FFA0_7E57_0000;
-/// An unmapped kernel address for `kernel_remap_survives_cr3_load`, like
-/// [`FRESH_PAGE_ADDRESS`].
 const REMAP_PAGE_ADDRESS: u64 = 0xFFFF_FFA0_6E0B_0000;
-/// An unmapped kernel address for `kernel_pages_are_global`, like
-/// [`FRESH_PAGE_ADDRESS`].
 const GLOBAL_PAGE_ADDRESS: u64 = 0xFFFF_FFA0_610B_0000;
 
 kernel_test! {
@@ -28,18 +23,15 @@ kernel_test! {
     }
 }
 
-/// How many times `context_switch_ping_pong` passes the turn to the partner
-/// thread and back.
+/// How many rounds `context_switch_ping_pong` does.
 const PING_PONG_ROUNDS: u64 = 100;
-/// How often it yields for one round before it gives up on the partner.
+/// How often it yields in one round before it fails.
 const PING_PONG_MAX_YIELDS: u32 = 100_000;
-/// Whose turn it is: odd for the partner, even for the test. The partner
-/// stops after the last round, `2 * PING_PONG_ROUNDS`.
+/// Whose turn it is: odd for the partner, even for the test.
 static PING_PONG_TURN: AtomicU64 = AtomicU64::new(0);
 
-/// The kernel thread that the `ktest` kernel starts besides the runner (see
-/// kmain.rs): it takes its turns in `context_switch_ping_pong`, yielding the
-/// CPU in between, and ends after the last round.
+/// The partner thread of `context_switch_ping_pong`, which kmain.rs starts. It
+/// ends after the last round.
 pub extern "C" fn context_switch_partner() -> i32 {
     loop {
         let turn = PING_PONG_TURN.load(Ordering::Acquire);
@@ -53,9 +45,8 @@ pub extern "C" fn context_switch_partner() -> i32 {
 }
 
 kernel_test! {
-    /// Passes the turn to another kernel thread and back, many times, by
-    /// yielding: each round needs a context switch to the partner and one
-    /// back. Values the test keeps across the switches survive them.
+    /// Passes the turn to the partner thread and back, with two context
+    /// switches in each round.
     fn context_switch_ping_pong() {
         let kept = black_box(0x5EED_0000_u64);
         for round in 0..PING_PONG_ROUNDS {
@@ -75,8 +66,8 @@ kernel_test! {
 }
 
 kernel_test! {
-    /// The timer interrupt comes (IRQ 0 through the PIC and the IDT), counts
-    /// ticks, and wakes a sleeping thread when its time has come.
+    /// The timer interrupt counts ticks, and wakes a sleeping thread at its
+    /// deadline.
     fn timer_wakes_sleeper() {
         const SLEEP_TICKS: u32 = 3;
         let start = timer::ticks();
@@ -92,14 +83,13 @@ kernel_test! {
 }
 
 kernel_test! {
-    /// A page mapped into the kernel's page tables at run time is usable at
-    /// once (the TLB has no stale entry for it), and can't be mapped twice.
+    /// A page mapped at run time is usable at once, and can't be mapped twice.
     fn kernel_page_maps() {
         // SAFETY: Nothing else uses this address.
         assert!(unsafe { paging::map_fresh_page(FRESH_PAGE_ADDRESS) });
         let pointer = FRESH_PAGE_ADDRESS as *mut u64;
-        // SAFETY: Mapped above, writable, and only used here. Volatile, so
-        // that the accesses really happen.
+        // SAFETY: Mapped above, writable, and only used here. Volatile, so that
+        // the accesses happen.
         let (fresh, written) = unsafe {
             let fresh = pointer.read_volatile();
             pointer.write_volatile(0x7E57_C0DE);
@@ -107,23 +97,20 @@ kernel_test! {
         };
         assert_eq!(fresh, 0, "a fresh page is zeroed");
         assert_eq!(written, 0x7E57_C0DE);
-        // SAFETY: Fails, since the page is mapped already, and changes
-        // nothing.
+        // SAFETY: Fails without an effect, since the page is mapped.
         assert!(!unsafe { paging::map_fresh_page(FRESH_PAGE_ADDRESS) });
     }
 }
 
 kernel_test! {
-    /// CR4.PGE is on, the kernel's pages are global and user pages aren't.
+    /// CR4.PGE is on, kernel pages are global and user pages aren't.
     fn kernel_pages_are_global() {
         assert_ne!(cpu::cr4() & cpu::CR4_PGE, 0, "CR4.PGE is set");
-        // Shares the kernel half with the kernel's page tables.
         let mut pages = PageManager::default();
         let global = |pages: &PageManager, virt: u64| {
             pages.translate(virt).expect("mapped").global
         };
-        // Kernel text (a huge page), the direct map and a page mapped at run
-        // time.
+        // Kernel text, the direct map and a page mapped at run time.
         assert!(global(&pages, kernel_pages_are_global as *const () as u64));
         assert!(global(&pages, paging::phys_to_virt(0x1000) as u64));
         // SAFETY: Nothing else uses this address.
@@ -138,9 +125,8 @@ kernel_test! {
 }
 
 kernel_test! {
-    /// A remapped kernel page shows its new frame after a CR3 load: since the
-    /// page is global, the load alone doesn't flush the old entry from the
-    /// TLB, so the remap must (with `invlpg`).
+    /// A remapped kernel page shows its new frame after a CR3 load, which
+    /// doesn't flush global pages.
     fn kernel_remap_survives_cr3_load() {
         let pointer = REMAP_PAGE_ADDRESS as *mut u64;
         // SAFETY: Nothing else uses this address.
@@ -153,8 +139,7 @@ kernel_test! {
         };
         assert_eq!(old, 0x01D0_F1A3);
 
-        // SAFETY: Only this test uses the page, and only through `pointer`
-        // after the remap below.
+        // SAFETY: Nothing uses the page until the remap below.
         assert!(unsafe { paging::unmap_kernel_page(REMAP_PAGE_ADDRESS) });
         let flags = kidneyos_shared::paging::PageFlags::w_xor_x(true, false);
         // SAFETY: The page isn't mapped any more.
@@ -166,14 +151,13 @@ kernel_test! {
 
         let other = PageManager::default();
         let read = {
-            // No context switch may load another CR3 in between.
+            // A context switch would load another CR3.
             let _interrupts = hold_interrupts(IntrLevel::IntrOff);
             let cr3: u64;
             // SAFETY: Only reads CR3.
             unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack)) };
-            // SAFETY: The other page tables share the kernel half, which has
-            // the code, the stack and `pointer`; the old CR3 is loaded again
-            // before they are dropped.
+            // SAFETY: The other page tables share the kernel half, and the old CR3
+            // is loaded again before they are dropped.
             unsafe {
                 other.load();
                 let read = pointer.read_volatile();

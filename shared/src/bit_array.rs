@@ -41,8 +41,7 @@ macro_rules! bitfield {
         #[derive(Clone, Copy, Debug)]
         pub struct $name(BitArray<$t>);
 
-        // Not `expect`: each use of the macro calls a different set of the
-        // accessors, so the lints are triggered in some uses and not in others.
+        // Not `expect`, since some uses of the macro don't cause the warnings.
         #[allow(
             dead_code,
             clippy::cast_possible_truncation,

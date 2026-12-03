@@ -3,7 +3,7 @@ use super::scheduler::Scheduler;
 use crate::threading::process::Tid;
 use alloc::{boxed::Box, collections::VecDeque};
 
-/// Runs threads in the order they became ready (first in, first out).
+/// Runs threads in the order in which they became ready.
 pub struct FIFOScheduler {
     ready_queue: VecDeque<Box<ThreadControlBlock>>,
 }

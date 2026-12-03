@@ -1,6 +1,6 @@
-//! Parsing of the multiboot2 boot information.
+//! A parser for the [multiboot2 boot information][spec].
 //!
-//! https://www.gnu.org/software/grub/manual/multiboot2/multiboot.html#Boot-information-format
+//! [spec]: https://www.gnu.org/software/grub/manual/multiboot2/multiboot.html#Boot-information-format
 
 use core::{
     ffi::{CStr, c_char},
@@ -8,10 +8,10 @@ use core::{
     ptr::{from_ref, read_unaligned},
 };
 
-/// The value that multiboot2 compatible bootloaders load into eax before
-/// transferring control to the OS.
+/// The value that a multiboot2 bootloader puts in eax.
 pub const EXPECTED_MAGIC: u32 = 0x36D7_6289;
 
+/// The start of the boot information. The tags follow it.
 #[repr(C)]
 pub struct Info {
     pub total_size: u32,
@@ -23,6 +23,7 @@ const COMMANDLINE_TYPE: u32 = 1;
 const BOOT_LOADER_NAME_TYPE: u32 = 2;
 const MEMORY_MAP_TYPE: u32 = 6;
 
+/// A tag. Tags of other types are skipped.
 #[repr(u32)]
 #[repr(C)]
 pub enum InfoTag {
@@ -31,11 +32,8 @@ pub enum InfoTag {
     MemoryMap(MemoryMapTag) = MEMORY_MAP_TYPE,
 }
 
-// NOTE: We can't properly represent InfoTag's native structure as a Rust type
-// because Rust doesn't support unsized enum variant fields, which prevents us
-// from describing tags that end with variable-sized data such as strings. See:
-// https://github.com/rust-lang/rfcs/issues/1151. This is why the impls below
-// are necessary.
+// Some tags end in data of variable size, such as a string. An enum variant can't
+// have an unsized field, so methods and `From` implementations read that data.
 
 #[repr(C)]
 pub struct CommandlineTag {
@@ -45,8 +43,7 @@ pub struct CommandlineTag {
 
 impl From<&CommandlineTag> for &CStr {
     fn from(val: &CommandlineTag) -> Self {
-        // SAFETY: multiboot guarantees that commandline tags will contain a
-        // valid C string.
+        // SAFETY: Multiboot2 guarantees a C string here.
         unsafe { CStr::from_ptr(from_ref(val).cast::<u32>().offset(1).cast::<c_char>()) }
     }
 }
@@ -59,25 +56,23 @@ pub struct BootLoaderNameTag {
 
 impl From<&BootLoaderNameTag> for &CStr {
     fn from(val: &BootLoaderNameTag) -> Self {
-        // SAFETY: multiboot guarantees that boot loader name tags will contain
-        // a valid C string.
+        // SAFETY: Multiboot2 guarantees a C string here.
         unsafe { CStr::from_ptr(from_ref(val).cast::<u32>().offset(1).cast::<c_char>()) }
     }
 }
 
-/// The memory map provided by the bootloader. It is followed by
-/// `(size - 16) / entry_size` entries of `entry_size` bytes each, whose layout
-/// starts with [`MemoryMapEntry`].
+/// The memory map. `(size - 16) / entry_size` entries of `entry_size` bytes
+/// follow it. Each starts with a [`MemoryMapEntry`].
 #[repr(C)]
 pub struct MemoryMapTag {
     size: u32,
     entry_size: u32,
     _entry_version: u32,
-    // Only u32 fields: a field with a larger alignment would move the variant's
-    // data in InfoTag away from directly behind the type field.
+    // Only u32 fields: a larger alignment would add padding after the type field
+    // in `InfoTag`.
 }
 
-/// Type of memory map entries that describe RAM available for use.
+/// The type of a memory map entry for available RAM.
 pub const MEMORY_AVAILABLE: u32 = 1;
 
 #[derive(Clone, Copy, Debug)]
@@ -90,7 +85,7 @@ pub struct MemoryMapEntry {
 }
 
 impl MemoryMapTag {
-    /// Size of the tag (including its type and size fields) before the entries.
+    /// The size of the tag before the entries, with its type and size fields.
     const HEADER_SIZE: usize = 16;
 
     pub fn entries(&self) -> impl Iterator<Item = MemoryMapEntry> + '_ {
@@ -99,15 +94,14 @@ impl MemoryMapTag {
             .saturating_sub(Self::HEADER_SIZE)
             .checked_div(entry_size)
             .unwrap_or(0);
-        // `self` starts at the tag's size field, right after its type field.
+        // `self` starts at the size field, after the type field.
         let first = from_ref(self)
             .cast::<u8>()
             .wrapping_add(Self::HEADER_SIZE - size_of::<u32>());
         (0..count).map(move |i| {
-            // SAFETY: multiboot guarantees `count` entries of `entry_size`
-            // bytes follow the header, each starting with the fields of
-            // MemoryMapEntry. Entries are only guaranteed to be 4-byte
-            // aligned, hence the unaligned read.
+            // SAFETY: Multiboot2 guarantees `count` entries of `entry_size` bytes
+            // after the header, which start with a MemoryMapEntry. The read is
+            // unaligned because entries can be only 4-byte aligned.
             unsafe { read_unaligned(first.add(i * entry_size).cast::<MemoryMapEntry>()) }
         })
     }
@@ -138,14 +132,13 @@ pub struct InfoIterator<'a> {
 }
 
 impl<'a> InfoIterator<'a> {
-    /// The address of the tag at `offset`.
+    /// Returns the address of the tag at `offset`.
     ///
     /// # Safety
     ///
-    /// `offset` must be at most the information's `total_size`.
+    /// `offset` must be at most `total_size`.
     const unsafe fn curr_ptr(&self) -> *const u8 {
-        // SAFETY: The caller makes sure that `offset` is in the information,
-        // so the result is in the same allocation.
+        // SAFETY: Per the caller, the result is in the boot information.
         unsafe { from_ref(self.info).cast::<u8>().add(self.offset as usize) }
     }
 
@@ -154,12 +147,8 @@ impl<'a> InfoIterator<'a> {
             clippy::cast_ptr_alignment,
             reason = "the tags are 8-byte aligned, as the SAFETY comment says"
         )]
-        // SAFETY: The return value of curr_ptr depends on Info, which is
-        // guaranteed by multiboot to have an alignment of 64, as well as on
-        // offset, which is guaranteed by both multiboot and by our checks to be
-        // a multiple of 8, meaning the result of curr_ptr is guaranteed to have
-        // an alignment of at least 64, which is greater than what is required
-        // by Headers.
+        // SAFETY: `next` checks that the headers are in the boot information.
+        // Multiboot2 aligns it to 8 bytes, and `offset` is a multiple of 8.
         unsafe {
             &*self.curr_ptr().cast::<Headers>()
         }
@@ -170,13 +159,13 @@ impl<'a> Iterator for InfoIterator<'a> {
     type Item = &'a InfoTag;
 
     fn next(&mut self) -> Option<Self::Item> {
-        // Stop at the end of the information even without an end tag.
+        // The end tag can be missing.
         let headers_end = self.offset as usize + size_of::<Headers>();
         if headers_end > self.info.total_size as usize {
             return None;
         }
         let curr_headers = self.curr_headers();
-        // A tag is at least its headers long, and must fit.
+        // A tag contains its headers, and must fit.
         if (curr_headers.size as usize) < size_of::<Headers>()
             || self.offset as usize + curr_headers.size as usize > self.info.total_size as usize
         {
@@ -189,14 +178,13 @@ impl<'a> Iterator for InfoIterator<'a> {
                     clippy::cast_ptr_alignment,
                     reason = "the tags are 8-byte aligned, as for curr_headers"
                 )]
-                // SAFETY: Same as curr_headers.
+                // SAFETY: As in `curr_headers`. `InfoTag` has this type.
                 unsafe {
                     &*self.curr_ptr().cast::<InfoTag>()
                 }
             }
             _ => {
-                // It is UB to cast this to a variant since its discriminant is
-                // not in the type definition for InfoTag, so we skip it.
+                // `InfoTag` has no variant for this type, so the cast would be UB.
                 self.offset += curr_headers.size;
                 self.offset = self.offset.next_multiple_of(8);
                 return self.next();

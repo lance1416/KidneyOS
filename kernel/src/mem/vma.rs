@@ -1,19 +1,11 @@
-//! Virtual memory areas (VMAs): the parts of a process's address space that
-//! are filled in lazily, on the first page fault in each page.
+//! Virtual memory areas (VMAs): the parts of a process's address space whose
+//! pages are installed on the first access.
 //!
 //! # Lock order
 //!
-//! The syscall path takes the root file system lock and then the PCB lock
-//! (for example `mmap_inode`). So a page fault must never take the root file
-//! system lock while it holds the PCB lock. [`fault_in_user_page`] copies what
-//! it needs out of the VMA, drops the PCB lock, reads the file into a new frame
-//! with only the root file system lock, and then takes the PCB lock again
-//! (and the running thread's lock inside it, for the page tables) to install
-//! the page. The order is: root file system → PCB → running thread.
-//!
-//! Because the fault path takes the root file system lock, nothing may touch
-//! an mmapped user page while it holds that lock (see the modernization plan,
-//! "user copies").
+//! Root file system, then PCB, then address space. So [`fault_in_user_page`]
+//! releases the PCB lock while it reads a file. Nothing may access a
+//! memory-mapped user page while it holds the root file system lock.
 
 use crate::fs::fs_manager::FileSystemID;
 use crate::system::{root_filesystem, threads};
@@ -27,32 +19,29 @@ use kidneyos_shared::{
     paging::{FRAME_LAYOUT, PageFlags},
 };
 
-/// A list of virtual memory areas for a process
+/// The VMAs of a process, by start address.
 #[derive(Debug, Default)]
 pub struct VMAList(BTreeMap<usize, VMA>);
 
-/// A virtual memory area
+/// A virtual memory area.
 #[derive(Debug)]
 pub struct VMA {
     info: VMAInfo,
     size: usize,
     writeable: bool,
-    // no point in having other permissions since x86 only supports RWX and RX by default.
+    // A page is either writeable or executable (see `PageFlags::w_xor_x`).
 }
 
-/// Type of VMA and any specific data associated with it
+/// What a VMA contains.
 #[derive(Debug)]
 pub enum VMAInfo {
-    /// This VMA contains the stack
+    /// The stack.
     Stack,
-    /// Never mapped: reserves addresses (below the stack) so that accessing
-    /// them faults, and nothing else is placed there.
+    /// Nothing: an access faults, and no other VMA can be placed there.
     Guard,
-    /// This VMA contains the heap
+    /// The heap.
     Heap,
-    /// This VMA contains a memory-mapped file
-    ///
-    /// `offset` is in units of pages
+    /// A memory-mapped file, from page `offset` of the file.
     MMap {
         fs: FileSystemID,
         inode: INodeNum,
@@ -60,23 +49,23 @@ pub enum VMAInfo {
     },
 }
 
-/// Why a page couldn't be faulted in.
+/// Why a page can't be faulted in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaultError {
     /// No VMA covers the address, or a guard VMA does (`EFAULT`).
     NotMapped,
-    /// There was no free frame for the page (`ENOMEM`).
+    /// There is no free frame (`ENOMEM`).
     OutOfMemory,
-    /// Reading the mapped file failed (`EIO`).
+    /// The mapped file can't be read (`EIO`).
     Io,
 }
 
 /// What fills a page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageSource {
-    /// Zeroes, so that no data leaks between processes.
+    /// Zeroes.
     Zero,
-    /// The file's bytes from `offset` (in bytes), and zeroes past its end.
+    /// The file's bytes from byte `offset`, and zeroes after its end.
     File {
         fs: FileSystemID,
         inode: INodeNum,
@@ -84,8 +73,8 @@ pub enum PageSource {
     },
 }
 
-/// How to fault in one page: everything needed from its VMA, copied out so
-/// that the page can be filled without the PCB lock.
+/// How to fault in one page. It is a copy, so that the page can be filled
+/// without the PCB lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PagePlan {
     /// The page-aligned user address.
@@ -114,22 +103,19 @@ impl VMA {
 }
 
 impl VMAList {
-    /// New empty list of VMAs.
+    /// Returns an empty list.
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Returns the start address of the VMA that covers `addr`, and the VMA.
     pub fn vma_at(&self, addr: usize) -> Option<(usize, &VMA)> {
-        // find VMA whose address is closest to addr without going over
         let (&vma_addr, vma) = self.0.range(..=addr).next_back()?;
-        // check if addr actually lies in the VMA
         (addr - vma_addr < vma.size).then_some((vma_addr, vma))
     }
 
     fn is_address_range_free(&self, range: Range<usize>) -> bool {
-        // make sure there is no VMA whose address is before the start of range, but still
-        // overlaps range because of its length
+        // A VMA that starts before the range can overlap it.
         if self.vma_at(range.start).is_some() {
             return false;
         }
@@ -149,7 +135,6 @@ impl VMAList {
             VMAInfo::MMap { fs, inode, offset } => PageSource::File {
                 fs,
                 inode,
-                // Each page reads its own part of the file.
                 offset: (u64::from(offset) * PAGE_FRAME_SIZE as u64) + (page - vma_addr) as u64,
             },
         };
@@ -160,10 +145,10 @@ impl VMAList {
         })
     }
 
-    /// Add a VMA to the list.
+    /// Adds a VMA at `addr`, which must be a multiple of `PAGE_FRAME_SIZE`.
     ///
-    /// `addr` must be a multiple of `PAGE_FRAME_SIZE`. If there is already a VMA anywhere in the address range,
-    /// the VMA is empty, or the range isn't in the user half of the address space, returns `false`.
+    /// Returns false if the VMA is empty, overlaps another one, or isn't in the
+    /// user half of the address space.
     #[must_use]
     pub fn add_vma(&mut self, vma: VMA, addr: usize) -> bool {
         assert_eq!(addr % PAGE_FRAME_SIZE, 0);
@@ -182,7 +167,7 @@ impl VMAList {
     }
 }
 
-/// A frame from the kernel heap that isn't mapped yet; dropping it frees it.
+/// A frame that isn't mapped yet. Dropping it frees it.
 struct NewFrame(NonNull<u8>);
 
 impl NewFrame {
@@ -194,14 +179,13 @@ impl NewFrame {
     }
 
     fn bytes(&mut self) -> &mut [u8] {
-        // SAFETY: The frame is FRAME_LAYOUT.size() bytes, and only this
+        // SAFETY: The frame has FRAME_LAYOUT.size() bytes, and only this
         // NewFrame refers to it.
         unsafe { core::slice::from_raw_parts_mut(self.0.as_ptr(), FRAME_LAYOUT.size()) }
     }
 
-    /// Fills the frame from `source`. Takes the root file system lock for a
-    /// file: the caller must not hold the PCB lock (see the module
-    /// documentation).
+    /// Fills the frame from `source`. The caller must not hold the PCB lock,
+    /// since a file takes the root file system lock.
     fn fill(&mut self, source: PageSource) -> Result<(), FaultError> {
         let data = self.bytes();
         let PageSource::File { fs, inode, offset } = source else {
@@ -223,12 +207,12 @@ impl NewFrame {
             }
         }
         drop(root);
-        // Past the end of the file, the page is zero.
+        // The rest of the page is after the end of the file.
         data[bytes_read..].fill(0);
         Ok(())
     }
 
-    /// Gives up the frame without freeing it.
+    /// Returns the frame without freeing it.
     fn into_raw(self) -> NonNull<u8> {
         ManuallyDrop::new(self).0
     }
@@ -241,16 +225,14 @@ impl Drop for NewFrame {
     }
 }
 
-/// Maps the page that contains user address `vaddr` in the running process,
-/// filled from the VMA that covers it. Does nothing if the page is mapped
-/// already (by another fault meanwhile).
+/// Installs the page that contains user address `vaddr` in the running process,
+/// from the VMA that covers it. Does nothing if the page is mapped already.
 ///
-/// The caller must not hold the PCB lock, the running thread's lock or the
-/// root file system lock (see the module documentation for the lock order).
+/// The caller must not hold the PCB lock, the running thread's lock or the root
+/// file system lock.
 pub fn fault_in_user_page(vaddr: usize) -> Result<(), FaultError> {
     let process = process::current();
     let pcb = &process.pcb;
-    // The address space the running thread runs in (its process's).
     let address_space = threads()
         .running_thread
         .lock()
@@ -260,24 +242,22 @@ pub fn fault_in_user_page(vaddr: usize) -> Result<(), FaultError> {
         .clone();
     loop {
         let plan = pcb.lock().vmas.page_plan(vaddr)?;
-        // Filled with no lock but the file system's.
         let mut frame = NewFrame::allocate()?;
         frame.fill(plan.source)?;
 
         let pcb_guard = pcb.lock();
         if pcb_guard.vmas.page_plan(vaddr) != Ok(plan) {
-            // The VMA changed while the PCB lock wasn't held: start again.
+            // The VMA changed meanwhile: start again.
             continue;
         }
         let mut page_manager = address_space.lock();
         if page_manager.is_mapped(plan.page) {
-            // Another fault installed it; `frame` is freed.
+            // Another fault installed it.
             return Ok(());
         }
-        // SAFETY: The page isn't mapped, so mapping it doesn't change what
-        // existing pointers refer to, and there is no stale TLB entry for it.
-        // The frame was allocated by Global with FRAME_LAYOUT, which the page
-        // manager's allocator (Global) frees.
+        // SAFETY: The page isn't mapped, so no pointer or TLB entry refers to
+        // it. The frame was allocated by Global with FRAME_LAYOUT, as the page
+        // manager frees it.
         unsafe { page_manager.map_owned(frame.into_raw(), plan.page, plan.flags) };
         return Ok(());
     }

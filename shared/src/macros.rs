@@ -1,7 +1,5 @@
-//! The print macros. They print to the screen and the serial port through
-//! the console lock ([`crate::console`]), so they are safe in every context,
-//! including interrupt handlers. The caller's arguments are not in an
-//! `unsafe` block.
+//! The print macros. They print to the screen and the serial port, and work in
+//! every context (see [`crate::console`]).
 
 #[macro_export]
 macro_rules! print {
@@ -43,9 +41,8 @@ macro_rules! eprintln {
 macro_rules! bochs_break {
     () => {
         #[cfg(debug_assertions)]
-        // SAFETY: This is safe to use anywhere since it's a noop. The Bochs
-        // emulator will break upon encountering it when magic_break: enabled=1
-        // is enabled.
+        // SAFETY: It does nothing on a CPU. Bochs stops at it, if `magic_break` is
+        // enabled.
         unsafe {
             core::arch::asm!("xchg bx, bx")
         }

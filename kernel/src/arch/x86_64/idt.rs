@@ -1,16 +1,13 @@
-//! The IDT, the interrupt entry stubs and the Rust interrupt dispatcher.
+//! The IDT, the interrupt entry stubs and the interrupt dispatcher.
 //!
-//! https://wiki.osdev.org/Interrupt_Descriptor_Table#Structure_on_x86-64
-//! https://wiki.osdev.org/Exceptions
+//! Every vector has a 16-byte stub that pushes a dummy error code if the CPU
+//! pushes none, pushes the vector number, and jumps to `interrupt_common`.
+//! That saves the general purpose registers as a [`TrapFrame`], calls
+//! [`interrupt_dispatch`], and returns with `iretq`. The kernel uses no x87 or
+//! SSE registers, so the stubs don't save them.
 //!
-//! Every vector has a 16-byte stub (`interrupt_stubs + 16 * vector`) that
-//! pushes a dummy error code if the CPU doesn't push one, then the vector
-//! number, and jumps to `interrupt_common`. That saves every general purpose
-//! register, so that the Rust handler gets the whole [`TrapFrame`] (system
-//! calls and context switches will need it), aligns the stack to 16 bytes as
-//! the SysV ABI requires at a call, calls [`interrupt_dispatch`], restores the
-//! registers and returns with `iretq`. The kernel is built without SSE, so
-//! there is no other register state to save yet.
+//! See <https://wiki.osdev.org/Interrupt_Descriptor_Table#Structure_on_x86-64>
+//! and <https://wiki.osdev.org/Exceptions>.
 
 use super::gdt::{DOUBLE_FAULT_IST, KERNEL_CODE_SELECTOR, NMI_IST};
 use crate::{
@@ -36,16 +33,17 @@ pub const BREAKPOINT: u8 = 3;
 pub const DOUBLE_FAULT: u8 = 8;
 pub const GENERAL_PROTECTION: u8 = 13;
 pub const PAGE_FAULT: u8 = 14;
-/// First vector of the (remapped) PIC's IRQs.
+/// The first vector of the PICs' IRQs.
 pub const IRQ_BASE: u8 = pic::PIC1_OFFSET;
 const IRQ_COUNT: u8 = 16;
-/// Reserved for system calls; the only gate user mode may use with `int`.
+/// The vector of system calls. It is the only gate that user mode can use with
+/// `int`.
 pub const SYSCALL: u8 = 0x80;
 
 const STUB_SIZE: usize = 16;
 
-/// Registers as saved by `interrupt_common`, followed by what the stub and the
-/// CPU pushed, from the lowest address up.
+/// The registers that `interrupt_common` saves, followed by what the stub and
+/// the CPU push, from the lowest address up.
 #[repr(C)]
 #[derive(Debug)]
 pub struct TrapFrame {
@@ -213,27 +211,23 @@ struct DescriptorTablePointer {
 ///
 /// # Safety
 ///
-/// Must only be called once, after [`super::gdt::init`], with interrupts
-/// disabled.
+/// Must be called once, after [`super::gdt::init`], with interrupts disabled.
 pub unsafe fn init() {
     unsafe extern "C" {
         static interrupt_stubs: u8;
     }
 
-    // SAFETY: The caller runs this once, with interrupts disabled, so nothing
-    // else uses `IDT` while it is written. `interrupt_stubs` is the start of
-    // the stubs (above), each `STUB_SIZE` bytes long, so each handler
-    // address is a stub. `IDT` is a static, so the table that `lidt` loads
-    // stays valid, and the GDT that its gates name is loaded already.
+    // SAFETY: Called once with interrupts disabled, so nothing else uses `IDT`.
+    // Each handler address is a stub, since the stubs are `STUB_SIZE` bytes
+    // each. `IDT` is a static, so it stays valid, and the GDT is loaded.
     unsafe {
         let stubs = &raw const interrupt_stubs as u64;
         let idt = &raw mut IDT;
         for (vector, gate) in (0..=u8::MAX).zip((*idt).iter_mut()) {
-            // Exception gates can only be used by the CPU (or the kernel);
-            // `int 0x80` from user mode will be the system call.
+            // User mode can use only the system call gate.
             let dpl = if vector == SYSCALL { 3 } else { 0 };
-            // Double faults and NMIs can happen with a broken stack or in the
-            // middle of switching stacks, so they always get their own.
+            // Double faults and NMIs can come with a broken stack, so each
+            // has its own stack.
             let ist = match vector {
                 DOUBLE_FAULT => DOUBLE_FAULT_IST,
                 NMI => NMI_IST,
@@ -257,23 +251,20 @@ pub unsafe fn init() {
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
-/// The number of timer interrupts so far.
+/// The number of timer interrupts since boot.
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
 }
 
-/// Handles a page fault the kernel expects, returning whether it did. If it
-/// returns false, the page fault is fatal.
+/// Handles a page fault on a kernel address. Returns false if it can't, which
+/// makes the page fault fatal.
 type PageFaultFixup = fn(cr2: u64, frame: &TrapFrame) -> bool;
 
-/// The [`PageFaultFixup`] as a pointer, or null for none. It is an atomic and
-/// not a lock, so the page fault handler never waits for it: with a lock, a
-/// thread preempted inside `set_page_fault_fixup` would deadlock every page
-/// fault on a kernel address until it ran again.
+/// The [`PageFaultFixup`], or null for none. It is atomic, so that the page
+/// fault handler takes no lock to read it.
 static PAGE_FAULT_FIXUP: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
 
-/// Sets the handler for page faults on kernel addresses that aren't fatal.
-/// It may be called anywhere, also with interrupts disabled.
+/// Sets the handler for page faults on kernel addresses.
 pub fn set_page_fault_fixup(fixup: PageFaultFixup) {
     store_page_fault_fixup(Some(fixup));
 }
@@ -285,8 +276,8 @@ fn store_page_fault_fixup(fixup: Option<PageFaultFixup>) {
 
 fn page_fault_fixup() -> Option<PageFaultFixup> {
     let pointer = PAGE_FAULT_FIXUP.load(Ordering::Acquire);
-    // SAFETY: Only `store_page_fault_fixup` stores to the slot, and a pointer
-    // that isn't null is a `PageFaultFixup` it cast.
+    // SAFETY: A pointer in the slot that isn't null is a `PageFaultFixup` that
+    // `store_page_fault_fixup` cast.
     (!pointer.is_null()).then(|| unsafe { mem::transmute::<*mut (), PageFaultFixup>(pointer) })
 }
 
@@ -299,11 +290,9 @@ extern "C" fn interrupt_dispatch(frame: &mut TrapFrame) {
         PAGE_FAULT => page_fault(frame),
         DOUBLE_FAULT => fatal(frame, "double fault"),
         NMI => eprintln!("non-maskable interrupt at rip {:#X}, ignored", frame.rip),
-        // Exceptions in user mode are the process's fault: kill it. That
-        // includes general protection faults (privileged instructions,
-        // non-canonical addresses, `int` on a gate for the kernel only), whose
-        // nonzero error code is the segment selector or IDT entry involved;
-        // bit 1 set means it's an IDT vector (index << 3).
+        // An exception in user mode kills the process. The error code of a
+        // general protection fault is a selector, or an IDT vector << 3 with
+        // bit 1 set.
         0..32 if from_user_mode(frame) => handlers::user_exception(
             exception_name(vector),
             frame.error_code,
@@ -325,17 +314,17 @@ fn to_usize(value: u64) -> usize {
     usize::try_from(value).expect("usize is 64 bits wide")
 }
 
-/// The interrupt enable flag in rflags.
+/// The interrupt enable flag of rflags.
 const RFLAGS_IF: u64 = 1 << 9;
 
-/// `int 0x80` and `syscall` (see `syscall_entry.rs`): the system call number is in rax, up to six arguments in rdi,
-/// rsi, rdx, r10, r8 and r9 (as for Linux's `syscall`), and the result goes
-/// in rax. Every other register is restored from `frame` when returning.
+/// Handles a system call from `int 0x80` or `syscall` (see
+/// `syscall_entry.rs`).
+///
+/// The number is in rax, the arguments are in rdi, rsi, rdx, r10, r8 and r9,
+/// and the result goes in rax. The other registers keep their values.
 ///
 /// The system call runs with interrupts enabled if the caller had them
-/// enabled (user mode always has), so the timer can preempt a long system
-/// call, and interrupts aren't held back while it runs. They are disabled
-/// again before the frame is restored, as `interrupt_common` expects.
+/// enabled. They are disabled again when this returns.
 pub(super) fn system_call(frame: &mut TrapFrame) {
     let call = syscall::SyscallArgs {
         number: to_usize(frame.rax),
@@ -352,7 +341,7 @@ pub(super) fn system_call(frame: &mut TrapFrame) {
     frame.rax = result.cast_unsigned() as u64;
 }
 
-/// Handles IRQ `irq`: the timer, the keyboard and the disks.
+/// Handles IRQ `irq`: the timer, the keyboard or the disks.
 fn irq(irq: u8) {
     match irq {
         0 => {
@@ -363,17 +352,16 @@ fn irq(irq: u8) {
         14 | 15 => ata_interrupt::on_ide_interrupt(irq),
         _ => {}
     }
-    // TODO(x86_64): Spurious IRQ 7 and 15 must not be acknowledged (or only
-    // on the master PIC, for 15).
+    // TODO: Don't acknowledge spurious IRQs 7 and 15 (15 only on the master
+    // PIC).
     // SAFETY: This IRQ is being handled.
     unsafe { pic::send_eoi(irq) };
 
-    // The timer preempts the running thread, and a keyboard or disk interrupt
-    // likely makes a waiting thread runnable. Interrupts are only enabled once
-    // the threads have started, so there is always a scheduler.
+    // The timer preempts the running thread. A keyboard or disk interrupt can
+    // make a waiting thread ready. Interrupts are enabled only after the
+    // threads have started, so there is a scheduler.
     if matches!(irq, 0 | 1 | 14 | 15) {
-        // The interrupted thread may hold ticket locks (they don't mask
-        // interrupts). It keeps its count while other threads run.
+        // The interrupted thread may hold ticket locks, so keep its count.
         let _count = held_spinlocks::PreemptedCount::save();
         scheduling::scheduler_yield_and_continue();
     }
@@ -384,9 +372,8 @@ fn page_fault(frame: &TrapFrame) {
     // SAFETY: Only reads cr2.
     unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
 
-    // Faults in user memory, made by the process or by the kernel on its
-    // behalf, install a page from the process's VMAs (like the stack's), or
-    // kill the process.
+    // A fault on a user address, from user mode or from the kernel, installs a
+    // page from the process's VMAs or kills the process.
     if (from_user_mode(frame) || cr2 < USER_TOP as u64) && system_initialized() {
         #[expect(
             clippy::cast_possible_truncation,
@@ -500,9 +487,7 @@ mod ktests {
     }
 
     kernel_test! {
-        /// The page fault handler reads the fixup slot without a lock: a
-        /// fixup set with interrupts enabled or disabled handles kernel page
-        /// faults, and the test leaves the slot as it found it.
+        /// A page fault fixup works with interrupts enabled and disabled.
         fn page_fault_fixup_slot() {
             let before = page_fault_fixup();
             set_page_fault_fixup(map_test_page);

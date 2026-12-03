@@ -1,4 +1,4 @@
-//! Selection of usable physical memory reported by the bootloader.
+//! Sets of physical memory regions.
 
 /// A range of physical memory, `[start, end)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,7 +16,7 @@ impl PhysRegion {
         self.len() == 0
     }
 
-    /// The part of this region within `[min, max)`, if any.
+    /// Returns the part of this region in `[min, max)`, if there is one.
     pub fn clamp(self, min: u64, max: u64) -> Option<Self> {
         let clamped = Self {
             start: self.start.max(min),
@@ -26,9 +26,8 @@ impl PhysRegion {
     }
 }
 
-/// Returns the largest of `regions` after clamping each one to `[min, max)`.
-///
-/// If several regions are equally large, the first one wins.
+/// Returns the largest of `regions` (the first, if several are equally large),
+/// after it limits each one to `[min, max)`.
 pub fn largest_region(
     regions: impl IntoIterator<Item = PhysRegion>,
     min: u64,
@@ -43,13 +42,12 @@ pub fn largest_region(
         })
 }
 
-/// Returned when a [`RegionList`] would need more than its capacity.
+/// The error when a [`RegionList`] needs more regions than it can have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RegionListFull;
 
-/// A set of physical memory, as at most `N` disjoint, non-adjacent regions
-/// sorted by address. Adding merges overlapping and adjacent regions; removing
-/// may split one.
+/// A set of physical memory: at most `N` regions, sorted by address, that don't
+/// overlap or touch.
 #[derive(Clone, Debug)]
 pub struct RegionList<const N: usize> {
     regions: [PhysRegion; N],
@@ -76,7 +74,7 @@ impl<const N: usize> RegionList<N> {
         &self.regions[..self.len]
     }
 
-    /// Total size of the regions in bytes.
+    /// The total size of the regions in bytes.
     pub fn total_len(&self) -> u64 {
         self.as_slice().iter().map(PhysRegion::len).sum()
     }
@@ -99,8 +97,8 @@ impl<const N: usize> RegionList<N> {
                 }
                 out.push(existing)?;
             } else {
-                // Overlapping or adjacent: merge into `region`, which can't
-                // have been placed yet since the regions are sorted.
+                // They overlap or touch, so merge them. `region` isn't placed yet,
+                // since the regions are sorted.
                 region = PhysRegion {
                     start: region.start.min(existing.start),
                     end: region.end.max(existing.end),
@@ -176,8 +174,7 @@ mod tests {
 
     #[test]
     fn clamps_before_comparing() {
-        // QEMU with -m 4G: most memory is below the PCI hole, the rest above
-        // 4GiB. Only the first 2GiB are addressable through the direct map.
+        // QEMU with -m 4G: the PCI hole splits the memory.
         let regions = [
             region(0, 0x9FC00),
             region(MB, 0xBFFE_0000),
@@ -188,7 +185,7 @@ mod tests {
             Some(region(MB, 2 * GB))
         );
 
-        // A region that is large but mostly out of range loses to one that fits.
+        // Most of the larger region is out of range.
         let regions = [region(GB + 512 * MB, 4 * GB), region(MB, GB)];
         assert_eq!(largest_region(regions, MB, 2 * GB), Some(region(MB, GB)));
     }

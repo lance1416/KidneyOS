@@ -1,3 +1,5 @@
+//! The spinlock [`Mutex`], and the sleep lock [`sleep::SleepMutex`].
+
 pub mod sleep;
 pub mod ticket;
 pub use self::ticket::{TicketMutex, TicketMutexGuard};
@@ -12,22 +14,22 @@ use core::{
 type InnerMutex<T> = TicketMutex<T>;
 type InnerMutexGuard<'a, T> = TicketMutexGuard<'a, T>;
 
-/// A plain spinlock (a ticket lock) that does **not** mask interrupts.
+/// A fair spinlock that does **not** mask interrupts.
 ///
-/// Use it only for data that no interrupt handler ever touches, and only if a
-/// sleep lock doesn't fit (see `docs/kernel-locking.md`). An interrupt handler
-/// that took it while the interrupted thread held it would spin forever.
+/// Interrupt handlers must not take it: if the interrupted thread holds it,
+/// the handler spins forever. See `docs/kernel-locking.md`.
 pub struct Mutex<T: ?Sized> {
     inner: InnerMutex<T>,
 }
 
-// SAFETY: Same as `std::sync::Mutex`, which `TicketMutex` implements.
+// SAFETY: Like `std::sync::Mutex`, it hands out `&mut T` to one thread at a
+// time.
 unsafe impl<T: ?Sized + Send> Sync for Mutex<T> {}
 // SAFETY: See above.
 unsafe impl<T: ?Sized + Send> Send for Mutex<T> {}
 
-/// A guard that provides mutable data access. While it lives, it counts as a
-/// spinlock that the running thread holds (see `sync::held_spinlocks`).
+/// Access to the data of a [`Mutex`]. It counts as a held spinlock while it
+/// lives (see `sync::held_spinlocks`).
 pub struct MutexGuard<'a, T: 'a + ?Sized> {
     inner: InnerMutexGuard<'a, T>,
 }
@@ -92,9 +94,8 @@ impl<T> From<T> for Mutex<T> {
 }
 
 impl<'a, T: ?Sized> MutexGuard<'a, T> {
+    /// Keeps the lock taken forever. It no longer counts as held.
     #[inline(always)]
-    /// Keeps the lock taken forever. It no longer counts as held by the
-    /// running thread.
     pub fn leak(this: Self) -> &'a mut T {
         held_spinlocks::released();
         let this = ManuallyDrop::new(this);

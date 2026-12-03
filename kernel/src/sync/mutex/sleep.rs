@@ -16,16 +16,16 @@ use core::{
 /// The `holding_thread` of a free [`SleepMutex`] (no thread has tid 0).
 const NO_THREAD: Tid = 0;
 
-/// A mutex whose waiters sleep rather than spin. Thread context only; it may
-/// be held for long sections, and across blocking operations.
+/// A mutex whose waiters sleep. Only threads may lock it. It may be held for
+/// long sections and across blocking operations.
 pub struct SleepMutex<T: ?Sized> {
     holding_thread: AtomicTid,
     waiters: WaitQueue,
     data: UnsafeCell<T>,
 }
 
-/// Access to the data of a [`SleepMutex`]; dropping it unlocks the mutex. It
-/// is `!Send`: the thread that locked the mutex must unlock it.
+/// Access to the data of a [`SleepMutex`]. It is `!Send`: the thread that
+/// locked the mutex must unlock it.
 pub struct SleepMutexGuard<'a, T: ?Sized + 'a> {
     mutex: Option<&'a SleepMutex<T>>,
     _not_send: NotSend,
@@ -40,8 +40,7 @@ unsafe impl<T: ?Sized + Send> Send for SleepMutex<T> {}
 unsafe impl<T: ?Sized + Sync> Sync for SleepMutexGuard<'_, T> {}
 
 impl<T> SleepMutexGuard<'_, T> {
-    /// Unlocks the mutex before the guard is dropped (the guard gives no
-    /// access to the data afterwards).
+    /// Unlocks the mutex. Later accesses through the guard panic.
     pub fn unlock(&mut self) {
         if let Some(mutex) = self.mutex.take() {
             mutex.unlock();
@@ -146,8 +145,7 @@ impl<T: ?Sized> SleepMutex<T> {
         self.holding_thread.load(Acquire) != NO_THREAD
     }
 
-    /// Locks the mutex if it is free, without a guard: the running thread
-    /// holds it from now on, and nothing unlocks it.
+    /// Locks the mutex if it is free. There is no guard, so nothing unlocks it.
     pub fn try_lock(&self) -> bool {
         self.try_take(current_tid())
     }

@@ -1,4 +1,4 @@
-//! Implementation of some common frame placement policies.
+//! Frame placement policies.
 
 use super::CoreMapEntry;
 use core::alloc::AllocError;
@@ -19,19 +19,21 @@ pub trait PlacementAlgorithm: Default {
     ) -> Result<Range<usize>, AllocError>;
 }
 
+/// Takes the first range that fits after the last allocation, and wraps around.
 #[derive(Default)]
 pub struct NextFit {
     /// The next frame number to start searching for free frames.
     position: usize,
 }
 
-// There is no internal data for these two algorithms. Declare them as zero-sized types.
+/// Takes the first range that fits.
 #[derive(Default)]
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "only the tests use this algorithm")
 )]
 pub struct FirstFit;
+/// Takes the smallest range that fits.
 #[derive(Default)]
 #[cfg_attr(
     not(test),
@@ -53,9 +55,7 @@ impl PlacementAlgorithm for NextFit {
         while !(wrapped_around && block_start_ind >= self.position) {
             if block_start_ind + frames_requested > total_frames {
                 block_start_ind = 0;
-                // If we've already wrapped around once, don't do it again.
-                // Without this check, we will run into an infinite loop if we request a large
-                // number of frames, since `block_start_ind` may never be allowed to reach
+                // Wrap around only once: a large request may never reach
                 // `self.position` again.
                 if wrapped_around {
                     break;
@@ -64,8 +64,7 @@ impl PlacementAlgorithm for NextFit {
                 continue;
             }
 
-            // Count the number of free frames starting from block_start_ind, up to the number
-            // requested
+            // Count the free frames from block_start_ind, up to the request.
             let mut block_size = 0;
             while block_size < frames_requested
                 && !core_map[block_start_ind + block_size].allocated()
@@ -78,7 +77,7 @@ impl PlacementAlgorithm for NextFit {
                 self.position = (block_start_ind + block_size) % total_frames;
                 return Ok(block_start_ind..(block_start_ind + block_size));
             }
-            // Previous block too small, keep searching starting from one past the allocated frame
+            // Too small: continue after the allocated frame.
             block_start_ind += block_size + 1;
         }
 
@@ -97,8 +96,7 @@ impl PlacementAlgorithm for FirstFit {
         let mut block_start_ind = 0;
 
         while block_start_ind + frames_requested <= total_frames {
-            // Count the number of free frames starting from block_start_ind, up to the number
-            // requested
+            // Count the free frames from block_start_ind, up to the request.
             let mut block_size = 0;
             while block_size < frames_requested
                 && !core_map[block_start_ind + block_size].allocated()
@@ -110,7 +108,7 @@ impl PlacementAlgorithm for FirstFit {
             if block_size == frames_requested {
                 return Ok(block_start_ind..(block_start_ind + block_size));
             }
-            // Previous block too small, keep searching starting from one past the allocated frame
+            // Too small: continue after the allocated frame.
             block_start_ind += block_size + 1;
         }
 
@@ -133,8 +131,7 @@ impl PlacementAlgorithm for BestFit {
 
         while block_start_ind + frames_requested <= total_frames {
             let mut block_size = 0;
-            // Count the number of free frames starting from block_start_ind,
-            // making sure we're not going out of bounds bounds
+            // Count the free frames from block_start_ind.
             while block_start_ind + block_size < total_frames
                 && !core_map[block_start_ind + block_size].allocated()
             {
@@ -150,8 +147,7 @@ impl PlacementAlgorithm for BestFit {
                 best_block_start_ind = block_start_ind;
                 best_block_size = block_size;
             }
-            // Keep searching the next free block. We might have reached the end already, but the
-            // next while loop condition will catch it.
+            // Continue after the allocated frame.
             block_start_ind += block_size + 1;
         }
 

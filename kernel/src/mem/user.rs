@@ -1,32 +1,19 @@
 //! Typed access to user memory.
 //!
-//! The kernel never holds a Rust reference into user memory: a user address
-//! is a [`UserPtr`], [`UserSlice`] or [`UserCStr`], and the only ways to get
-//! at what it points to are [`copy_from_user`], [`copy_to_user`] (and
-//! [`UserPtr::read`] and [`UserPtr::write`], built on them) and
-//! [`read_cstr`]. They copy between user memory and kernel buffers, and fail
-//! with [`Errno::EFAULT`] if the user range is not all accessible.
+//! The kernel holds no Rust reference into user memory. A user address is a
+//! [`UserPtr`], [`UserSlice`] or [`UserCStr`], and the functions here copy
+//! between user memory and kernel buffers.
 //!
-//! A request for zero bytes always succeeds without touching memory, even
-//! with a null or misaligned pointer. Otherwise, a range is accessible if it
-//! is not null, is aligned for its type, does not overflow, ends at or below
-//! [`USER_TOP`], and every page it touches is mapped for user mode (and
-//! writeable, for writes). A page that a VMA covers but that is not mapped
-//! yet is faulted in first ([`fault_in_user_page`]), as a page fault in user
-//! mode would do. If that fails, the copy fails with the fault's error:
-//! [`Errno::EFAULT`] if no VMA covers the page, [`Errno::ENOMEM`] if there is
-//! no free frame, or [`Errno::EIO`] if a mapped file can't be read.
+//! A request for zero bytes always succeeds. Otherwise, the range must not be
+//! null, must be aligned for its type, must end at or below [`USER_TOP`], and
+//! every page must be mapped for user mode (and writeable, for writes). A page
+//! that a VMA covers but that isn't mapped yet is faulted in. The copy fails
+//! with [`Errno::EFAULT`] if the range isn't accessible, [`Errno::ENOMEM`] if
+//! there is no free frame, or [`Errno::EIO`] if a mapped file can't be read.
 //!
-//! The range checks run against an [`AddressSpace`], so that they can be
-//! tested on the host with a fake page table; the kernel uses the running
-//! thread's ([`CurrentAddressSpace`]).
-//!
-//! Lock rule: to check the page tables, the user copies take `running_thread`
-//! and then the running thread's address space, one at a time and briefly.
-//! To fault a page in, they take the locks of [`fault_in_user_page`]: the
-//! PCB, and the root file system for a memory-mapped file, so they may
-//! sleep. Callers must not hold any kernel lock while they copy: copy into a
-//! kernel buffer first, or after the lock is released.
+//! Callers must not hold a kernel lock while they copy: a copy takes
+//! `running_thread`, the address space's lock and the locks of
+//! [`fault_in_user_page`], and may sleep.
 
 use crate::arch;
 use crate::mem::vma::{FaultError, fault_in_user_page};
@@ -45,7 +32,7 @@ pub enum Access {
     Write,
 }
 
-/// The view of an address space that the user copies need.
+/// What the user copies need from an address space. Host tests use a fake one.
 pub trait AddressSpace {
     /// Returns whether user mode may access the page that starts at `page`
     /// (which is page-aligned and below [`USER_TOP`]) for `access`.
@@ -95,8 +82,7 @@ pub fn check_range(
     let mut page = addr - addr % PAGE_FRAME_SIZE;
     while page < end {
         if !space.user_can_access(page, access) {
-            // Not mapped yet, or mapped without `access` (then faulting in
-            // changes nothing).
+            // Not mapped yet, or mapped without `access`.
             space.fault_in(page)?;
             if !space.user_can_access(page, access) {
                 return Err(Errno::EFAULT);
@@ -125,13 +111,11 @@ impl AddressSpace for CurrentAddressSpace {
 
     unsafe fn read_bytes(&self, addr: usize, dst: &mut [u8]) {
         let _access = UserAccess::begin();
-        // SAFETY: The caller checked that the range is mapped and readable
-        // for user mode in the running thread's page tables, which are the
-        // active ones, and `_access` lets the kernel access user pages with
-        // SMAP; so it can't fault. Mappings are only removed when an address
-        // space is dropped, which the running thread's isn't (the thread
-        // holds it). User memory is never a Rust object of the kernel's, so
-        // the copy can't alias one; `dst` is kernel memory.
+        // SAFETY: The caller checked that user mode can read the range in the
+        // running thread's page tables, which are active, and `_access` lets
+        // the kernel access it. Mappings are removed only when the address
+        // space is dropped, and the running thread holds it. `dst` is kernel
+        // memory, so the ranges don't overlap.
         unsafe {
             core::ptr::copy_nonoverlapping(addr as *const u8, dst.as_mut_ptr(), dst.len());
         }
@@ -146,20 +130,14 @@ impl AddressSpace for CurrentAddressSpace {
     }
 }
 
-/// While it lives, the kernel may access user pages with SMAP on: it sets AC
-/// (`stac`), and its drop clears it (`clac`). Only the two copies above use
-/// it, around nothing but the copy, as the AC rule requires (see
-/// [`arch::allow_user_access`]). The copy doesn't fault or switch threads,
-/// and calls only `memcpy` (which `copy_nonoverlapping` may become); an
-/// interrupt in it runs with AC clear, and `iretq` sets it again.
-///
-/// It isn't `Send`: AC belongs to the CPU that runs the copy.
+/// Lets the kernel access user pages while it lives. Create it only around one
+/// copy (see the AC rule at [`arch::allow_user_access`]). It isn't `Send`: AC
+/// belongs to the CPU that runs the copy.
 struct UserAccess(PhantomData<*mut ()>);
 
 impl UserAccess {
     fn begin() -> Self {
-        // SAFETY: The AC rule: the guard clears AC when it is dropped, at the
-        // end of the copy that it was created for.
+        // SAFETY: The guard clears AC when it is dropped, right after the copy.
         unsafe { arch::allow_user_access() };
         Self(PhantomData)
     }
@@ -295,9 +273,8 @@ impl<T> UserSlice<T> {
         Self::new(self.addr, if len < self.len { len } else { self.len })
     }
 
-    /// Checks that the whole slice can be accessed for `access`, without
-    /// accessing it: for a system call to fail early, before it does
-    /// something that it can't undo.
+    /// Checks that the whole slice can be accessed for `access`, so that a
+    /// system call can fail before it has an effect.
     pub fn check(self, access: Access) -> Result<(), Errno> {
         self.check_in(&CurrentAddressSpace, access)
     }
@@ -387,7 +364,7 @@ impl UserCStr {
 /// Copies the string `src` from user memory, without its NUL. Fails with
 /// [`Errno::EFAULT`] if a byte up to its NUL can't be read, and with
 /// [`Errno::ENAMETOOLONG`] if it is longer than `max_len` bytes (not counting
-/// the NUL). It never reads past the NUL or more than `max_len + 1` bytes.
+/// the NUL). It reads at most `max_len + 1` bytes, and no page after the NUL's.
 pub fn read_cstr(src: UserCStr, max_len: usize) -> Result<Vec<u8>, Errno> {
     read_cstr_in(&CurrentAddressSpace, src, max_len)
 }
@@ -403,8 +380,8 @@ pub fn read_cstr_in(
     // The string, with its NUL, must fit in max_len + 1 bytes.
     let limit = max_len.saturating_add(1);
     loop {
-        // Read up to the end of the page (all of which is accessible if one
-        // byte is), or to the limit.
+        // Read up to the end of the page or the limit. A page is accessible as
+        // a whole.
         check_range(space, addr, 1, 1, Access::Read)?;
         let page_left = PAGE_FRAME_SIZE - addr % PAGE_FRAME_SIZE;
         let chunk = page_left.min(limit - bytes.len());

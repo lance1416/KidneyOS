@@ -1,3 +1,5 @@
+//! Switching from one thread to another.
+
 use crate::{
     arch,
     interrupts::{IntrLevel, intr_get_level},
@@ -8,18 +10,16 @@ use super::thread_control_block::{ThreadControlBlock, ThreadStatus};
 use crate::system::threads;
 use alloc::boxed::Box;
 
-/// Switches from the running thread to `switch_to`, leaving the running one
-/// with the status `status_for_current_thread` (`Ready`, `Blocked` or
-/// `Dying`). Returns when the running thread is switched to again (a dying
-/// one never is).
+/// Switches from the running thread to `switch_to`. Returns when the running
+/// thread runs again (never, if it is dying).
 ///
-/// After the switch, the thread switched from goes back to the scheduler (a
-/// blocked one to its blocked set), or is freed if it is dying.
+/// The thread switched from gets `status_for_current_thread` (`Ready`, `Blocked`
+/// or `Dying`). It goes back to the scheduler, or is freed if it is dying.
 ///
 /// # Safety
 ///
-/// Only the scheduler may call it, with interrupts disabled, and with
-/// `switch_to` taken from the scheduler (so it is ready).
+/// Only the scheduler may call it, with interrupts disabled. `switch_to` must
+/// come from the scheduler.
 pub unsafe fn switch_threads(
     status_for_current_thread: ThreadStatus,
     switch_to: Box<ThreadControlBlock>,
@@ -27,8 +27,8 @@ pub unsafe fn switch_threads(
     assert_eq!(intr_get_level(), IntrLevel::IntrOff);
     let threads = threads();
 
-    // The TCBs are handed to the assembly as raw pointers, since the thread
-    // switched to takes ownership of the one switched from.
+    // These are raw pointers because the thread switched to takes ownership of
+    // the TCB of the thread switched from.
     let switch_from = Box::into_raw(
         threads
             .running_thread
@@ -59,13 +59,11 @@ pub unsafe fn switch_threads(
         // the stacks and the TCBs are) the same way.
         unsafe { to.address_space.lock().load() };
 
-        // Interrupts taken in user mode switch to the stack in the TSS, so it
-        // must point at the top of the kernel stack of the thread we resume,
-        // whether it runs for the first time or not. Kernel threads never
-        // leave ring 0, so the TSS isn't used for them.
+        // Interrupts in user mode use the kernel stack in the TSS, so it must
+        // be the next thread's. Kernel threads never leave ring 0.
         if !to.is_kernel {
-            // SAFETY: The thread's kernel stack lives as long as its TCB, and
-            // only it runs in user mode until the next switch.
+            // SAFETY: The kernel stack lives as long as its TCB, and only this
+            // thread runs in user mode until the next switch.
             unsafe { arch::set_kernel_stack(to.kernel_stack_top()) };
         }
 
@@ -74,26 +72,24 @@ pub unsafe fn switch_threads(
         unsafe { arch::switch_fpu(&mut from.fpu, &to.fpu) };
     }
 
-    // RFLAGS isn't switched, so AC would go on to the next thread. Per the AC
-    // rule (see `arch::allow_user_access`), it is never set here.
+    // RFLAGS isn't switched, so a set AC would stay set in the next thread. See
+    // `arch::allow_user_access`.
     debug_assert!(!arch::user_access_allowed(), "a thread switch with AC set");
-    // SAFETY: Both are valid threads (the running one, and a ready one whose
-    // stack holds a `SwitchThreadsContext`), and interrupts are disabled.
+    // SAFETY: One is the running thread, the other a ready one whose stack holds
+    // a `SwitchThreadsContext`. Interrupts are disabled.
     let previous = unsafe { arch::context_switch(switch_from, switch_to) };
-    // We run again: some thread switched back to this one, and `previous`
-    // is the thread it switched from.
+    // This thread runs again, after a switch from the thread `previous`.
 
-    // SAFETY: `switch_from` is this thread's TCB, which the thread that
-    // switched back passed in after taking it out of the scheduler; nothing
-    // else refers to it now. `previous` is that thread's TCB, from
-    // `Box::into_raw` in its own call of this function.
+    // SAFETY: `switch_from` is this thread's TCB, from `Box::into_raw` in the
+    // call that switched back. `previous` is from `Box::into_raw` in the same
+    // call. Nothing else refers to them.
     let (this, previous) = unsafe { (Box::from_raw(switch_from), Box::from_raw(previous)) };
     requeue(this, previous);
 }
 
-/// The second half of a switch, in the thread switched to (`this`): makes it
-/// the running thread, and puts `previous` (the thread switched from) back in
-/// the scheduler, or frees it if it is dying. Interrupts must be disabled.
+/// Ends a switch, in the thread switched to (`this`): makes it the running
+/// thread, and puts `previous` back in the scheduler, or frees it if it is
+/// dying. Interrupts must be disabled.
 pub(super) fn requeue(mut this: Box<ThreadControlBlock>, previous: Box<ThreadControlBlock>) {
     let threads = threads();
 
@@ -101,8 +97,8 @@ pub(super) fn requeue(mut this: Box<ThreadControlBlock>, previous: Box<ThreadCon
     *threads.running_thread.lock() = Some(this);
 
     if previous.status == ThreadStatus::Dying {
-        // SAFETY: It isn't running: this thread is, on its own stack and with
-        // its own page tables loaded.
+        // SAFETY: `previous` isn't running: `this` is, on its own stack and with
+        // its own page tables.
         unsafe { clean_up_thread(previous) };
     } else {
         threads.scheduler.lock().push(previous);

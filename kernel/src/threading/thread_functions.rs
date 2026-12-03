@@ -1,3 +1,5 @@
+//! The start and the end of a thread.
+
 use super::context_switch::requeue;
 use super::thread_control_block::ThreadControlBlock;
 use crate::system::processes;
@@ -8,60 +10,47 @@ use crate::{
 };
 use alloc::boxed::Box;
 
-/// TODO: Thread arguments: Usually a void ptr, but Rust won't like that...
-/// No arguments allowed for now.
+/// The function of a kernel thread. It returns the thread's exit code.
 ///
-/// A function that may be used for thread creation.
-/// The return value will be the exit code of this thread.
+/// TODO: Thread arguments.
 pub type ThreadFunction = unsafe extern "C" fn() -> i32;
 
 /// Ends the running thread.
 ///
-/// The caller must hold no lock and no sleep lock: the thread never returns,
-/// so it would never release them. That is why a thread exits only at the
-/// end of its own system call (or in the fault handler for a fault in user
-/// mode), and never because another thread asks it to.
-///
-/// `exit_code` is the thread's result; nothing reads it yet (a process's exit
-/// code is in the process tree).
+/// The caller must hold no lock or sleep lock, since the thread never returns.
+/// `_exit_code` is unused: the exit code of a process is in the process tree.
 pub fn exit_thread(_exit_code: i32) -> ! {
-    // We will never return here so do not need to re-enable interrupts from here.
     intr_disable();
     scheduler_yield_and_die();
 }
 
-/// Frees what's left of a thread that has exited.
+/// Frees a thread that has exited.
 ///
 /// # Safety
 ///
-/// `dying_thread` must not be running: its page tables mustn't be loaded,
-/// and the current stack mustn't be its kernel stack.
+/// `dying_thread` must not be running: its page tables must not be loaded, and
+/// the current stack must not be its kernel stack.
 pub unsafe fn clean_up_thread(mut dying_thread: Box<ThreadControlBlock>) {
     dying_thread.reap();
     let tid = dying_thread.tid;
-    // The running thread's page tables are loaded, not these, so they can be
-    // freed (dropping loaded page tables panics) if this was the last thread
-    // in them.
+    // This can free its page tables, which aren't loaded.
     drop(dying_thread);
     processes().release_tid(tid);
 }
 
-/// A wrapper function to execute a thread's true function.
-///
-/// Newly created threads start here (via the architecture's thread entry
-/// trampoline) the first time they are switched to.
+/// Runs a new thread, the first time that it is switched to.
 ///
 /// # Safety
 ///
-/// Only the thread entry trampoline may call it, with interrupts disabled,
-/// right after `arch::context_switch` switched from `switched_from` to
-/// `switched_to` (both from `Box::into_raw` in `switch_threads`).
+/// Only the thread entry trampoline may call it, with interrupts disabled, right
+/// after `arch::context_switch` switched from `switched_from` to `switched_to`
+/// (both from `Box::into_raw` in `switch_threads`).
 pub(crate) unsafe extern "C" fn run_thread(
     switched_from: *mut ThreadControlBlock,
     switched_to: *mut ThreadControlBlock,
 ) -> ! {
-    // SAFETY: Per the caller, both come from `Box::into_raw`, and nothing
-    // else refers to them now.
+    // SAFETY: Per the caller, both come from `Box::into_raw`, and nothing else
+    // refers to them.
     let (switched_to, switched_from) =
         unsafe { (Box::from_raw(switched_to), Box::from_raw(switched_from)) };
     let ThreadControlBlock {
@@ -69,21 +58,19 @@ pub(crate) unsafe extern "C" fn run_thread(
     } = *switched_to;
     requeue(switched_to, switched_from);
 
-    // Our scheduler will operate without interrupts.
-    // Every new thread should start with them enabled.
+    // The switch disabled interrupts.
     intr_enable();
 
     if is_kernel {
-        // SAFETY: A kernel thread's `ip` is the `ThreadFunction` it was
-        // created with.
+        // SAFETY: The `ip` of a kernel thread is its `ThreadFunction`.
         let entry_function: ThreadFunction = unsafe { core::mem::transmute(ip.as_ptr()) };
-        // SAFETY: Kernel thread functions take no arguments and may run in
-        // any kernel thread.
+        // SAFETY: Thread functions take no arguments and may run in any
+        // kernel thread.
         let exit_code = unsafe { entry_function() };
         exit_thread(exit_code);
     } else {
-        // SAFETY: `ip` and `sp` are the user entry point and stack, which
-        // the thread's page tables (loaded by the switch) map.
+        // SAFETY: `ip` and `sp` are the user entry point and stack in the
+        // thread's address space, which the switch loaded.
         unsafe { arch::enter_user_mode(ip, sp) }
     }
 }

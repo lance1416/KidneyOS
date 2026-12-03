@@ -1,3 +1,5 @@
+//! The kernel's [`PageManager`].
+
 use alloc::alloc::Global;
 use kidneyos_shared::{mem::PHYS_MAP_OFFSET, paging};
 
@@ -16,8 +18,7 @@ impl PageManagerDefault for PageManager<Global> {
             expect(unused_mut, reason = "only the kernel build changes the page manager")
         )]
         let mut page_manager = PageManager::new_in(Global, PHYS_MAP_OFFSET);
-        // The kernel's half is shared with the kernel's page tables, which
-        // the host tests don't have.
+        // Host tests have no kernel page tables to share.
         #[cfg(target_os = "none")]
         // SAFETY: The page tables are allocated from the kernel heap, which is
         // in the direct map.

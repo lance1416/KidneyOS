@@ -1,6 +1,4 @@
-// https://docs.google.com/document/d/1qMMU73HW541wME00Ngl79ou-kQ23zzTlGXJYo9FNh5M
-
-//! The system call dispatcher.
+//! The system call dispatcher. See `docs/syscalls.md`.
 
 use crate::fs::syscalls::{
     self, chdir, close, dup, dup2, fstat, ftruncate, getcwd, getdents, link, lseek, mkdir, mmap,
@@ -15,19 +13,17 @@ use crate::user_program::time::{get_rtc, get_tsc};
 use alloc::vec;
 pub use kidneyos_syscalls::defs::*;
 
-/// Set `KIDNEYOS_TRACE_SYSCALLS` (to anything but the empty string) when the
-/// kernel is built, as in `make KIDNEYOS_TRACE_SYSCALLS=1 run`, to print each
-/// system call and its result.
+/// Whether to print each system call and its result. Build with
+/// `make KIDNEYOS_TRACE_SYSCALLS=1` to turn it on.
 const TRACE: bool = match option_env!("KIDNEYOS_TRACE_SYSCALLS") {
     Some(value) => !value.is_empty(),
     None => false,
 };
 
-/// The most random bytes that one getrandom call gives.
+/// The most random bytes that one getrandom call returns.
 const MAX_RANDOM: usize = 128 << 10;
 
-/// A system call's number and arguments, as user mode passed them in
-/// registers (see [`crate::arch::x86_64::idt`]).
+/// The number and arguments of a system call, from the registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SyscallArgs {
     pub number: usize,
@@ -43,7 +39,7 @@ macro_rules! syscalls {
             $($(#[$meta])* $name,)*
         }
 
-        // Only the tests need these yet.
+        // Only the tests use these.
         #[cfg(test)]
         impl Syscall {
             /// All system calls.
@@ -73,7 +69,7 @@ macro_rules! syscalls {
 
 syscalls! {
     Exit = SYS_EXIT,
-    /// Not implemented yet.
+    /// Not implemented.
     Fork = SYS_FORK,
     Read = SYS_READ,
     Write = SYS_WRITE,
@@ -101,7 +97,7 @@ syscalls! {
     Fstat = SYS_FSTAT,
     Lseek = SYS_LSEEK,
     Getdents = SYS_GETDENTS,
-    /// Not implemented yet.
+    /// Not implemented.
     Nanosleep = SYS_NANOSLEEP,
     SchedYield = SYS_SCHED_YIELD,
     Getcwd = SYS_GETCWD,
@@ -130,9 +126,8 @@ fn arg_i32(arg: usize) -> i32 {
 pub fn encode(result: Result<usize, Errno>) -> isize {
     match result {
         Ok(value) => {
-            // A value above isize::MAX would read as an error in user mode.
-            // The handlers return counts, offsets, fds, pids and user
-            // addresses, which are all smaller.
+            // A larger value would be an error in user mode. Counts, offsets,
+            // fds, pids and user addresses are all smaller.
             debug_assert!(value <= isize::MAX as usize);
             value.cast_signed()
         }
@@ -140,9 +135,8 @@ pub fn encode(result: Result<usize, Errno>) -> isize {
     }
 }
 
-/// This function is responsible for processing syscalls made by user programs.
-/// Its return value is the syscall return value, whose meaning depends on the syscall.
-/// It might not actually return sometimes, such as when the syscall is exit.
+/// Runs the system call `call`, and returns its result for user mode. Doesn't
+/// return if the process exits or runs a new program.
 pub fn handler(call: &SyscallArgs) -> isize {
     if TRACE {
         let name = Syscall::try_from(call.number);
@@ -155,7 +149,7 @@ pub fn handler(call: &SyscallArgs) -> isize {
     encode(result)
 }
 
-/// Runs the system call `call`.
+/// Runs the system call `call`, without the trace.
 pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
     let [arg0, arg1, arg2, arg3, arg4, arg5] = call.args;
     match Syscall::try_from(call.number)? {
@@ -190,7 +184,7 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
         Syscall::Execve => execve(arg0),
         Syscall::FramesInUse => {
             let frames = crate::kernel_allocator().frames_in_use();
-            // In the log, for the leak tests that compare the counts.
+            // The leak tests compare the counts in the log.
             kidneyos_shared::println!("Process {} frames in use: {frames}", process::current().pid);
             Ok(frames)
         }
@@ -202,14 +196,12 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
         }
         Syscall::ClockGettime => clock_gettime(arg0, arg1),
         Syscall::Getrandom => {
-            // No flags are implemented yet.
+            // The flags are ignored.
             let buf = UserSlice::<u8>::new(arg0, arg1).truncate(MAX_RANDOM);
             let mut data = vec![0; buf.len()];
             let n = getrandom(&mut data);
-            // The whole (truncated) buffer must be in the process's memory (pages not
-            // touched yet are faulted in), not only the part that the call fills: a
-            // large count into a short buffer gives EFAULT, where Linux gives a short
-            // result.
+            // The whole (truncated) buffer must be accessible, not only the part
+            // that the call fills. Linux gives a short result instead of EFAULT.
             copy_to_user(buf, &data[..n])?;
             Ok(n)
         }
@@ -230,21 +222,17 @@ fn pid_result(pid: Pid) -> usize {
     usize::from(pid)
 }
 
-/// Waits for the child `pid` of the running process (any child, if it is
-/// -1 or 0) to exit, writes its status to `status` (if it isn't null) and
-/// returns its pid. Gives ECHILD if there is no such child.
+/// Waits until the child `pid` (any child, if it is -1 or 0) exits, writes its
+/// status to `status` if that isn't null, and returns its pid.
 fn waitpid(pid: i32, status: usize) -> Result<usize, Errno> {
     let wait_for = match pid {
-        // 0 is any child in the caller's process group, and every process
-        // is in one group.
+        // 0 is the caller's process group, and there is only one group.
         -1 | 0 => WaitFor::Any,
-        // There is no process with a pid that doesn't fit, and process
-        // groups aren't supported.
+        // Other process groups and larger pids don't exist.
         pid => WaitFor::Child(Pid::try_from(pid).map_err(|_| Errno::ECHILD)?),
     };
 
-    // The status is optional. Check it before waiting, as a child can only
-    // be reaped once.
+    // Check it before waiting, since a child can be reaped only once.
     let status = UserPtr::<i32>::new(status);
     if !status.is_null() {
         status.as_slice().check(crate::mem::user::Access::Write)?;
@@ -257,8 +245,7 @@ fn waitpid(pid: i32, status: usize) -> Result<usize, Errno> {
     Ok(pid_result(pid))
 }
 
-/// Replaces the running process's program with the one at `path`. Returns
-/// only on failure.
+/// Replaces the program of the running process. Returns only on failure.
 fn execve(path: usize) -> Result<usize, Errno> {
     let path = syscalls::read_path(path, Errno::ENOENT)?;
     Err(process_functions::execve(path))
@@ -275,8 +262,7 @@ fn clock_gettime(clock: usize, time: usize) -> Result<usize, Errno> {
     Ok(0)
 }
 
-// The Errno tests are here, not in kidneyos-syscalls, because `make test`
-// leaves that crate out (it is built for user programs).
+// `make test` doesn't test kidneyos-syscalls, so its `Errno` tests are here.
 #[cfg(test)]
 mod tests {
     use super::*;

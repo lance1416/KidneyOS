@@ -1,36 +1,28 @@
-# x86_64 boot stub: the kernel's entry point (`_start`).
+# x86_64 boot stub: the kernel's entry point (`_start`), in AT&T syntax.
 #
-# GRUB loads the kernel with multiboot2 and jumps to `_start` in 32-bit
-# protected mode with paging off (see "Machine state" in the multiboot2
-# specification). This stub checks that the CPU supports long mode, maps
-# memory, enables long mode and jumps to the Rust entry point `kmain` in the
-# higher half, passing it the multiboot2 magic and boot information pointer:
+# GRUB jumps to `_start` in 32-bit protected mode with paging off (see "Machine
+# state" in the multiboot2 specification). The stub checks that the CPU supports
+# long mode and NX, enables long mode, and calls `kmain` in the higher half:
 #
 #     extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> !
 #
-# Everything up to the jump to the higher half runs at its physical address,
-# so it lives in the `.boot.*` sections, which build-support/x86_64.ld links
-# at (virtual = physical) addresses below 4GiB. The temporary page tables map
-# physical 0..1GiB three times, with 2MiB pages:
+# Up to the jump to the higher half, the code runs at its physical address, so
+# it is in the `.boot.*` sections, which build-support/x86_64.ld links below
+# 4GiB. The temporary page tables map physical 0..1GiB three times, with 2MiB
+# pages:
 #
-#   - identity mapped at 0..1GiB, for this stub and its GDT;
-#   - at PHYS_MAP_OFFSET (0xFFFF800000000000, PML4 entry 256), the start of the
-#     direct map of physical memory, which the kernel uses to reach the
-#     multiboot2 information, VGA memory and the page tables it builds;
-#   - at KERNEL_BASE (-2GiB, 0xFFFFFFFF80000000) .. -1GiB, where the kernel is
-#     linked.
+#   - at 0, for this stub and its GDT;
+#   - at PHYS_MAP_OFFSET (0xFFFF800000000000), the direct map;
+#   - at KERNEL_BASE (0xFFFFFFFF80000000), where the kernel is linked.
 #
-# The kernel replaces these page tables, and the GDT, with its own (see
-# paging.rs and gdt.rs), which no longer have the identity map.
-#
-# This file is assembled by `global_asm!` in boot.rs, in AT&T syntax.
+# paging.rs and gdt.rs replace these page tables and this GDT.
 
 .set MULTIBOOT2_HEADER_MAGIC, 0xE85250D6
 .set MULTIBOOT2_ARCH_I386, 0
-# What a multiboot2 bootloader leaves in eax (shared::multiboot2::EXPECTED_MAGIC).
+# The magic that the bootloader leaves in eax (shared::multiboot2::EXPECTED_MAGIC).
 .set MULTIBOOT2_BOOTLOADER_MAGIC, 0x36D76289
 
-# Size of the stack kmain runs on.
+# The size of kmain's stack.
 .set KERNEL_STACK_SIZE, 0x10000
 
 .set PAGE_SIZE, 0x1000
@@ -58,8 +50,8 @@
 .set VGA_TEXT, 0xB8000
 
 # ---------------------------------------------------------------------------
-# Multiboot2 header. x86_64.ld puts it at the start of the image, within the
-# first 32KiB as the specification requires.
+# Multiboot2 header. The specification requires it in the first 32KiB of the
+# image; x86_64.ld puts it there.
 
 .section .multiboot2_header, "a"
 .balign 8
@@ -85,8 +77,8 @@ _start:
     cli
     cld
     mov $boot_stack32_top, %esp
-    # cpuid clobbers eax, ebx, ecx and edx; keep the bootloader's magic and
-    # boot information pointer in ebp and esi.
+    # cpuid clobbers eax, ebx, ecx and edx, so keep the magic in ebp and the
+    # boot information pointer in esi.
     mov %eax, %ebp
     mov %ebx, %esi
 
@@ -109,9 +101,8 @@ _start:
     cmp %eax, %ecx
     je boot_error
 
-    # Long mode (and NX, which the kernel's page tables are going to rely
-    # on) are reported in the extended function 0x80000001. cpuid overwrites
-    # ebx, so the message is only loaded after it.
+    # The extended function 0x80000001 reports long mode and NX. cpuid
+    # overwrites ebx, so load the message after it.
     mov $0x80000000, %eax
     cpuid
     mov $msg_no_long_mode, %ebx
@@ -126,8 +117,7 @@ _start:
     test $CPUID_EXT_NX, %edx
     jz boot_error
 
-    # Clear the page tables. GRUB zeroes .boot.bss when it loads the kernel,
-    # but don't depend on it.
+    # Clear the page tables.
     mov $boot_page_tables, %edi
     xor %eax, %eax
     mov $((boot_page_tables_end - boot_page_tables) / 4), %ecx
@@ -174,8 +164,7 @@ _start:
     ljmp $BOOT_CODE_SELECTOR, $long_mode_entry
 
 # Prints the NUL-terminated message at ebx on the VGA text screen and COM1, and
-# halts. GRUB leaves the screen in 80x25 text mode, and COM1 works without
-# being configured in QEMU.
+# halts.
 boot_error:
     mov $msg_boot_error, %esi
     mov $VGA_TEXT, %edi
@@ -187,7 +176,7 @@ boot_error:
     hlt
     jmp 2b
 
-# Prints the NUL-terminated message at esi, writing VGA cells from edi on.
+# Prints the NUL-terminated message at esi, with VGA cells from edi on.
 boot_print:
     lodsb
     test %al, %al
@@ -223,12 +212,11 @@ long_mode_entry:
     jmp *%rax
 
 # ---------------------------------------------------------------------------
-# Read-only data used before the jump to the higher half.
+# Read-only data for the code before the jump to the higher half.
 
 .section .boot.rodata, "a"
 .balign 8
-# Flat 64-bit kernel code and data segments. A real GDT (with user segments and
-# a TSS) is set up by the kernel later.
+# Flat 64-bit kernel code and data segments.
 boot_gdt:
     .quad 0
     .quad 0x00AF9A000000FFFF # 0x08: code, DPL 0, long mode
@@ -250,8 +238,8 @@ msg_no_nx:
     .asciz "this CPU doesn't support the NX bit"
 
 # ---------------------------------------------------------------------------
-# Memory used before the jump to the higher half. Part of the loaded image (as
-# NOBITS), so the bootloader doesn't put its boot information there.
+# Memory for the code before the jump to the higher half. It is part of the
+# image, so the bootloader doesn't put its boot information there.
 
 .section .boot.bss, "aw", @nobits
 .balign PAGE_SIZE
@@ -276,8 +264,8 @@ boot_stack32_top:
 .section .text.boot, "ax"
 higher_half_entry:
     mov $kernel_stack_top, %rsp
-    # The upper halves of the registers are undefined after the switch to long
-    # mode; 32-bit moves zero them.
+    # The upper halves of the registers are undefined after the switch to
+    # long mode; 32-bit moves zero them.
     mov %ebp, %edi # magic
     mov %esi, %esi # multiboot2 information (physical address)
     xor %ebp, %ebp # end of the frame pointer chain
@@ -289,8 +277,8 @@ higher_half_entry:
 
 .section .bss.kernel_stack, "aw", @nobits
 .balign 16
-# The TSS also uses this as the stack for interrupts from user mode (rsp0),
-# until there are threads.
+# The TSS also uses this stack for interrupts from user mode (rsp0), until
+# there are threads.
 .global kernel_stack_top
 kernel_stack_bottom:
     .skip KERNEL_STACK_SIZE
