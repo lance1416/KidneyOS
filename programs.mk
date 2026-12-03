@@ -45,8 +45,10 @@ ASM_PROGRAMS := exit syscall_abi
 # with the stack 16-byte aligned (as the ABI specifies for the entry point),
 # but the C programs' `_start` is a function, which expects a return address
 # on the stack: -mstackrealign realigns it.
+# The stub library is linked without `core`, so the linker must drop its unused
+# functions: in a debug build, they can refer to core's panic functions.
 C_FLAGS := -ffreestanding -fno-stack-protector -nostdlib -nostartfiles -e _start \
-	-static -no-pie -mstackrealign -I $(SYSCALL_INCLUDE)
+	-static -no-pie -Wl,--gc-sections -mstackrealign -I $(SYSCALL_INCLUDE)
 
 PROGRAMS := $(addprefix $(RUST_PROGRAMS_DIR)/,$(RUST_PROGRAMS)) \
 	$(addprefix $(NATIVE_PROGRAMS_DIR)/,$(C_PROGRAMS) $(ASM_PROGRAMS))
