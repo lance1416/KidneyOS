@@ -1,8 +1,9 @@
 use crate::drivers::input::INPUT_WAITERS;
-use crate::rush::env::{CURR_DIR, HOST_NAME};
+use crate::rush::env::{HOST_NAME, current_dir};
 use crate::rush::parser::parse_input;
 use crate::system::input_buffer;
 use crate::threading::scheduling::scheduler_yield_and_continue;
+use alloc::format;
 use alloc::string::String;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::SeqCst;
@@ -50,10 +51,27 @@ pub extern "C" fn rush_loop() -> ! {
 }
 
 fn print_prompt(is_root: bool) {
-    let curr_dir = CURR_DIR.read();
+    // With one call, other output can't split the prompt.
+    print!("{}", prompt(is_root));
+}
+
+fn prompt(is_root: bool) -> String {
     let host_name = HOST_NAME.read();
 
     let sign = if is_root { '#' } else { '$' };
-    // With one call, other output can't split the prompt.
-    print!("{}:{}{sign} ", host_name.as_str(), curr_dir.as_str());
+    format!("{}:{}{sign} ", host_name.as_str(), current_dir())
+}
+
+kernel_test! {
+    /// The prompt shows the working directory.
+    fn prompt_after_cd() {
+        let fs = crate::system::root_filesystem();
+        let root = fs.lock().get_root().expect("the root is mounted");
+        fs.lock().mkdir(root, "/rush_prompt").expect("the directory is new");
+        parse_input("cd /rush_prompt");
+        assert_eq!(prompt(false), "kidney:/rush_prompt$ ");
+        parse_input("cd");
+        assert_eq!(prompt(false), "kidney:/$ ");
+        fs.lock().rmdir(root, "/rush_prompt").expect("the directory is empty");
+    }
 }

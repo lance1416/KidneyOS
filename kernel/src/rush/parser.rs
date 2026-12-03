@@ -1,11 +1,10 @@
 use crate::rush::cd::cd;
 use crate::rush::clear::clear;
-use crate::rush::env::CURR_DIR;
+use crate::rush::env::current_dir;
 use crate::rush::ls::ls_config::LsConfig;
 use crate::rush::ls::ls_core::list;
 use crate::rush::pwd::pwd;
 use crate::threading::process_functions::exit_process;
-use alloc::string::ToString;
 use alloc::vec::Vec;
 use kidneyos_shared::eprintln;
 
@@ -32,8 +31,7 @@ pub(crate) fn parse_input(input: &str) {
         }
         "ls" => {
             let config = LsConfig::from_args(args);
-            let curr_dir = CURR_DIR.read().to_string();
-            list(curr_dir.as_ref(), config);
+            list(&current_dir(), config);
         }
         "pwd" => {
             pwd();

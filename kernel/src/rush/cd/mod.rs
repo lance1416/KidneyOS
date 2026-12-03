@@ -1,3 +1,4 @@
+use crate::rush::env::current_dir;
 use crate::system::root_filesystem;
 use crate::threading::process;
 use alloc::string::{String, ToString};
@@ -22,8 +23,7 @@ pub fn cd(args: Vec<&str>) {
         } else if let Some(stripped) = new_path.strip_prefix("~/") {
             cd_path = home_dir.to_string() + stripped;
         } else {
-            let curr_path = process::current().pcb.lock().cwd.path.clone();
-            cd_path = curr_path + "/" + &new_path;
+            cd_path = current_dir() + "/" + &new_path;
         }
 
         let ret = resolve_path(cd_path.clone());
@@ -89,8 +89,7 @@ kernel_test! {
         }
         cd(alloc::vec!["/rush_cd"]);
         cd(alloc::vec!["sub"]);
-        let path = process::current().pcb.lock().cwd.path.clone();
-        assert_eq!(path, "/rush_cd/sub");
+        assert_eq!(current_dir(), "/rush_cd/sub");
         cd(alloc::vec![]);
         for dir in ["/rush_cd/sub", "/rush_cd"] {
             fs.lock().rmdir(root, dir).expect("the directory is empty");
