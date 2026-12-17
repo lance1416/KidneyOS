@@ -1,6 +1,7 @@
 //! Threads, processes and scheduling.
 
 mod context_switch;
+pub mod kernel_stack;
 #[cfg(target_os = "none")]
 mod ktests;
 pub mod process;

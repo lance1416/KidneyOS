@@ -6,14 +6,14 @@
 //!   and the first 1MiB, at `p + PHYS_MAP_OFFSET`, writable and not executable;
 //! - the kernel image at `KERNEL_BASE + p`, with .text executable, .rodata
 //!   read-only and the rest writable;
+//! - the kernel stacks, which [`map_kernel_frames`] maps;
 //! - the pages that [`map_fresh_frame`] maps at run time.
 //!
 //! These pages are global (see `kidneyos_shared::paging`), so a CR3 load
 //! doesn't flush them from the TLB. Every change to a mapping after boot must
-//! flush the page with `invlpg`, as [`map_fresh_frame`] and
-//! [`unmap_kernel_page`] do.
+//! flush the page with `invlpg`, as the functions in this module do.
 
-use crate::interrupts::mutex_irq::SpinLockIrq;
+use crate::{interrupts::mutex_irq::SpinLockIrq, kernel_allocator};
 use core::{
     alloc::{AllocError, Allocator, Layout},
     ptr::NonNull,
@@ -316,13 +316,98 @@ pub unsafe fn unmap_kernel_page(virt: u64) -> bool {
     let Some(KernelPages(pages)) = kernel_pages.as_mut() else {
         return false;
     };
-    // SAFETY: Per the caller, nothing uses the page. `map_fresh_frame` maps
-    // frames that the page tables don't own, so `unmap` doesn't free it.
+    // SAFETY: Per the caller, nothing uses the page. The kernel's page tables
+    // own no frames, so `unmap` doesn't free it.
     unsafe {
         let unmapped = pages.unmap(page);
         invlpg(page);
         unmapped
     }
+}
+
+/// The most page tables that mapping up to 512 pages can need: two page
+/// directories and two page tables, if the pages cross a 1 GiB boundary.
+const MAX_NEW_TABLES: usize = 4;
+
+/// Maps the `count` frames from physical address `phys` at the pages from
+/// `virt` in the kernel's page tables, writable and not executable. Returns
+/// false, and maps nothing, if one of the pages is mapped or there is no memory
+/// for page tables. [`unmap_kernel_pages`] doesn't free the frames.
+///
+/// # Safety
+///
+/// Mapping memory at the pages must not change what any existing pointer
+/// refers to. Nothing else may use the frames.
+pub unsafe fn map_kernel_frames(virt: u64, phys: u64, count: usize) -> bool {
+    assert!(count <= 512, "too many pages");
+    let flags = PageFlags {
+        write: true,
+        user: false,
+        exec: false,
+    };
+    let pages = (0..count as u64).map(|index| (phys + index * PAGE_SIZE, virt + index * PAGE_SIZE));
+    let mut kernel_pages = KERNEL_PAGES.lock();
+    let Some(KernelPages(page_tables)) = kernel_pages.as_mut() else {
+        return false;
+    };
+    if pages.clone().any(|(_, page)| page_tables.is_mapped(page)) {
+        return false;
+    }
+    // After boot, frames come from FRAMES only with KERNEL_PAGES locked, so
+    // these stay free for the page tables below.
+    if !reserve_table_frames() {
+        return false;
+    }
+    for (frame, page) in pages {
+        // SAFETY: Per the caller, and the page isn't mapped (checked above).
+        unsafe {
+            page_tables.map_flags(frame, page, flags);
+            invlpg(page);
+        }
+    }
+    true
+}
+
+/// Makes sure that [`FrameAllocator`] has `MAX_NEW_TABLES` free frames. If it
+/// hasn't, it gets them from the kernel heap. Returns false if there is no
+/// memory.
+fn reserve_table_frames() -> bool {
+    let bytes = (MAX_NEW_TABLES * PAGE_FRAME_SIZE) as u64;
+    if FRAMES.lock().free_bytes() >= bytes {
+        return true;
+    }
+    let Ok(run) = kernel_allocator().frame_alloc(MAX_NEW_TABLES) else {
+        return false;
+    };
+    let start = (run.as_ptr() as usize - PHYS_MAP_OFFSET) as u64;
+    let added = FRAMES
+        .lock()
+        .add_region(PhysRegion {
+            start,
+            end: start + bytes,
+        })
+        .is_ok();
+    if !added {
+        // SAFETY: The run came from `frame_alloc`, and nothing uses it.
+        unsafe { kernel_allocator().frame_dealloc(run) };
+    }
+    added
+}
+
+/// Removes the mappings of the `count` pages from `virt` from the kernel's
+/// page tables. Their frames aren't freed. Returns false if one of them wasn't
+/// mapped.
+///
+/// # Safety
+///
+/// Nothing may use the pages afterwards.
+pub unsafe fn unmap_kernel_pages(virt: u64, count: usize) -> bool {
+    let mut all_mapped = true;
+    for index in 0..count as u64 {
+        // SAFETY: Per the caller.
+        all_mapped &= unsafe { unmap_kernel_page(virt + index * PAGE_SIZE) };
+    }
+    all_mapped
 }
 
 /// Flushes `page` from the TLB, also if it is global.

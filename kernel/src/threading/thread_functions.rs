@@ -1,7 +1,7 @@
 //! The start and the end of a thread.
 
 use super::context_switch::requeue;
-use super::thread_control_block::ThreadControlBlock;
+use super::thread_control_block::{ThreadControlBlock, ThreadStatus};
 use crate::system::processes;
 use crate::{
     arch,
@@ -22,15 +22,18 @@ pub fn exit_thread(_exit_code: i32) -> ! {
     scheduler_yield_and_die();
 }
 
-/// Frees a thread that has exited.
+/// Frees a thread that has exited, with its kernel stack.
 ///
 /// # Safety
 ///
 /// `dying_thread` must not be running: its page tables must not be loaded, and
 /// the current stack must not be its kernel stack.
-pub unsafe fn clean_up_thread(mut dying_thread: Box<ThreadControlBlock>) {
-    // SAFETY: Per the caller, the thread isn't running.
-    unsafe { dying_thread.reap() };
+pub unsafe fn clean_up_thread(dying_thread: Box<ThreadControlBlock>) {
+    assert_eq!(
+        dying_thread.status,
+        ThreadStatus::Dying,
+        "only a dying thread is freed"
+    );
     let tid = dying_thread.tid;
     // This can free its page tables, which aren't loaded.
     drop(dying_thread);

@@ -27,9 +27,10 @@ This page gives the rules for `unsafe` code. Lints check most of them, and
 6. **Keep `unsafe` in small, named places**: the architecture code
    (`kernel/src/arch/`), raw paging (`shared/src/paging.rs`,
    `kernel/src/arch/x86_64/paging.rs`), the allocators (`kernel/src/mem/`),
-   the user-copy functions (`kernel/src/mem/user.rs`), the context switch, the
-   locks (`kernel/src/sync/`) and the device drivers. The rest of the kernel
-   uses their safe interfaces.
+   the user-copy functions (`kernel/src/mem/user.rs`), the kernel stacks
+   (`kernel/src/threading/kernel_stack.rs`), the context switch, the locks
+   (`kernel/src/sync/`) and the device drivers. The rest of the kernel uses
+   their safe interfaces.
 7. **Never make a Rust reference into user memory.** Use the
    [user-copy functions](./syscalls.md#pointers-to-user-memory).
 

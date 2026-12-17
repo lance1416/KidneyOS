@@ -62,9 +62,12 @@ pub unsafe fn switch_threads(
         // Interrupts in user mode use the kernel stack in the TSS, so it must
         // be the next thread's. Kernel threads never leave ring 0.
         if !to.is_kernel {
+            let top = to
+                .kernel_stack_top()
+                .expect("a user thread has a kernel stack");
             // SAFETY: The kernel stack lives as long as its TCB, and only this
             // thread runs in user mode until the next switch.
-            unsafe { arch::set_kernel_stack(to.kernel_stack_top()) };
+            unsafe { arch::set_kernel_stack(top) };
         }
 
         // SAFETY: SSE is enabled at boot, and `to.fpu` was either created by

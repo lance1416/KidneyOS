@@ -1,5 +1,6 @@
 //! Threads, and loading programs for them.
 
+use super::kernel_stack::KernelStack;
 use super::thread_functions::ThreadFunction;
 use crate::arch::{FpuState, PrepareThreadContext, SwitchThreadsContext};
 use crate::threading::process::{AddressSpace, Process, ProcessState, Tid};
@@ -7,7 +8,6 @@ use crate::user_program::elf::{
     ElfArchitecture, ElfClass, ElfProgramHeader, ElfProgramType, ElfUsage,
 };
 use crate::{
-    kernel_allocator,
     mem::vma::{VMA, VMAInfo, VMAList},
     paging::{PageManager, PageManagerDefault},
     user_program::elf::Elf,
@@ -22,9 +22,6 @@ use core::{
 use kidneyos_shared::mem::{PAGE_FRAME_SIZE, PHYS_MAP_OFFSET, USER_TOP};
 use kidneyos_shared::paging::PageFlags;
 
-/// The size of a kernel stack in frames: 16 KiB, as on x86-64 Linux.
-pub const KERNEL_THREAD_STACK_FRAMES: usize = 4;
-const KERNEL_THREAD_STACK_SIZE: usize = KERNEL_THREAD_STACK_FRAMES * PAGE_FRAME_SIZE;
 pub const USER_THREAD_STACK_FRAMES: usize = 4 * 1024;
 pub const USER_THREAD_STACK_SIZE: usize = USER_THREAD_STACK_FRAMES * PAGE_FRAME_SIZE;
 /// The user stack ends one page below the non-canonical hole.
@@ -76,9 +73,9 @@ pub struct ProgramImage {
 #[derive(Debug)]
 pub struct ThreadControlBlock {
     pub kernel_stack_pointer: NonNull<u8>,
-    /// The lowest address of the kernel stack. It is dangling in the first
-    /// kernel thread, which runs on the boot stack.
-    pub kernel_stack: NonNull<u8>,
+    /// The kernel stack. The first kernel thread has none: it runs on the boot
+    /// stack.
+    pub kernel_stack: Option<KernelStack>,
 
     /// Where the thread starts: a [`ThreadFunction`], or a user address.
     pub ip: NonNull<u8>,
@@ -312,11 +309,11 @@ impl ThreadControlBlock {
     ) -> Option<Self> {
         let tid: Tid = state.allocate_tid()?;
 
-        let (kernel_stack, kernel_stack_pointer) = Self::map_stacks();
+        let kernel_stack = KernelStack::new().expect("could not allocate kernel stack");
 
         Some(Self {
-            kernel_stack_pointer,
-            kernel_stack,
+            kernel_stack_pointer: kernel_stack.top(),
+            kernel_stack: Some(kernel_stack),
             ip: entry_instruction,
             sp: NonNull::new(USER_STACK_TOP_VIRT as *mut u8).expect("failed to create sp"),
             tid,
@@ -330,22 +327,6 @@ impl ThreadControlBlock {
         })
     }
 
-    /// Allocates a kernel stack, and returns its lowest address and its top.
-    fn map_stacks() -> (NonNull<u8>, NonNull<u8>) {
-        let (kernel_stack, kernel_stack_pointer_top);
-        // SAFETY: The allocation has `KERNEL_THREAD_STACK_SIZE` bytes and belongs
-        // to this thread only.
-        unsafe {
-            kernel_stack = kernel_allocator()
-                .frame_alloc(KERNEL_THREAD_STACK_FRAMES)
-                .expect("could not allocate kernel stack")
-                .cast::<u8>();
-            kernel_stack_pointer_top = kernel_stack.add(KERNEL_THREAD_STACK_SIZE);
-            write_bytes(kernel_stack.as_ptr(), 0, KERNEL_THREAD_STACK_SIZE);
-        }
-        (kernel_stack, kernel_stack_pointer_top)
-    }
-
     /// Creates the first kernel thread from the running code. Call it once.
     pub fn new_kernel_thread(
         process: Arc<Process>,
@@ -353,8 +334,9 @@ impl ThreadControlBlock {
         state: &ProcessState,
     ) -> Self {
         ThreadControlBlock {
-            kernel_stack_pointer: NonNull::dangling(), // This will be set in the context switch immediately following.
-            kernel_stack: NonNull::dangling(),
+            // The first context switch sets it.
+            kernel_stack_pointer: NonNull::dangling(),
+            kernel_stack: None,
             ip: NonNull::dangling(),
             sp: NonNull::dangling(),
             tid: state.allocate_tid().expect("the first tid"),
@@ -391,10 +373,13 @@ impl ThreadControlBlock {
     }
 
     /// Whether `bytes` more bytes fit on the kernel stack.
-    const fn has_stack_space(&self, bytes: usize) -> bool {
-        // SAFETY: Both pointers are in the kernel stack's allocation.
+    fn has_stack_space(&self, bytes: usize) -> bool {
+        let Some(stack) = &self.kernel_stack else {
+            return false;
+        };
+        // SAFETY: Both pointers are in the kernel stack.
         let available_space =
-            unsafe { self.kernel_stack_pointer.offset_from(self.kernel_stack) as usize };
+            unsafe { self.kernel_stack_pointer.offset_from(stack.bottom()) as usize };
 
         available_space >= bytes
     }
@@ -411,39 +396,9 @@ impl ThreadControlBlock {
         }
     }
 
-    /// The top of the kernel stack.
-    pub fn kernel_stack_top(&self) -> NonNull<u8> {
-        // SAFETY: `map_stacks` allocated KERNEL_THREAD_STACK_SIZE bytes.
-        unsafe { self.kernel_stack.add(KERNEL_THREAD_STACK_SIZE) }
-    }
-
-    /// Frees the kernel stack. The thread must be dying.
-    ///
-    /// # Safety
-    ///
-    /// The thread must not be running.
-    pub unsafe fn reap(&mut self) {
-        assert_eq!(
-            self.status,
-            ThreadStatus::Dying,
-            "A thread must be dying to be reaped."
-        );
-
-        // TODO: Make the ownership of the kernel stack part of its type.
-        if self.kernel_stack == NonNull::dangling() {
-            debug_assert!(
-                self.is_kernel,
-                "only the kernel thread has no kernel stack of its own"
-            );
-        } else {
-            // SAFETY: Per the caller, the thread isn't running, and a dying
-            // thread doesn't run again. So nothing uses its stack.
-            unsafe { kernel_allocator().frame_dealloc(self.kernel_stack) };
-            self.kernel_stack = NonNull::dangling();
-        }
-        self.kernel_stack_pointer = NonNull::dangling();
-        self.ip = NonNull::dangling();
-        self.sp = NonNull::dangling();
+    /// The top of the kernel stack, if the thread has its own.
+    pub fn kernel_stack_top(&self) -> Option<NonNull<u8>> {
+        self.kernel_stack.as_ref().map(KernelStack::top)
     }
 
     /// A thread without a stack, for the scheduler tests. It can't run.
@@ -451,7 +406,7 @@ impl ThreadControlBlock {
     pub fn new_for_test(tid: Tid, status: ThreadStatus) -> Self {
         Self {
             kernel_stack_pointer: NonNull::dangling(),
-            kernel_stack: NonNull::dangling(),
+            kernel_stack: None,
             ip: NonNull::dangling(),
             sp: NonNull::dangling(),
             tid,

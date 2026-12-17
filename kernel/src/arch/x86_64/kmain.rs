@@ -109,7 +109,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         Some("smep") => smep_test(),
         Some("smap") => smap_test(),
         // They choose kernel threads below.
-        Some("sleep" | "printstorm" | "ktest" | "sleeplock" | "masklock") => {}
+        Some("sleep" | "printstorm" | "ktest" | "sleeplock" | "masklock" | "stackoverflow") => {}
         // The IDE driver's thread runs it (drivers/ata/ata_core.rs).
         Some("ata") => {}
         // They only choose the init programs (see the Makefile).
@@ -146,6 +146,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         Some("ktest") => &[ktest::run, super::ktests::context_switch_partner],
         Some("sleeplock") => &[crate::sync::held_spinlocks::sleep_under_lock_test],
         Some("masklock") => &[crate::sync::mutex::ticket::masked_wait_test],
+        Some("stackoverflow") => &[crate::threading::kernel_stack::stack_overflow_test],
         _ => &[preemption_test, preemption_test],
     };
     start_kernel(page_manager, INIT_PROGRAMS, kernel_threads)

@@ -29,7 +29,9 @@ each TCB:
 | `new_with_setup` | Runs a kernel function (`ThreadFunction`). |
 | `new_kernel_thread` | The boot code, which becomes the kernel shell. It keeps the boot stack. |
 
-Each other thread has a kernel stack of 16 KiB.
+Each other thread has its own kernel stack of 16 KiB, with a guard page below
+it (see [Kernel stacks](./memory.md#kernel-stacks)). Dropping the TCB frees
+the stack.
 
 There is no idle thread. If no thread can run, `scheduler_yield` waits for an
 interrupt.

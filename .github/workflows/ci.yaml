@@ -108,6 +108,8 @@ jobs:
         run: make KIDNEYOS_TEST=sleeplock smoke-test
       - name: Check that waiting for a spinlock with interrupts masked panics
         run: make KIDNEYOS_TEST=masklock smoke-test
+      - name: Check that a kernel stack overflow panics
+        run: make KIDNEYOS_TEST=stackoverflow smoke-test
       - name: Check that the kernel can't run code from a user page (SMEP)
         run: |
           make KIDNEYOS_TEST=smep smoke-test

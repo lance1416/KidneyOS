@@ -15,7 +15,7 @@ use crate::{
     interrupts::{handlers, intr_disable, intr_enable, pic, timer},
     sync::held_spinlocks,
     system::system_initialized,
-    threading::scheduling,
+    threading::{kernel_stack, scheduling},
     user_program::syscall,
 };
 use core::{
@@ -281,7 +281,7 @@ extern "C" fn interrupt_dispatch(frame: &mut TrapFrame) {
     };
     match vector {
         PAGE_FAULT => page_fault(frame),
-        DOUBLE_FAULT => fatal(frame, "double fault"),
+        DOUBLE_FAULT => double_fault(frame),
         NMI => eprintln!("non-maskable interrupt at rip {:#X}, ignored", frame.rip),
         // An exception in user mode kills the process. The error code of a
         // general protection fault is a selector, or an IDT vector << 3 with
@@ -363,10 +363,27 @@ fn irq(irq: u8) {
     }
 }
 
-fn page_fault(frame: &TrapFrame) {
+fn cr2() -> u64 {
     let cr2: u64;
     // SAFETY: Only reads cr2.
     unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+    cr2
+}
+
+/// A kernel stack overflow usually ends here: the page fault on the guard page
+/// can't push its frame onto the same stack. The double fault has its own
+/// stack.
+fn double_fault(frame: &TrapFrame) -> ! {
+    let cr2 = cr2();
+    if kernel_stack::is_guard_page(cr2) {
+        eprintln!("double fault: cr2={cr2:#018X} is in the guard page of a kernel stack");
+        fatal(frame, "kernel stack overflow");
+    }
+    fatal(frame, "double fault");
+}
+
+fn page_fault(frame: &TrapFrame) {
+    let cr2 = cr2();
 
     // A fault on a user address, from user mode or from the kernel, installs a
     // page from the process's VMAs or kills the process.
@@ -412,6 +429,9 @@ fn page_fault(frame: &TrapFrame) {
         frame.rip,
     );
 
+    if kernel_stack::is_guard_page(cr2) {
+        fatal(frame, "kernel stack overflow");
+    }
     let fixup = page_fault_fixup();
     if !fixup.is_some_and(|fixup| fixup(cr2, frame)) {
         fatal(frame, "unhandled page fault");

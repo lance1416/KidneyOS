@@ -10,8 +10,8 @@ Physical memory is divided into frames of 4 KiB. Two allocators hand them out:
 
 | Allocator | Frames from | Used for |
 | --- | --- | --- |
-| `KernelAllocator` (`mem/kernel_allocator.rs`) | The largest free region | The kernel heap, kernel stacks, user pages and the page tables of processes |
-| `FrameAllocator` (`arch/x86_64/paging.rs`) | The other free regions | The kernel's own page tables. It never frees a frame. |
+| `KernelAllocator` (`mem/kernel_allocator.rs`) | The largest free region | The kernel heap, [kernel stacks](#kernel-stacks), user pages and the page tables of processes |
+| `FrameAllocator` (`arch/x86_64/paging.rs`) | The other free regions, and frames from `KernelAllocator` when they run out | The kernel's own page tables. It never frees a frame. |
 
 `KernelAllocator` gets its frames from `FrameAllocatorSolution`
 (`mem/frame_allocator.rs`), which keeps a core map with one entry for each
@@ -39,6 +39,26 @@ of `alloc` use it. `mem/subblock_allocator.rs` splits frames into subblocks of
 whole frames. The largest supported alignment is 4096 bytes.
 
 The allocator masks interrupts while it works, so any context can allocate.
+
+## Kernel stacks
+
+Each thread, except the first kernel thread, has a kernel stack of 16 KiB
+(`KernelStack`, in `threading/kernel_stack.rs`). Its frames come from
+`KernelAllocator`, and it is mapped in its own slot from `KERNEL_STACKS_START`,
+with an unmapped guard page below it. A new stack uses the lowest free slot,
+so the page tables of the slots grow only with the number of threads that
+exist at the same time. Every address space shares the kernel half, so the
+stack is mapped in all of them.
+The TCB owns the `KernelStack`, which unmaps the stack and frees its frames when
+it is dropped.
+
+A stack overflow faults on the guard page. The CPU can't push the page fault's
+frame onto the full stack, so the fault usually becomes a double fault, which
+has its own stack. Both handlers report a fault on a guard page as
+`kernel stack overflow`, and panic.
+
+The first kernel thread runs on the boot stack (`boot.s`), which has no guard
+page.
 
 ## Process memory
 

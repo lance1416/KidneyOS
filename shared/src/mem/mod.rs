@@ -8,6 +8,9 @@ use crate::sizes::{KB, MB};
 pub const PAGE_FRAME_SIZE: usize = 4 * KB;
 pub const HUGE_PAGE_SIZE: usize = 2 * MB;
 
+/// The start of the kernel stacks (`kernel/src/threading/kernel_stack.rs`).
+pub const KERNEL_STACKS_START: usize = 0xFFFF_FF00_0000_0000;
+
 /// Where the kernel image is linked: physical address `p` of the image is at
 /// `p + KERNEL_BASE`. The kernel code model requires the top 2GiB. It must match
 /// `KERNEL_BASE` in `build-support/x86_64.ld`.
