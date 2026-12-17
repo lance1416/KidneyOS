@@ -368,7 +368,8 @@ impl<A: Allocator> PageManager<A> {
     }
 
     /// Changes the flags of the page at `virt_addr`, which must be `PAGE_SIZE`
-    /// aligned. Returns whether the page was mapped.
+    /// aligned. Returns whether the page was mapped. The upper levels then
+    /// allow `flags` too.
     ///
     /// # Panics
     ///
@@ -392,6 +393,7 @@ impl<A: Allocator> PageManager<A> {
         let owned = entry.0 & PageTableEntry::OWNED;
         *entry = PageTableEntry::leaf(entry.addr(), flags, false, virt_addr);
         entry.0 |= owned;
+        self.widen_upper_entries(virt_addr, flags);
         true
     }
 
@@ -752,6 +754,24 @@ impl<A: Allocator> PageManager<A> {
         }
         // SAFETY: `table` is a valid page table, and `l1` is in bounds.
         Some(unsafe { NonNull::new_unchecked(&raw mut (*table.as_ptr()).0[l1]) })
+    }
+
+    /// Makes the PML4, PDPT and PD entries above `virt`, which must exist, allow
+    /// `flags` (see [`next_table`](Self::next_table)).
+    fn widen_upper_entries(&mut self, virt: u64, flags: PageFlags) {
+        let [l4, l3, l2, _] = indices(virt);
+        let mut table = self.root;
+        for index in [l4, l3, l2] {
+            // SAFETY: Only this PageManager accesses its page tables.
+            let entry = unsafe { &mut (*table.as_ptr()).0[index] };
+            if flags.write {
+                entry.0 |= PageTableEntry::WRITABLE;
+            }
+            if flags.user {
+                entry.0 |= PageTableEntry::USER;
+            }
+            table = self.table_at(entry.addr());
+        }
     }
 
     /// Frees the frame at physical address `phys`.
@@ -1208,6 +1228,31 @@ mod tests {
         // SAFETY: Nothing uses the page.
         unsafe { assert!(pm.unmap(0x40_0000_u64)) };
         assert_eq!(live.get(), with_page - 1, "the page still owns the frame");
+    }
+
+    #[test]
+    fn protect_widens_the_upper_levels() {
+        let mut pm = page_manager();
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
+        unsafe {
+            // The only page under its upper entries, so they are read-only.
+            pm.map(0x1000_u64, 0x40_0000_u64, false, true);
+            assert!(pm.protect(0x40_0000_u64, rw(true)));
+        }
+        assert!(pm.can_access(0x40_0000_u64, true, true));
+        // The other pages under them keep their own rights.
+        // SAFETY: As above.
+        unsafe { pm.map(0x2000_u64, 0x40_1000_u64, false, true) };
+        assert!(!pm.can_access(0x40_1000_u64, true, true));
+        assert!(pm.can_access(0x40_1000_u64, false, true));
+
+        // A kernel page that becomes a user page.
+        // SAFETY: As above.
+        unsafe {
+            pm.map(0x3000_u64, 0x80_0000_u64, false, false);
+            assert!(pm.protect(0x80_0000_u64, PageFlags::w_xor_x(false, true)));
+        }
+        assert!(pm.can_access(0x80_0000_u64, false, true));
     }
 
     #[test]
