@@ -165,10 +165,14 @@ pub use ktests::stack_overflow_test;
 
 #[cfg(target_os = "none")]
 mod ktests {
-    use super::{KERNEL_STACK_FRAMES, KERNEL_STACK_SIZE, KernelStack, slot_start};
+    use super::{KERNEL_STACK_FRAMES, KERNEL_STACK_SIZE, KernelStack, OutOfMemory, slot_start};
+    use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
     use crate::kernel_allocator;
     use crate::paging::{PageManager, PageManagerDefault};
-    use core::hint::black_box;
+    use crate::system::processes;
+    use crate::threading::thread_control_block::{ThreadControlBlock, ThreadCreateError};
+    use crate::threading::{current_address_space, process};
+    use core::{hint::black_box, ptr::NonNull};
     use kidneyos_shared::mem::{PAGE_FRAME_SIZE, PHYS_MAP_OFFSET};
     use kidneyos_shared::println;
 
@@ -211,6 +215,57 @@ mod ktests {
             // A new stack uses the lowest free slot.
             let again = KernelStack::new().expect("memory for a stack");
             assert!(again.bottom().as_ptr() as usize <= bottom);
+        }
+    }
+
+    /// A list of frame runs, linked through their first word.
+    type Runs = Option<NonNull<u8>>;
+
+    /// Allocates runs of frames until no run of `KERNEL_STACK_FRAMES` frames
+    /// is free.
+    fn take_stack_sized_runs() -> Runs {
+        let mut runs: Runs = None;
+        let mut frames = 1 << 20;
+        while frames >= KERNEL_STACK_FRAMES {
+            match kernel_allocator().frame_alloc(frames) {
+                Ok(run) => {
+                    // SAFETY: The run was just allocated, and nothing else uses
+                    // it.
+                    unsafe { run.cast::<Runs>().write(runs) };
+                    runs = Some(run);
+                }
+                Err(_) => frames /= 2,
+            }
+        }
+        runs
+    }
+
+    fn free_runs(mut runs: Runs) {
+        while let Some(run) = runs {
+            // SAFETY: `take_stack_sized_runs` wrote the next run there.
+            runs = unsafe { run.cast::<Runs>().read() };
+            // SAFETY: The run came from `frame_alloc`, and nothing else uses it.
+            unsafe { kernel_allocator().frame_dealloc(run) };
+        }
+    }
+
+    kernel_test! {
+        /// Without memory for its kernel stack, a thread fails to start.
+        fn a_thread_without_memory_for_its_stack_fails() {
+            let process = process::current();
+            let space = current_address_space();
+            let (stack, thread) = {
+                // No other thread may allocate while the memory is used up.
+                let _interrupts = hold_interrupts(IntrLevel::IntrOff);
+                let runs = take_stack_sized_runs();
+                let stack = KernelStack::new();
+                let thread =
+                    ThreadControlBlock::new_user(NonNull::dangling(), process, space, processes());
+                free_runs(runs);
+                (stack, thread)
+            };
+            assert_eq!(stack.err(), Some(OutOfMemory));
+            assert_eq!(thread.err(), Some(ThreadCreateError::OutOfMemory));
         }
     }
 

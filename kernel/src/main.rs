@@ -124,7 +124,8 @@ pub fn start_kernel(
         kernel.clone(),
         kernel_space.clone(),
         &process,
-    );
+    )
+    .expect("memory for the IDE driver's thread");
     threads.scheduler.lock().push(Box::new(ide_tcb));
     for &function in kernel_threads {
         let tcb = ThreadControlBlock::new_with_setup(
@@ -132,7 +133,8 @@ pub fn start_kernel(
             kernel.clone(),
             kernel_space.clone(),
             &process,
-        );
+        )
+        .expect("memory for a kernel thread");
         threads.scheduler.lock().push(Box::new(tcb));
     }
 

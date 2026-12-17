@@ -4,7 +4,8 @@ use super::process::{
     self, AddressSpace, INIT_PID, NoSuchChild, Pid, Process, ProcessControlBlock, WaitFor,
 };
 use super::thread_control_block::{
-    ProgramImage, ThreadControlBlock, ThreadElfCreateError, USER_STACK_TOP_VIRT, user_stack_vmas,
+    ProgramImage, ThreadControlBlock, ThreadCreateError, ThreadElfCreateError, USER_STACK_TOP_VIRT,
+    user_stack_vmas,
 };
 use super::thread_functions;
 use crate::fs::fd_table::FdTable;
@@ -24,6 +25,15 @@ impl From<ThreadElfCreateError> for Errno {
         match error {
             ThreadElfCreateError::OutOfMemory => Self::ENOMEM,
             _ => Self::ENOEXEC,
+        }
+    }
+}
+
+impl From<ThreadCreateError> for Errno {
+    fn from(error: ThreadCreateError) -> Self {
+        match error {
+            ThreadCreateError::NoTid => Self::EAGAIN,
+            ThreadCreateError::OutOfMemory => Self::ENOMEM,
         }
     }
 }
@@ -70,12 +80,18 @@ pub fn start_user_process(
         .cloned()
         .expect("just added");
 
-    let Some(thread) =
-        ThreadControlBlock::new_user(image.entry, process.clone(), address_space, processes())
-    else {
-        // Every tid is in use: the process exits before it starts.
-        finish_exit(&process, -1);
-        return Err(Errno::EAGAIN);
+    let thread = match ThreadControlBlock::new_user(
+        image.entry,
+        process.clone(),
+        address_space,
+        processes(),
+    ) {
+        Ok(thread) => thread,
+        Err(error) => {
+            // The process exits before it starts.
+            finish_exit(&process, -1);
+            return Err(error.into());
+        }
     };
     threads().scheduler.lock().push(Box::new(thread));
     Ok(pid)
@@ -215,4 +231,15 @@ pub fn wait_for_child(wait_for: WaitFor) -> Result<(Pid, i32), Errno> {
 pub fn parent_pid() -> Pid {
     let pid = process::current().pid;
     processes().tree.lock().parent(pid).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_without_memory_for_its_stack_fails_with_enomem() {
+        assert_eq!(Errno::from(ThreadCreateError::OutOfMemory), Errno::ENOMEM);
+        assert_eq!(Errno::from(ThreadCreateError::NoTid), Errno::EAGAIN);
+    }
 }

@@ -27,7 +27,8 @@ There is no `fork`. A process starts a program with `spawn(path, argv, envp)`:
   files, at the same numbers) and the same working directory.
 - `spawn` returns the child's pid. It fails with `-ENOENT` if there is no such
   file, `-ENOEXEC` if it is not a program that KidneyOS can load, `-ENOMEM` if
-  there is no memory, and `-EAGAIN` if there is no free pid.
+  there is no memory for the program or the child's kernel stack, and
+  `-EAGAIN` if there is no free pid or tid.
 - The kernel doesn't pass `argv` and `envp` to the program.
 
 `execve(path, argv, envp)` replaces the program of the running process with

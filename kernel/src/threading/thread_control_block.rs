@@ -1,6 +1,6 @@
 //! Threads, and loading programs for them.
 
-use super::kernel_stack::KernelStack;
+use super::kernel_stack::{self, KernelStack};
 use super::thread_functions::ThreadFunction;
 use crate::arch::{FpuState, PrepareThreadContext, SwitchThreadsContext};
 use crate::threading::process::{AddressSpace, Process, ProcessState, Tid};
@@ -96,6 +96,21 @@ pub struct ThreadControlBlock {
     pub address_space: Arc<AddressSpace>,
     /// The floating-point and SIMD registers, while the thread isn't running.
     pub fpu: FpuState,
+}
+
+/// Why a thread can't be created.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ThreadCreateError {
+    /// Every tid is in use.
+    NoTid,
+    /// There is no memory for the kernel stack.
+    OutOfMemory,
+}
+
+impl From<kernel_stack::OutOfMemory> for ThreadCreateError {
+    fn from(_: kernel_stack::OutOfMemory) -> Self {
+        Self::OutOfMemory
+    }
 }
 
 #[derive(Debug)]
@@ -263,19 +278,18 @@ impl ThreadControlBlock {
         Ok(())
     }
 
-    /// Creates a user thread of `process` that starts at `entry`. Returns `None`
-    /// if every tid is in use.
+    /// Creates a user thread of `process` that starts at `entry`.
     pub fn new_user(
         entry: NonNull<u8>,
         process: Arc<Process>,
         address_space: Arc<AddressSpace>,
         state: &ProcessState,
-    ) -> Option<Self> {
+    ) -> Result<Self, ThreadCreateError> {
         let mut new_thread = Self::new(entry, false, process, address_space, state)?;
 
         new_thread.push_to_stack(SwitchThreadsContext::new());
 
-        Some(new_thread)
+        Ok(new_thread)
     }
 
     /// Creates a kernel thread of `process` (the kernel process) that runs
@@ -285,11 +299,10 @@ impl ThreadControlBlock {
         process: Arc<Process>,
         address_space: Arc<AddressSpace>,
         state: &ProcessState,
-    ) -> Self {
+    ) -> Result<Self, ThreadCreateError> {
         let ip = NonNull::new(entry as *mut u8).expect("function pointers are non-null");
 
-        let mut new_thread =
-            Self::new(ip, true, process, address_space, state).expect("a tid for a kernel thread");
+        let mut new_thread = Self::new(ip, true, process, address_space, state)?;
 
         // The first switch pops the second frame, and returns into the first.
         new_thread.push_to_stack(PrepareThreadContext::new(ip.as_ptr()));
@@ -297,7 +310,7 @@ impl ThreadControlBlock {
 
         new_thread.ip = ip; // !!!
 
-        new_thread
+        Ok(new_thread)
     }
 
     fn new(
@@ -306,12 +319,12 @@ impl ThreadControlBlock {
         process: Arc<Process>,
         address_space: Arc<AddressSpace>,
         state: &ProcessState,
-    ) -> Option<Self> {
-        let tid: Tid = state.allocate_tid()?;
+    ) -> Result<Self, ThreadCreateError> {
+        let tid: Tid = state.allocate_tid().ok_or(ThreadCreateError::NoTid)?;
 
-        let kernel_stack = KernelStack::new().expect("could not allocate kernel stack");
+        let kernel_stack = KernelStack::new().inspect_err(|_| state.release_tid(tid))?;
 
-        Some(Self {
+        Ok(Self {
             kernel_stack_pointer: kernel_stack.top(),
             kernel_stack: Some(kernel_stack),
             ip: entry_instruction,
