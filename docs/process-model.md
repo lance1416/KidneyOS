@@ -1,7 +1,8 @@
 # Processes
 
-A process is a running program: one thread, an address space, its memory areas
-(VMAs), a table of open files and a working directory. This page explains how
+A process is a running program: one thread, an
+[address space](./memory.md#process-memory) with its memory areas (VMAs), a
+table of open files and a working directory. This page explains how
 processes start, end and are reaped. The code is in
 `kernel/src/threading/process.rs` (the process tree) and
 `kernel/src/threading/process_functions.rs`.
@@ -33,7 +34,9 @@ There is no `fork`. A process starts a program with `spawn(path, argv, envp)`:
 
 `execve(path, argv, envp)` replaces the program of the running process with
 the one at `path`. The process keeps its pid, its open files and its working
-directory. It returns only on failure.
+directory. It loads the new program into a new address space, and replaces
+the old one only when the load succeeds. So it returns, on failure, to the old
+program with its memory unchanged.
 
 ## Ending: `exit`
 
@@ -46,7 +49,7 @@ At exit the process:
 
 1. closes its files (so the reader of a pipe that only it could write to gets
    end of file),
-2. gives back its memory,
+2. unmaps all of its address space, which frees its frames,
 3. becomes a zombie: only its pid and exit code stay in the process tree,
 4. wakes its parent if the parent waits in `waitpid`.
 
