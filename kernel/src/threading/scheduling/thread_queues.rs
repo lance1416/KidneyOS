@@ -26,11 +26,11 @@ impl<P: Scheduler> Scheduler for ThreadQueues<P> {
     }
 
     fn push(&mut self, thread: Box<ThreadControlBlock>) {
-        match thread.status {
+        match thread.status() {
             ThreadStatus::Ready => self.ready.push(thread),
             ThreadStatus::Blocked => {
                 debug_assert!(!thread.wake_pending, "a blocked thread has a wakeup");
-                let previous = self.blocked.insert(thread.tid, thread);
+                let previous = self.blocked.insert(thread.tid(), thread);
                 assert!(previous.is_none(), "two blocked threads with one tid");
             }
             status => panic!("a {status:?} thread can't wait to run"),
@@ -62,7 +62,7 @@ pub fn wake(
     tid: Tid,
 ) -> bool {
     if let Some(running) = running
-        && running.tid == tid
+        && running.tid() == tid
     {
         running.wake_pending = true;
         return true;
@@ -71,9 +71,9 @@ pub fn wake(
     let Some(thread) = queues.get_mut(tid) else {
         return false;
     };
-    if thread.status == ThreadStatus::Blocked {
+    if thread.status() == ThreadStatus::Blocked {
         let mut thread = queues.remove(tid).expect("it was just found");
-        thread.status = ThreadStatus::Ready;
+        thread.unblock();
         queues.push(thread);
     } else {
         thread.wake_pending = true;
@@ -108,7 +108,7 @@ mod tests {
     /// Pops every thread that can run, in order.
     fn drain(queues: &mut ThreadQueues<FIFOScheduler>) -> Vec<Tid> {
         core::iter::from_fn(|| queues.pop())
-            .map(|tcb| tcb.tid)
+            .map(|tcb| tcb.tid())
             .collect()
     }
 
@@ -133,7 +133,7 @@ mod tests {
         let mut queues = queues(&[(1, Blocked), (2, Ready)]);
         assert!(wake(None, &mut queues, 1));
         let woken = queues.get_mut(1).expect("still there");
-        assert_eq!(woken.status, Ready);
+        assert_eq!(woken.status(), Ready);
         assert!(!woken.wake_pending);
         assert_eq!(drain(&mut queues), [2, 1]);
     }
@@ -145,7 +145,7 @@ mod tests {
         // The next sleep uses a second wakeup.
         assert!(wake(None, &mut queues, 1));
         let mut thread = queues.pop().expect("it is ready");
-        assert_eq!(thread.status, Ready);
+        assert_eq!(thread.status(), Ready);
         assert!(take_pending_wakeup(&mut thread));
         assert!(!take_pending_wakeup(&mut thread));
     }
@@ -174,8 +174,8 @@ mod tests {
     #[test]
     fn remove_finds_ready_and_blocked_threads() {
         let mut queues = queues(&[(1, Ready), (2, Blocked), (3, Ready)]);
-        assert_eq!(queues.remove(2).map(|tcb| tcb.tid), Some(2));
-        assert_eq!(queues.remove(1).map(|tcb| tcb.tid), Some(1));
+        assert_eq!(queues.remove(2).map(|tcb| tcb.tid()), Some(2));
+        assert_eq!(queues.remove(1).map(|tcb| tcb.tid()), Some(1));
         assert!(queues.remove(2).is_none());
         assert_eq!(drain(&mut queues), [3]);
     }

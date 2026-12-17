@@ -1,7 +1,7 @@
 //! The start and the end of a thread.
 
 use super::context_switch::requeue;
-use super::thread_control_block::{ThreadControlBlock, ThreadStatus};
+use super::thread_control_block::{Entry, ThreadControlBlock, ThreadStatus};
 use crate::system::processes;
 use crate::{
     arch,
@@ -30,11 +30,11 @@ pub fn exit_thread(_exit_code: i32) -> ! {
 /// the current stack must not be its kernel stack.
 pub unsafe fn clean_up_thread(dying_thread: Box<ThreadControlBlock>) {
     assert_eq!(
-        dying_thread.status,
+        dying_thread.status(),
         ThreadStatus::Dying,
         "only a dying thread is freed"
     );
-    let tid = dying_thread.tid;
+    let tid = dying_thread.tid();
     // This can free its page tables, which aren't loaded.
     drop(dying_thread);
     processes().release_tid(tid);
@@ -55,23 +55,18 @@ pub(crate) unsafe extern "C" fn run_thread(
     // refers to them.
     let (switched_to, switched_from) =
         unsafe { (Box::from_raw(switched_to), Box::from_raw(switched_from)) };
-    let ThreadControlBlock {
-        ip, sp, is_kernel, ..
-    } = *switched_to;
+    let entry = switched_to.entry();
     requeue(switched_to, switched_from);
 
     // The switch disabled interrupts.
     intr_enable();
 
-    if is_kernel {
-        // SAFETY: The `ip` of a kernel thread is its `ThreadFunction`.
-        let entry_function: ThreadFunction = unsafe { core::mem::transmute(ip.as_ptr()) };
-        let exit_code = entry_function();
-        exit_thread(exit_code);
-    } else {
+    match entry {
+        Entry::Kernel(function) => exit_thread(function()),
         // SAFETY: `ip` and `sp` are the user entry point and stack in the
         // thread's address space, which the switch loaded.
-        unsafe { arch::enter_user_mode(ip, sp) }
+        Entry::User { ip, sp } => unsafe { arch::enter_user_mode(ip, sp) },
+        Entry::Boot => unreachable!("the first kernel thread is running already"),
     }
 }
 

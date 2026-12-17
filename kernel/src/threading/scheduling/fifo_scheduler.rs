@@ -24,14 +24,14 @@ impl Scheduler for FIFOScheduler {
     }
 
     fn remove(&mut self, tid: Tid) -> Option<Box<ThreadControlBlock>> {
-        let pos = self.ready_queue.iter().position(|tcb| tcb.tid == tid);
+        let pos = self.ready_queue.iter().position(|tcb| tcb.tid() == tid);
         self.ready_queue.remove(pos?)
     }
 
     fn get_mut(&mut self, tid: Tid) -> Option<&mut ThreadControlBlock> {
         self.ready_queue
             .iter_mut()
-            .find(|tcb| tcb.tid == tid)
+            .find(|tcb| tcb.tid() == tid)
             .map(|tcb| &mut **tcb)
     }
 }

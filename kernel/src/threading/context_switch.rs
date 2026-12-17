@@ -44,24 +44,19 @@ pub unsafe fn switch_threads(
         let (from, to) = unsafe { (&mut *switch_from, &*switch_to) };
 
         assert_eq!(
-            to.status,
+            to.status(),
             ThreadStatus::Ready,
             "Cannot switch to a non-ready thread."
         );
-        assert_eq!(
-            from.status,
-            ThreadStatus::Running,
-            "The thread to switch out of must be in the running state."
-        );
-        from.status = status_for_current_thread;
+        from.stop_running(status_for_current_thread);
 
         // SAFETY: Every address space maps the kernel half (where this code,
         // the stacks and the TCBs are) the same way.
-        unsafe { to.address_space.lock().load() };
+        unsafe { to.address_space().lock().load() };
 
         // Interrupts in user mode use the kernel stack in the TSS, so it must
         // be the next thread's. Kernel threads never leave ring 0.
-        if !to.is_kernel {
+        if !to.is_kernel() {
             let top = to
                 .kernel_stack_top()
                 .expect("a user thread has a kernel stack");
@@ -96,10 +91,10 @@ pub unsafe fn switch_threads(
 pub(super) fn requeue(mut this: Box<ThreadControlBlock>, previous: Box<ThreadControlBlock>) {
     let threads = threads();
 
-    this.status = ThreadStatus::Running;
+    this.start_running();
     *threads.running_thread.lock() = Some(this);
 
-    if previous.status == ThreadStatus::Dying {
+    if previous.status() == ThreadStatus::Dying {
         // SAFETY: `previous` isn't running: `this` is, on its own stack and with
         // its own page tables.
         unsafe { clean_up_thread(previous) };

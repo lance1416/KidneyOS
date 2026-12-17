@@ -238,7 +238,7 @@ pub fn fault_in_user_page(vaddr: usize) -> Result<(), FaultError> {
         .lock()
         .as_ref()
         .expect("no running thread")
-        .address_space
+        .address_space()
         .clone();
     loop {
         let plan = pcb.lock().vmas.page_plan(vaddr)?;

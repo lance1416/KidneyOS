@@ -157,7 +157,7 @@ fn replace_image(path: &str) -> Result<NonNull<u8>, Errno> {
         // lock masks interrupts, so no switch comes before the thread has the
         // new address space.
         unsafe { space.lock().load() };
-        core::mem::replace(&mut thread.address_space, space)
+        thread.replace_address_space(space)
     };
     // The old address space isn't loaded any more.
     drop(old_thread_space);

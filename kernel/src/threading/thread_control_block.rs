@@ -15,7 +15,7 @@ use crate::{
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::{
-    mem::size_of,
+    mem::{offset_of, size_of},
     ops::Range,
     ptr::{NonNull, copy_nonoverlapping, write_bytes},
 };
@@ -69,31 +69,36 @@ pub struct ProgramImage {
     pub page_manager: PageManager,
 }
 
+/// Where a thread starts.
+#[derive(Clone, Copy, Debug)]
+pub enum Entry {
+    /// The first kernel thread, which was running before it had a TCB.
+    Boot,
+    /// A kernel thread, which runs a function.
+    Kernel(ThreadFunction),
+    /// A user thread: its entry point and initial stack pointer.
+    User { ip: NonNull<u8>, sp: NonNull<u8> },
+}
+
 /// A thread.
 #[derive(Debug)]
 pub struct ThreadControlBlock {
-    pub kernel_stack_pointer: NonNull<u8>,
+    /// The stack pointer, while the thread isn't running.
+    kernel_stack_pointer: NonNull<u8>,
     /// The kernel stack. The first kernel thread has none: it runs on the boot
     /// stack.
-    pub kernel_stack: Option<KernelStack>,
-
-    /// Where the thread starts: a [`ThreadFunction`], or a user address.
-    pub ip: NonNull<u8>,
-    /// The initial user stack pointer.
-    pub sp: NonNull<u8>,
-
-    pub tid: Tid,
+    kernel_stack: Option<KernelStack>,
+    entry: Entry,
+    tid: Tid,
     /// The process the thread belongs to.
     pub process: Arc<Process>,
-    /// Whether the thread runs in kernel mode only.
-    pub is_kernel: bool,
-    pub status: ThreadStatus,
+    status: ThreadStatus,
     /// Whether a wakeup came while the thread wasn't blocked. The next
     /// `thread_sleep` then returns at once.
     pub wake_pending: bool,
     /// The address space that the thread runs in. It stays until the thread is
     /// freed, even if the process has released it.
-    pub address_space: Arc<AddressSpace>,
+    address_space: Arc<AddressSpace>,
     /// The floating-point and SIMD registers, while the thread isn't running.
     pub fpu: FpuState,
 }
@@ -285,7 +290,11 @@ impl ThreadControlBlock {
         address_space: Arc<AddressSpace>,
         state: &ProcessState,
     ) -> Result<Self, ThreadCreateError> {
-        let mut new_thread = Self::new(entry, false, process, address_space, state)?;
+        let entry = Entry::User {
+            ip: entry,
+            sp: NonNull::new(USER_STACK_TOP_VIRT as *mut u8).expect("not null"),
+        };
+        let mut new_thread = Self::new(entry, process, address_space, state)?;
 
         new_thread.push_to_stack(SwitchThreadsContext::new());
 
@@ -300,22 +309,17 @@ impl ThreadControlBlock {
         address_space: Arc<AddressSpace>,
         state: &ProcessState,
     ) -> Result<Self, ThreadCreateError> {
-        let ip = NonNull::new(entry as *mut u8).expect("function pointers are non-null");
-
-        let mut new_thread = Self::new(ip, true, process, address_space, state)?;
+        let mut new_thread = Self::new(Entry::Kernel(entry), process, address_space, state)?;
 
         // The first switch pops the second frame, and returns into the first.
-        new_thread.push_to_stack(PrepareThreadContext::new(ip.as_ptr()));
+        new_thread.push_to_stack(PrepareThreadContext::new(entry as *const u8));
         new_thread.push_to_stack(SwitchThreadsContext::new());
-
-        new_thread.ip = ip; // !!!
 
         Ok(new_thread)
     }
 
     fn new(
-        entry_instruction: NonNull<u8>,
-        is_kernel: bool,
+        entry: Entry,
         process: Arc<Process>,
         address_space: Arc<AddressSpace>,
         state: &ProcessState,
@@ -327,11 +331,9 @@ impl ThreadControlBlock {
         Ok(Self {
             kernel_stack_pointer: kernel_stack.top(),
             kernel_stack: Some(kernel_stack),
-            ip: entry_instruction,
-            sp: NonNull::new(USER_STACK_TOP_VIRT as *mut u8).expect("failed to create sp"),
+            entry,
             tid,
             process,
-            is_kernel,
             // The caller sets up its stack before it can run.
             status: ThreadStatus::Ready,
             wake_pending: false,
@@ -350,11 +352,9 @@ impl ThreadControlBlock {
             // The first context switch sets it.
             kernel_stack_pointer: NonNull::dangling(),
             kernel_stack: None,
-            ip: NonNull::dangling(),
-            sp: NonNull::dangling(),
+            entry: Entry::Boot,
             tid: state.allocate_tid().expect("the first tid"),
             process,
-            is_kernel: true,
             status: ThreadStatus::Running,
             wake_pending: false,
             address_space,
@@ -409,9 +409,69 @@ impl ThreadControlBlock {
         }
     }
 
+    /// The offset of the saved stack pointer, for `arch::context_switch`.
+    pub const KERNEL_STACK_POINTER_OFFSET: usize = offset_of!(Self, kernel_stack_pointer);
+
     /// The top of the kernel stack, if the thread has its own.
     pub fn kernel_stack_top(&self) -> Option<NonNull<u8>> {
         self.kernel_stack.as_ref().map(KernelStack::top)
+    }
+
+    pub fn entry(&self) -> Entry {
+        self.entry
+    }
+
+    /// Whether the thread runs in kernel mode only.
+    pub fn is_kernel(&self) -> bool {
+        !matches!(self.entry, Entry::User { .. })
+    }
+
+    pub fn tid(&self) -> Tid {
+        self.tid
+    }
+
+    pub fn status(&self) -> ThreadStatus {
+        self.status
+    }
+
+    /// Makes a ready thread the running one.
+    pub(super) fn start_running(&mut self) {
+        assert_eq!(
+            self.status,
+            ThreadStatus::Ready,
+            "only a ready thread can run"
+        );
+        self.status = ThreadStatus::Running;
+    }
+
+    /// Stops the running thread, which becomes `Ready`, `Blocked` or `Dying`.
+    pub(super) fn stop_running(&mut self, status: ThreadStatus) {
+        assert_eq!(
+            self.status,
+            ThreadStatus::Running,
+            "the thread isn't running"
+        );
+        assert_ne!(status, ThreadStatus::Running, "the thread must stop");
+        self.status = status;
+    }
+
+    /// Makes a blocked thread ready.
+    pub(super) fn unblock(&mut self) {
+        assert_eq!(
+            self.status,
+            ThreadStatus::Blocked,
+            "the thread isn't blocked"
+        );
+        self.status = ThreadStatus::Ready;
+    }
+
+    pub fn address_space(&self) -> &Arc<AddressSpace> {
+        &self.address_space
+    }
+
+    /// Replaces the address space, and returns the old one.
+    pub(super) fn replace_address_space(&mut self, space: Arc<AddressSpace>) -> Arc<AddressSpace> {
+        core::mem::replace(&mut self.address_space, space)
     }
 
     /// A thread without a stack, for the scheduler tests. It can't run.
@@ -420,11 +480,9 @@ impl ThreadControlBlock {
         Self {
             kernel_stack_pointer: NonNull::dangling(),
             kernel_stack: None,
-            ip: NonNull::dangling(),
-            sp: NonNull::dangling(),
+            entry: Entry::Boot,
             tid,
             process: Arc::new(Process::new_for_test()),
-            is_kernel: true,
             status,
             wake_pending: false,
             address_space: Arc::new(AddressSpace::new(PageManager::new_in(
@@ -436,6 +494,32 @@ impl ThreadControlBlock {
     }
 }
 
-// SAFETY: A TCB owns its kernel stack, and the kernel doesn't dereference `ip`
-// and `sp`. So it can move between threads like a `Box`.
+// SAFETY: A TCB owns its kernel stack, and the kernel doesn't dereference the
+// user addresses in `entry`. So it can move between threads like a `Box`.
 unsafe impl Send for ThreadControlBlock {}
+
+#[cfg(test)]
+mod tests {
+    use super::{ThreadControlBlock, ThreadStatus};
+
+    #[test]
+    fn a_thread_runs_after_it_was_ready() {
+        let mut thread = ThreadControlBlock::new_for_test(1, ThreadStatus::Ready);
+        thread.start_running();
+        thread.stop_running(ThreadStatus::Blocked);
+        thread.unblock();
+        assert_eq!(thread.status(), ThreadStatus::Ready);
+    }
+
+    #[test]
+    #[should_panic = "only a ready thread can run"]
+    fn a_dying_thread_never_runs_again() {
+        ThreadControlBlock::new_for_test(1, ThreadStatus::Dying).start_running();
+    }
+
+    #[test]
+    #[should_panic = "the thread isn't blocked"]
+    fn only_a_blocked_thread_is_unblocked() {
+        ThreadControlBlock::new_for_test(1, ThreadStatus::Dying).unblock();
+    }
+}

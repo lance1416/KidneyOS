@@ -21,6 +21,17 @@ each TCB:
 | `Blocked` | The thread waits for a wakeup. |
 | `Dying` | The thread has ended. The next thread frees it. |
 
+The fields that the context switch depends on are private: the kernel stack,
+the entry point (`entry()`), the tid (`tid()`), the status (`status()`) and the
+address space (`address_space()`). Only the context switch and the wakeup code
+change the status, and each change checks the old status:
+
+| Method | Change |
+| --- | --- |
+| `start_running` | `Ready` to `Running` |
+| `stop_running` | `Running` to `Ready`, `Blocked` or `Dying` |
+| `unblock` | `Blocked` to `Ready` |
+
 ## Kinds of threads
 
 | Constructor | Thread |

@@ -54,7 +54,7 @@ pub fn current_tid() -> Tid {
         .lock()
         .as_ref()
         .expect("no running thread")
-        .tid
+        .tid()
 }
 
 /// The address space of the running thread. The `running_thread` lock is
@@ -62,7 +62,7 @@ pub fn current_tid() -> Tid {
 pub fn current_address_space() -> Arc<AddressSpace> {
     let running = threads().running_thread.lock();
     let thread = running.as_ref().expect("no running thread");
-    Arc::clone(&thread.address_space)
+    Arc::clone(thread.address_space())
 }
 
 /// Starts the thread system. The running code becomes the first thread of the

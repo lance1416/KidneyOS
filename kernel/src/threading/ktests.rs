@@ -25,7 +25,7 @@ kernel_test! {
             .expect("the kernel process has an address space");
         let running = threads().running_thread.lock();
         let thread = running.as_ref().expect("a thread runs");
-        assert!(Arc::ptr_eq(&thread.address_space, &space));
+        assert!(Arc::ptr_eq(thread.address_space(), &space));
     }
 }
 

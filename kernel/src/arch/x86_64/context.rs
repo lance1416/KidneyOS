@@ -6,7 +6,6 @@
 
 use crate::threading::{thread_control_block::ThreadControlBlock, thread_functions::run_thread};
 use alloc::boxed::Box;
-use core::mem::offset_of;
 
 /// Switches from the stack of `switch_from` to that of `switch_to`, and
 /// returns `switch_from` in the context of `switch_to`.
@@ -45,7 +44,7 @@ pub unsafe extern "C" fn context_switch(
         // to `run_thread`.
         "mov rax, rdi",
         "ret",
-        offset = const offset_of!(ThreadControlBlock, kernel_stack_pointer),
+        offset = const ThreadControlBlock::KERNEL_STACK_POINTER_OFFSET,
     )
 }
 
