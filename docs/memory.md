@@ -31,6 +31,22 @@ pub trait PlacementAlgorithm: Default {
 `BestFit`. The kernel uses `NextFit`; to change it, replace the type in
 `mem/kernel_allocator.rs`.
 
+### The kernel's reserve
+
+User memory and file data leave `RESERVED_FRAMES` (256 frames, 1 MiB, in
+`mem/frame.rs`) free for the kernel: its stacks, page tables and heap, for the
+work that is in progress when memory runs out. These allocations fail when
+they would go below it:
+
+- The frames and page tables of user address spaces (`UserFrames`). A page
+  fault then kills the process, a system call gives `ENOMEM`, and `spawn` or
+  `execve` gives `ENOMEM`.
+- The growth of a tmpfs file, which gives `ENOSPC`.
+
+The reserve counts frames, not runs of frames. An allocation of more than one
+frame, such as a kernel stack, can still fail if the free frames aren't
+adjacent.
+
 ## The kernel heap
 
 `KernelAllocator` is the global allocator, so `Box`, `Vec` and the other types

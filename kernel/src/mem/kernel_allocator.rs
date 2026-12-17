@@ -18,6 +18,8 @@ use kidneyos_shared::mem::{PAGE_FRAME_SIZE, PHYS_MAP_OFFSET};
 
 static TOTAL_NUM_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 static TOTAL_NUM_DEALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+/// The number of frames that the frame allocator manages.
+static TOTAL_FRAMES: AtomicUsize = AtomicUsize::new(0);
 
 const MAX_SUPPORTED_ALIGN: usize = 4096;
 
@@ -128,6 +130,7 @@ impl KernelAllocator {
 
         let num_frames_in_system =
             usable_frames((frames_ceil_address - frames_base_address) / PAGE_FRAME_SIZE);
+        TOTAL_FRAMES.store(num_frames_in_system, Ordering::Relaxed);
 
         // This must be the first allocation: it comes from the dummy allocator.
         let core_map: Box<[CoreMapEntry]> =
@@ -194,6 +197,11 @@ impl KernelAllocator {
     /// The number of allocated frames, including those of the heap.
     pub fn frames_in_use(&self) -> usize {
         self.with_subblocks(|subblocks| subblocks.get_frame_allocator().num_allocated())
+    }
+
+    /// The number of free frames.
+    pub fn frames_free(&self) -> usize {
+        TOTAL_FRAMES.load(Ordering::Relaxed) - self.frames_in_use()
     }
 
     /// Stops the allocator.

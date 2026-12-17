@@ -1,17 +1,45 @@
-//! The frames of user address spaces.
+//! The frames of user address spaces, and the reserve of frames that they
+//! leave to the kernel.
 
 use alloc::alloc::Global;
 use core::alloc::{AllocError, Allocator, Layout};
 use core::ptr::NonNull;
 use kidneyos_shared::paging::FRAME_LAYOUT;
 
-/// The allocator of the page tables and frames of user address spaces.
+/// The frames (1 MiB) that user memory and file data leave free. The kernel
+/// uses them for the stacks, page tables and heap of the work that is in
+/// progress, such as the exit of a process that ran out of memory. It is less
+/// than 2% of the 64 MiB of the smallest test machine.
+pub const RESERVED_FRAMES: usize = 256;
+
+/// Whether `wanted` frames can be allocated while `free` frames are free, and
+/// leave [`RESERVED_FRAMES`].
+fn leaves_reserve(free: usize, wanted: usize) -> bool {
+    free.checked_sub(wanted)
+        .is_some_and(|left| left >= RESERVED_FRAMES)
+}
+
+/// Whether `bytes` more bytes of user memory or file data leave the reserve.
+/// Always true in host tests.
+pub fn can_grow(bytes: usize) -> bool {
+    #[cfg(target_os = "none")]
+    let free = crate::kernel_allocator().frames_free();
+    #[cfg(not(target_os = "none"))]
+    let free = usize::MAX;
+    leaves_reserve(free, bytes.div_ceil(FRAME_LAYOUT.size()))
+}
+
+/// The allocator of the page tables and frames of user address spaces. It
+/// fails if the allocation doesn't leave the reserve.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UserFrames;
 
 // SAFETY: Forwards to Global.
 unsafe impl Allocator for UserFrames {
     fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        if !can_grow(layout.size()) {
+            return Err(AllocError);
+        }
         Global.allocate(layout)
     }
 
@@ -61,6 +89,16 @@ impl Drop for Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allocations_leave_the_reserve() {
+        assert!(leaves_reserve(RESERVED_FRAMES + 1, 1));
+        assert!(leaves_reserve(RESERVED_FRAMES + 10, 10));
+        assert!(!leaves_reserve(RESERVED_FRAMES + 10, 11));
+        assert!(!leaves_reserve(RESERVED_FRAMES, 1));
+        assert!(!leaves_reserve(5, 10));
+        assert!(leaves_reserve(RESERVED_FRAMES, 0));
+    }
 
     #[test]
     fn a_new_frame_is_zero() {

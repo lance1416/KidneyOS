@@ -316,6 +316,13 @@ PROGRAM_TEST_EXPECT_mmap_rules := 'exited with code 0'
 PROGRAM_TESTS += mmap_anon
 PROGRAM_TEST_INIT_mmap_anon := mmap_anon
 PROGRAM_TEST_EXPECT_mmap_anon := 'exited with code 0'
+# Running out of memory fails a system call or kills the process, and leaves
+# the kernel's reserve of frames.
+PROGRAM_TESTS += mmap_oom
+PROGRAM_TEST_INIT_mmap_oom := mmap_oom
+PROGRAM_TEST_EXPECT_mmap_oom := 'killed: page fault' 'Process 2 exited with code 0'
+PROGRAM_TEST_QEMU_FLAGS_mmap_oom := -m 64M
+PROGRAM_TEST_FATAL_mmap_oom := $(SMOKE_FATAL_USER)
 # The timer preempts a long system call.
 PROGRAM_TESTS += syscall_preempt
 PROGRAM_TEST_INIT_syscall_preempt := syscall_preempt
@@ -349,6 +356,7 @@ smoke-programs: $(DISK) $(RUST_PROGRAMS_DIR)/sse ## Run the program tests, each 
 	$(CROSS_PREFIX)objdump -d $(RUST_PROGRAMS_DIR)/sse | grep -q xmm
 	$(foreach test,$(PROGRAM_TESTS),\
 	  $(MAKE) --no-print-directory KIDNEYOS_INIT=$(PROGRAM_TEST_INIT_$(test)) iso && \
+	  $(if $(PROGRAM_TEST_FATAL_$(test)),SMOKE_FATAL='$(PROGRAM_TEST_FATAL_$(test))') \
 	  build-support/qemu-smoke.bash $(QEMU) $(SMOKE_TIMEOUT) build/smoke-$(test).log \
 	    $(PROGRAM_TEST_EXPECT_$(test)) -- $(QEMU_FLAGS) $(PROGRAM_TEST_QEMU_FLAGS_$(test)) && ) true
 	@# Leave the default kernel built.

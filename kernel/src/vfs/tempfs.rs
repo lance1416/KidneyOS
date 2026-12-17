@@ -3,6 +3,7 @@ use crate::println;
 #[cfg(test)]
 use std::println;
 
+use crate::mem::frame::can_grow;
 use crate::vfs::{
     DirEntries, Error, FileInfo, INodeNum, INodeType, OwnedPath, Path, Result, SimpleFileSystem,
     check_name,
@@ -189,6 +190,17 @@ impl TempFS {
 
 const DEBUG_TEMPFS: bool = cfg!(test);
 
+/// Makes room for `len` bytes in `data`. Fails if the new buffer doesn't
+/// leave the kernel's reserve of frames.
+fn grow_to(data: &mut Vec<u8>, len: usize) -> Result<()> {
+    // A `Vec` at least doubles its buffer when it grows.
+    if len > data.capacity() && !can_grow(len.max(data.capacity().saturating_mul(2))) {
+        return Err(Error::NoSpace);
+    }
+    data.try_reserve(len.saturating_sub(data.len()))
+        .map_err(|_| Error::NoSpace)
+}
+
 impl SimpleFileSystem for TempFS {
     fn root(&self) -> INodeNum {
         ROOT_INO
@@ -285,12 +297,12 @@ impl SimpleFileSystem for TempFS {
                     .is_some_and(|end| end <= isize::MAX as usize)
             })
             .ok_or(Error::NoSpace)?;
-        let grow_amount = (offset + buf.len()).saturating_sub(f.data.len());
-        f.data
-            .try_reserve(grow_amount)
-            .map_err(|_| Error::NoSpace)?;
+        let end = offset + buf.len();
+        grow_to(&mut f.data, end)?;
         // Holes take memory.
-        f.data.resize(f.data.len() + grow_amount, 0);
+        if end > f.data.len() {
+            f.data.resize(end, 0);
+        }
         f.data[offset..offset + buf.len()].copy_from_slice(buf);
         Ok(buf.len())
     }
@@ -378,9 +390,7 @@ impl SimpleFileSystem for TempFS {
             .ok()
             .filter(|&size| size <= isize::MAX as usize)
             .ok_or(Error::NoSpace)?;
-        file.data
-            .try_reserve(size.saturating_sub(file.data.len()))
-            .map_err(|_| Error::NoSpace)?;
+        grow_to(&mut file.data, size)?;
         file.data.resize(size, 0);
         Ok(())
     }

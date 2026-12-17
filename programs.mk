@@ -107,6 +107,13 @@ PROGRAMS += $(addprefix $(RUST_PROGRAMS_DIR)/,mmap_anon mmap_rules)
 $(foreach p,mmap_anon mmap_rules,$(eval $(call rust-program,$(p))))
 programs: $(addprefix $(RUST_PROGRAMS_DIR)/,mmap_anon mmap_rules)
 
+# mmap_oom embeds mmap_oom_child.
+RUST_PROGRAMS += mmap_oom_child mmap_oom
+PROGRAMS += $(addprefix $(RUST_PROGRAMS_DIR)/,mmap_oom_child mmap_oom)
+$(foreach p,mmap_oom_child mmap_oom,$(eval $(call rust-program,$(p))))
+programs: $(addprefix $(RUST_PROGRAMS_DIR)/,mmap_oom_child mmap_oom)
+$(RUST_PROGRAMS_DIR)/mmap_oom: $(RUST_PROGRAMS_DIR)/mmap_oom_child
+
 # process_model embeds process_child, and waitpid embeds example_rust.
 RUST_PROGRAMS += process_child process_model
 PROGRAMS += $(addprefix $(RUST_PROGRAMS_DIR)/,process_child process_model)

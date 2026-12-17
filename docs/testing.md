@@ -187,7 +187,8 @@ they print through the kernel (their exit codes). To add one:
 
    `PROGRAM_TEST_INIT_name` is a comma-separated list of init programs, each
    started as its own process. `PROGRAM_TEST_QEMU_FLAGS_name` adds QEMU flags
-   (for example `-m 64M`).
+   (for example `-m 64M`). `PROGRAM_TEST_FATAL_name` replaces the pattern
+   that fails the test, which by default includes a killed process.
 
 Every program that `programs.mk` builds must run in some test. Delete a
 program that no test runs.

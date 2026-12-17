@@ -9,6 +9,8 @@ members = [
     "frame_leak",
     "frame_leak_round",
     "mmap_anon",
+    "mmap_oom",
+    "mmap_oom_child",
     "mmap_rules",
     "pipe_eof",
     "pipes",
