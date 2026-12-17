@@ -452,9 +452,9 @@ mod stubs {
         result_i32(unsafe { syscall3(SYS_GETRANDOM, buf as usize, size, flags) })
     }
 
-    /// Maps `length` bytes of the file `fd` at `addr` (rounded down to a page),
-    /// and returns the address. `offset` is a multiple of the page size. `flags`
-    /// is ignored.
+    /// Maps `length` bytes of the file `fd` from `offset` on, which is a
+    /// multiple of the page size, and returns the address. `flags` must have
+    /// `MAP_PRIVATE`. `addr` is a hint, or with `MAP_FIXED` the address.
     #[unsafe(no_mangle)]
     pub extern "C" fn mmap(
         addr: *mut c_void,
@@ -464,7 +464,8 @@ mod stubs {
         fd: i32,
         offset: i64,
     ) -> *mut c_void {
-        // SAFETY: The kernel maps only addresses that are not in use.
+        // SAFETY: Without MAP_FIXED, the kernel maps only addresses that are
+        // not in use. With it, the caller gives up what is at `addr`.
         let result = unsafe {
             syscall6(
                 SYS_MMAP,

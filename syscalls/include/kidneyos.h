@@ -114,6 +114,21 @@
 #define PROT_EXEC 4
 
 /**
+ * Not supported: `mmap` fails with `EINVAL`.
+ */
+#define MAP_SHARED 1
+
+/**
+ * Required: the mapping is a copy that only this process sees.
+ */
+#define MAP_PRIVATE 2
+
+/**
+ * Map at the address, in place of what is there.
+ */
+#define MAP_FIXED 16
+
+/**
  * An error number, with the value that Linux uses. A system call that fails
  * returns `-errno`.
  */
@@ -411,9 +426,9 @@ int32_t clock_gettime(int32_t clock_id, struct Timespec *timespec);
 int32_t getrandom(int8_t *buf, uintptr_t size, uintptr_t flags);
 
 /**
- * Maps `length` bytes of the file `fd` at `addr` (rounded down to a page),
- * and returns the address. `offset` is a multiple of the page size. `flags`
- * is ignored.
+ * Maps `length` bytes of the file `fd` from `offset` on, which is a
+ * multiple of the page size, and returns the address. `flags` must have
+ * `MAP_PRIVATE`. `addr` is a hint, or with `MAP_FIXED` the address.
  */
 void *mmap(void *addr, uintptr_t length, int32_t prot, int32_t flags, int32_t fd, int64_t offset);
 

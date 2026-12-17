@@ -10,7 +10,8 @@
 use core::ffi::c_void;
 use core::ptr::null_mut;
 use kidneyos_syscalls::defs::{
-    CLOCK_MONOTONIC, Dirent, Errno, O_CREATE, PROT_READ, SEEK_CUR, SEEK_SET, Stat,
+    CLOCK_MONOTONIC, Dirent, Errno, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, O_CREATE, PROT_READ,
+    SEEK_CUR, SEEK_SET, Stat,
 };
 use kidneyos_syscalls::{
     Pid, Timespec, clock_gettime, close, dup, dup2, exit, fork, fstat, ftruncate, getdents, getpid,
@@ -70,6 +71,7 @@ fn check_unimplemented() {
 fn check_mmap() {
     let fd = open(c"/bad_syscalls".as_ptr(), O_CREATE);
     check(5, fd >= 0);
+    let fixed = MAP_PRIVATE | MAP_FIXED;
     for (number, addr) in [
         // The address plus the length overflows.
         (6, usize::MAX & !(PAGE_SIZE - 1)),
@@ -78,8 +80,15 @@ fn check_mmap() {
         // In the kernel's half.
         (8, 0xFFFF_8000_0000_0000),
     ] {
-        let result = mmap(addr as *mut c_void, 2 * PAGE_SIZE, PROT_READ, 0, fd, 0);
-        check(number, is_mmap_error(result, Errno::EINVAL));
+        let addr = addr as *mut c_void;
+        let result = mmap(addr, 2 * PAGE_SIZE, PROT_READ, fixed, fd, 0);
+        check(number, is_mmap_error(result, Errno::ENOMEM));
+        // Without MAP_FIXED, the address is only a hint.
+        let result = mmap(addr, 2 * PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
+        check(
+            70 + number,
+            result as usize >= PAGE_SIZE && result as usize <= USER_TOP - 2 * PAGE_SIZE,
+        );
     }
     // The offset must be a whole number of pages, and not negative.
     let addr = 0x1000_0000 as *mut c_void;
@@ -88,13 +97,34 @@ fn check_mmap() {
         (32, 1),
         (33, i64::MIN),
     ] {
-        let result = mmap(addr, PAGE_SIZE, PROT_READ, 0, fd, offset);
+        let result = mmap(addr, PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, offset);
         check(number, is_mmap_error(result, Errno::EINVAL));
     }
     check(
         34,
-        is_mmap_error(mmap(addr, PAGE_SIZE, PROT_READ, 0, -1, 0), Errno::EBADF),
+        is_mmap_error(
+            mmap(addr, PAGE_SIZE, PROT_READ, MAP_PRIVATE, -1, 0),
+            Errno::EBADF,
+        ),
     );
+    // Exactly one of MAP_SHARED and MAP_PRIVATE, and MAP_SHARED isn't
+    // supported.
+    for (number, flags) in [(70, 0), (71, MAP_SHARED), (72, MAP_SHARED | MAP_PRIVATE)] {
+        let result = mmap(addr, PAGE_SIZE, PROT_READ, flags, fd, 0);
+        check(number, is_mmap_error(result, Errno::EINVAL));
+    }
+    // A fixed address must be page-aligned, and not in the first pages.
+    let result = mmap(
+        addr.wrapping_byte_add(1),
+        PAGE_SIZE,
+        PROT_READ,
+        fixed,
+        fd,
+        0,
+    );
+    check(73, is_mmap_error(result, Errno::EINVAL));
+    let result = mmap(null_mut(), PAGE_SIZE, PROT_READ, fixed, fd, 0);
+    check(74, is_mmap_error(result, Errno::EPERM));
     check(9, close(fd) == 0);
 }
 

@@ -8,6 +8,7 @@ members = [
     "execve",
     "frame_leak",
     "frame_leak_round",
+    "mmap_rules",
     "pipe_eof",
     "pipes",
     "process_child",

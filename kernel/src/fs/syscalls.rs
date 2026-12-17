@@ -14,20 +14,20 @@
 
 use crate::fs::fs_manager::{FsLocation, Mode, OpenFile, SeekFrom};
 use crate::fs::{self, FileDescriptor, put_file};
+use crate::mem::address_space::Placement;
 use crate::mem::user::{
     Access, UserCStr, UserPtr, UserSlice, copy_from_user, copy_to_user, read_cstr,
 };
-use crate::mem::vma::{FileRefs, VMA};
+use crate::mem::vma::{MMAP_MIN_ADDR, VMA};
 use crate::system::root_filesystem;
 use crate::threading::{current_address_space, process};
 use crate::user_program::syscall::{
-    Dirent, Errno, O_CREATE, PROT_EXEC, PROT_READ, PROT_WRITE, SEEK_CUR, SEEK_END, SEEK_SET, Stat,
-    zeroed_buffer,
+    Dirent, Errno, MAP_FIXED, MAP_PRIVATE, O_CREATE, PROT_EXEC, PROT_READ, PROT_WRITE, SEEK_CUR,
+    SEEK_END, SEEK_SET, Stat, zeroed_buffer,
 };
 use crate::vfs::tempfs::TempFS;
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
 
 /// The size of the longest path, with its NUL byte (as on Linux).
@@ -310,8 +310,44 @@ pub fn pipe(fds: usize) -> Result<usize, Errno> {
     Ok(0)
 }
 
-/// Maps `length` bytes of the file `fd`, from `offset` on, at `addr` (rounded
-/// down to a page), and returns the address of the mapping.
+/// The `flags` of `mmap` that the kernel supports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MmapFlags {
+    fixed: bool,
+}
+
+impl MmapFlags {
+    /// Checks the flags of `mmap`. `MAP_PRIVATE` is required: there are no
+    /// shared mappings.
+    fn parse(flags: i32) -> Result<Self, Errno> {
+        if flags & !(MAP_PRIVATE | MAP_FIXED) != 0 || flags & MAP_PRIVATE == 0 {
+            return Err(Errno::EINVAL);
+        }
+        Ok(Self {
+            fixed: flags & MAP_FIXED != 0,
+        })
+    }
+}
+
+/// Where `mmap` places `length` bytes (a whole number of pages) for `addr`.
+fn placement(addr: usize, length: usize, flags: MmapFlags) -> Result<Placement, Errno> {
+    if !flags.fixed {
+        return Ok(Placement::Hint(addr));
+    }
+    if !addr.is_multiple_of(PAGE_FRAME_SIZE) {
+        return Err(Errno::EINVAL);
+    }
+    if !addr.checked_add(length).is_some_and(|end| end <= USER_TOP) {
+        return Err(Errno::ENOMEM);
+    }
+    if addr < MMAP_MIN_ADDR {
+        return Err(Errno::EPERM);
+    }
+    Ok(Placement::Fixed(addr))
+}
+
+/// Maps `length` bytes of the file `fd`, from `offset` on, and returns the
+/// address of the mapping. `addr` is a hint, or the address with `MAP_FIXED`.
 pub fn mmap(
     addr: usize,
     length: usize,
@@ -320,7 +356,7 @@ pub fn mmap(
     fd: i32,
     offset: i64,
 ) -> Result<usize, Errno> {
-    let _ = flags; // TODO: anonymous mapping
+    let flags = MmapFlags::parse(flags)?;
     if (prot & PROT_READ) == 0 {
         // Every mapped page is readable on x86.
         return Err(Errno::EINVAL);
@@ -328,42 +364,95 @@ pub fn mmap(
     if (prot & !(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0 {
         return Err(Errno::EINVAL);
     }
-    // The upper bound keeps the rounding below from overflowing.
-    if length == 0 || length > 0x8000_0000 {
+    if length == 0 {
         return Err(Errno::EINVAL);
     }
+    let length = length
+        .checked_next_multiple_of(PAGE_FRAME_SIZE)
+        .filter(|&length| length <= USER_TOP)
+        .ok_or(Errno::ENOMEM)?;
     // The offset must be a whole number of pages.
     let offset = u64::try_from(offset)
         .ok()
         .filter(|offset| offset.is_multiple_of(PAGE_FRAME_SIZE as u64))
         .ok_or(Errno::EINVAL)?;
+    let placement = placement(addr, length, flags)?;
     let fd = usize::try_from(fd).map_err(|_| Errno::EBADF)?;
-    let addr = addr & !(PAGE_FRAME_SIZE - 1);
-    let length = length.div_ceil(PAGE_FRAME_SIZE) * PAGE_FRAME_SIZE;
-    if !addr.checked_add(length).is_some_and(|end| end <= USER_TOP) {
-        return Err(Errno::EINVAL);
-    }
     let space = current_address_space();
     let writeable = (prot & PROT_WRITE) != 0;
-    let mapped = with_file(fd, |file| {
+    with_file(fd, |file| {
         // Lock order: root file system, then address space.
         let mut root = root_filesystem().lock();
         let info = root.file_mapping(file, offset)?;
-        if !space.add_vma(addr, VMA::new(info, length, writeable)) {
-            return Ok(false);
-        }
-        root.update_file_refs(FileRefs {
-            added: info.file().into_iter().collect(),
-            dropped: Vec::new(),
-        });
-        Ok(true)
-    })?;
-    if mapped {
+        let (addr, refs) = space
+            .mmap(placement, VMA::new(info, length, writeable))
+            .ok_or(Errno::ENOMEM)?;
+        root.update_file_refs(refs);
         Ok(addr)
-    } else {
-        // TODO: Find a free address range.
-        Err(Errno::ENOMEM)
-    }
+    })
 }
 
 // TODO: munmap
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::user_program::syscall::MAP_SHARED;
+
+    const PAGE: usize = PAGE_FRAME_SIZE;
+
+    #[test]
+    fn mmap_needs_map_private_and_known_flags() {
+        let private = MmapFlags { fixed: false };
+        let fixed = MmapFlags { fixed: true };
+        assert_eq!(MmapFlags::parse(MAP_PRIVATE), Ok(private));
+        assert_eq!(MmapFlags::parse(MAP_PRIVATE | MAP_FIXED), Ok(fixed));
+        for flags in [
+            0,
+            MAP_FIXED,
+            MAP_SHARED,
+            MAP_SHARED | MAP_PRIVATE,
+            MAP_PRIVATE | 0x4000,
+        ] {
+            assert_eq!(MmapFlags::parse(flags), Err(Errno::EINVAL), "{flags:#X}");
+        }
+    }
+
+    #[test]
+    fn a_hint_can_be_any_address() {
+        let hint = MmapFlags { fixed: false };
+        for addr in [0, 1, PAGE + 1, USER_TOP, usize::MAX] {
+            assert_eq!(placement(addr, PAGE, hint), Ok(Placement::Hint(addr)));
+        }
+    }
+
+    #[test]
+    fn a_fixed_address_must_be_valid() {
+        let fixed = MmapFlags { fixed: true };
+        assert_eq!(
+            placement(MMAP_MIN_ADDR, PAGE, fixed),
+            Ok(Placement::Fixed(MMAP_MIN_ADDR))
+        );
+        assert_eq!(
+            placement(USER_TOP - PAGE, PAGE, fixed),
+            Ok(Placement::Fixed(USER_TOP - PAGE))
+        );
+        assert_eq!(
+            placement(MMAP_MIN_ADDR + 1, PAGE, fixed),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(placement(0, PAGE, fixed), Err(Errno::EPERM));
+        assert_eq!(
+            placement(MMAP_MIN_ADDR - PAGE, PAGE, fixed),
+            Err(Errno::EPERM)
+        );
+        assert_eq!(
+            placement(USER_TOP - PAGE, 2 * PAGE, fixed),
+            Err(Errno::ENOMEM)
+        );
+        assert_eq!(
+            placement(usize::MAX & !(PAGE - 1), 2 * PAGE, fixed),
+            Err(Errno::ENOMEM)
+        );
+    }
+}

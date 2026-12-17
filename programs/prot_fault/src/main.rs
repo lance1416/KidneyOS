@@ -11,7 +11,7 @@ use core::ffi::c_void;
 use core::hint::black_box;
 use core::mem::transmute;
 use core::ptr::{read_volatile, write_volatile};
-use kidneyos_syscalls::defs::{O_CREATE, PROT_READ};
+use kidneyos_syscalls::defs::{MAP_PRIVATE, O_CREATE, PROT_READ};
 use kidneyos_syscalls::{close, exit, ftruncate, getpid, mmap, open};
 
 const MAPPING: *mut u8 = 0x1234_5000 as *mut u8;
@@ -33,7 +33,14 @@ fn write_read_only_mapping() {
         exit(2);
     }
     let fd = open(path, 0);
-    let mapping = mmap(MAPPING.cast::<c_void>(), 4096, PROT_READ, 0, fd, 0);
+    let mapping = mmap(
+        MAPPING.cast::<c_void>(),
+        4096,
+        PROT_READ,
+        MAP_PRIVATE,
+        fd,
+        0,
+    );
     if mapping.cast::<u8>() != MAPPING {
         exit(3);
     }

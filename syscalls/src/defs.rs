@@ -298,3 +298,10 @@ pub const CLOCK_MONOTONIC: usize = 1;
 pub const PROT_READ: i32 = 1;
 pub const PROT_WRITE: i32 = 2;
 pub const PROT_EXEC: i32 = 4;
+
+/// Not supported: `mmap` fails with `EINVAL`.
+pub const MAP_SHARED: i32 = 0x01;
+/// Required: the mapping is a copy that only this process sees.
+pub const MAP_PRIVATE: i32 = 0x02;
+/// Map at the address, in place of what is there.
+pub const MAP_FIXED: i32 = 0x10;

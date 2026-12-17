@@ -308,6 +308,10 @@ PROGRAM_TEST_EXPECT_mmap := 'exited with code 0'
 PROGRAM_TESTS += lazy_copy
 PROGRAM_TEST_INIT_lazy_copy := lazy_copy
 PROGRAM_TEST_EXPECT_lazy_copy := 'exited with code 0'
+# Where mmap places mappings.
+PROGRAM_TESTS += mmap_rules
+PROGRAM_TEST_INIT_mmap_rules := mmap_rules
+PROGRAM_TEST_EXPECT_mmap_rules := 'exited with code 0'
 # The timer preempts a long system call.
 PROGRAM_TESTS += syscall_preempt
 PROGRAM_TEST_INIT_syscall_preempt := syscall_preempt

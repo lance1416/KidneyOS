@@ -26,7 +26,7 @@ void _start() {
     fd = open("/lazy", 0);
     if (fd < 0) exit(__LINE__);
     uint8_t *addr = (uint8_t *)0x13579000;
-    uint8_t *map = mmap(addr, PAGES * PAGE_SIZE, PROT_READ | PROT_WRITE, 0, fd, 0);
+    uint8_t *map = mmap(addr, PAGES * PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
     if (map != addr) exit(__LINE__);
 
     // write() from the first page, which is not mapped yet.

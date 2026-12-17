@@ -12,6 +12,10 @@ use kidneyos_shared::{
     paging::PageFlags,
 };
 
+/// The lowest address of a mapping, as Linux's default `vm.mmap_min_addr`. A
+/// null pointer access always faults.
+pub const MMAP_MIN_ADDR: usize = 0x1_0000;
+
 /// The VMAs of a process, by start address.
 #[derive(Debug, Default)]
 pub struct VMAList(BTreeMap<usize, VMA>);
@@ -235,6 +239,41 @@ impl VMAList {
         refs
     }
 
+    /// Returns the address for a new VMA of `len` bytes, a multiple of
+    /// `PAGE_FRAME_SIZE`: `hint` rounded up to a page, if that range is free and
+    /// at or above [`MMAP_MIN_ADDR`], or else the highest free range.
+    pub fn place(&self, hint: usize, len: usize) -> Option<usize> {
+        assert_eq!(len % PAGE_FRAME_SIZE, 0);
+        let fits = |addr: usize| {
+            addr >= MMAP_MIN_ADDR
+                && addr
+                    .checked_add(len)
+                    .is_some_and(|end| end <= USER_TOP && self.is_address_range_free(addr..end))
+        };
+        hint.checked_next_multiple_of(PAGE_FRAME_SIZE)
+            .filter(|&addr| len > 0 && fits(addr))
+            .or_else(|| self.find_free(len))
+    }
+
+    /// Returns the start of the highest free range of `len` bytes at or above
+    /// [`MMAP_MIN_ADDR`].
+    fn find_free(&self, len: usize) -> Option<usize> {
+        if len == 0 {
+            return None;
+        }
+        let mut gap_end = USER_TOP;
+        for (&start, vma) in self.0.iter().rev() {
+            let end = start + vma.size;
+            if let Some(addr) = gap_end.checked_sub(len).filter(|&addr| addr >= end) {
+                return Some(addr).filter(|&addr| addr >= MMAP_MIN_ADDR);
+            }
+            gap_end = start;
+        }
+        gap_end
+            .checked_sub(len)
+            .filter(|&addr| addr >= MMAP_MIN_ADDR)
+    }
+
     pub fn iter(&self) -> impl '_ + Iterator<Item = (usize, &VMA)> {
         self.0.iter().map(|(&k, v)| (k, v))
     }
@@ -344,6 +383,63 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_free_hint_is_used() {
+        let vmas = list();
+        assert_eq!(vmas.place(0x40_0000, PAGE), Some(0x40_0000));
+        assert_eq!(vmas.place(0x40_0001, PAGE), Some(0x40_1000), "rounded up");
+        // Right after a VMA.
+        assert_eq!(vmas.place(0x10_4000, 2 * PAGE), Some(0x10_4000));
+        assert_eq!(vmas.place(USER_TOP - PAGE, PAGE), Some(USER_TOP - PAGE));
+        assert_eq!(vmas.place(MMAP_MIN_ADDR, PAGE), Some(MMAP_MIN_ADDR));
+    }
+
+    #[test]
+    fn a_bad_hint_gives_the_highest_free_range() {
+        let vmas = list();
+        let highest = Some(USER_TOP - 2 * PAGE);
+        // Null, below the lowest address, in use, overlapping, past the end
+        // of the user half, and wrapping around.
+        for hint in [
+            0,
+            MMAP_MIN_ADDR - PAGE,
+            0x10_0000,
+            0x0F_F000,
+            0x30_2000,
+            USER_TOP - PAGE,
+            USER_TOP,
+            usize::MAX - 10,
+        ] {
+            assert_eq!(vmas.place(hint, 2 * PAGE), highest, "hint {hint:#X}");
+        }
+    }
+
+    #[test]
+    fn find_free_takes_the_highest_gap_that_fits() {
+        let mut vmas = VMAList::new();
+        assert!(vmas.add_vma(VMA::new(VMAInfo::Heap, PAGE, true), USER_TOP - PAGE));
+        assert!(vmas.add_vma(VMA::new(VMAInfo::Heap, PAGE, true), USER_TOP - 3 * PAGE));
+        // The one-page gap between them.
+        assert_eq!(vmas.place(0, PAGE), Some(USER_TOP - 2 * PAGE));
+        // Two pages fit only below the lower one.
+        assert_eq!(vmas.place(0, 2 * PAGE), Some(USER_TOP - 5 * PAGE));
+        // Nothing fits, and nothing goes below MMAP_MIN_ADDR.
+        assert_eq!(vmas.place(0, USER_TOP), None);
+        assert_eq!(
+            vmas.place(0, USER_TOP - 3 * PAGE - MMAP_MIN_ADDR),
+            Some(MMAP_MIN_ADDR)
+        );
+        assert_eq!(
+            vmas.place(0, USER_TOP - 3 * PAGE - MMAP_MIN_ADDR + PAGE),
+            None
+        );
+        assert_eq!(
+            VMAList::new().place(0, USER_TOP - MMAP_MIN_ADDR),
+            Some(MMAP_MIN_ADDR)
+        );
+        assert_eq!(VMAList::new().place(0, 0), None);
     }
 
     #[test]

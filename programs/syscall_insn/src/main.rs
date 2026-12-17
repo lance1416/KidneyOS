@@ -12,8 +12,8 @@ use core::arch::{asm, global_asm};
 use core::ffi::c_char;
 use core::ptr::{addr_of, addr_of_mut};
 use kidneyos_syscalls::{
-    Errno, O_CREATE, PROT_READ, PROT_WRITE, SEEK_SET, SYS_CLOSE, SYS_EXIT, SYS_GETPID, SYS_LSEEK,
-    SYS_MMAP, SYS_OPEN, SYS_READ, SYS_SPAWN, SYS_WAITPID, SYS_WRITE,
+    Errno, MAP_PRIVATE, O_CREATE, PROT_READ, PROT_WRITE, SEEK_SET, SYS_CLOSE, SYS_EXIT, SYS_GETPID,
+    SYS_LSEEK, SYS_MMAP, SYS_OPEN, SYS_READ, SYS_SPAWN, SYS_WAITPID, SYS_WRITE,
 };
 
 // `programs.mk` builds it first.
@@ -229,7 +229,7 @@ extern "C" fn main() -> ! {
                 MAP_ADDRESS,
                 2 * PAGE,
                 int(PROT_READ | PROT_WRITE),
-                0,
+                int(MAP_PRIVATE),
                 fd_arg(fd),
                 0,
             ],

@@ -69,7 +69,7 @@ works as on Linux.
 | `0x29` | `dup(fd)` | |
 | `0x2a` | `pipe(fds)` | |
 | `0x3f` | `dup2(old_fd, new_fd)` | |
-| `0x5a` | `mmap(addr, length, prot, flags, fd, offset)` | Maps files only, at `addr` rounded down to a page. Ignores `flags`. `prot` must include `PROT_READ`. Gives `ENOMEM` if the addresses are in use. There is no `munmap`. |
+| `0x5a` | `mmap(addr, length, prot, flags, fd, offset)` | Maps files only. `flags` must include `MAP_PRIVATE`, and can include `MAP_FIXED`; other flags give `EINVAL`. `prot` must include `PROT_READ`. See [`mmap`](#mmap). There is no `munmap`. |
 | `0x5d` | `ftruncate(fd, size)` | |
 | `0x6c` | `fstat(fd, statbuf)` | |
 | `0x8c` | `lseek(fd, offset, whence)` | Has the number of `_llseek`, but takes the offset by value and returns the new offset. |
@@ -90,6 +90,21 @@ works as on Linux.
 | `0x53` | `symlink(source, dest)` | |
 | `0x8d` | `getdents(fd, output, size)` | |
 | `0xb7` | `getcwd(buf, size)` | Returns 0 on success. |
+
+### `mmap`
+
+The kernel places a mapping as Linux does:
+
+- Without `MAP_FIXED`, `addr` is a hint. The kernel uses `addr`, rounded up
+  to a page, if that range is free. Otherwise, it uses the highest free range.
+  It never maps below `MMAP_MIN_ADDR` (`0x10000`), so `mmap(NULL, ...)`
+  doesn't map page 0.
+- With `MAP_FIXED`, the mapping starts at `addr` and replaces the mappings
+  that were there. `addr` must be page-aligned (else `EINVAL`), at or above
+  `MMAP_MIN_ADDR` (else `EPERM`), and the mapping must end in the user half
+  (else `ENOMEM`).
+
+Each mapping is private: writes change only the copy of this process.
 
 ## Pointers to user memory
 

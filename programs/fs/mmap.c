@@ -33,7 +33,7 @@ void _start() {
     fd = open("/mmap", 0);
     if (fd < 0) exit(4);
     uint8_t *addr = (uint8_t *)0x12345000;
-    uint8_t *result = mmap(addr, PAGES * PAGE_SIZE, PROT_READ, 0, fd, 0);
+    uint8_t *result = mmap(addr, PAGES * PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
     if (result != addr) exit(5);
     for (uintptr_t number = 0; number < PAGES; number++) {
         check_page(result + number * PAGE_SIZE, number, 10 + (int)number);
@@ -41,7 +41,7 @@ void _start() {
 
     // The same file from its second page.
     uint8_t *second = (uint8_t *)0x22345000;
-    result = mmap(second, (PAGES - 1) * PAGE_SIZE, PROT_READ, 0, fd, PAGE_SIZE);
+    result = mmap(second, (PAGES - 1) * PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, PAGE_SIZE);
     if (result != second) exit(6);
     for (uintptr_t number = 1; number < PAGES; number++) {
         check_page(result + (number - 1) * PAGE_SIZE, number, 20 + (int)number);

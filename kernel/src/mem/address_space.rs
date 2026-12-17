@@ -50,6 +50,16 @@ impl core::fmt::Debug for AddressSpace {
     }
 }
 
+/// Where a new mapping goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    /// At the address if that range is free, or else elsewhere (see
+    /// [`VMAList::place`]).
+    Hint(usize),
+    /// At the address, which must be page-aligned, in place of what is there.
+    Fixed(usize),
+}
+
 /// Why a frame can't be mapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapError {
@@ -120,6 +130,14 @@ impl AddressSpace {
         self.mappings.lock().map_frame(page, frame, flags)
     }
 
+    /// Adds `vma` where `placement` says, and returns its address and the
+    /// changes to the references to mapped files, including the reference of
+    /// `vma`. Returns `None` if there is no free range for it.
+    pub fn mmap(&self, placement: Placement, vma: VMA) -> Option<(usize, FileRefs)> {
+        let loaded = self.is_loaded();
+        self.mappings.lock().mmap(placement, vma, loaded)
+    }
+
     /// Removes the VMAs and the pages in `range`, whose ends must be
     /// page-aligned and at most [`USER_TOP`].
     pub fn unmap(&self, range: Range<usize>) -> FileRefs {
@@ -179,6 +197,20 @@ impl Mappings {
         // The page owns the frame now.
         core::mem::forget(frame);
         Ok(())
+    }
+
+    /// See [`AddressSpace::mmap`] and [`unmap`](Self::unmap).
+    fn mmap(&mut self, placement: Placement, vma: VMA, loaded: bool) -> Option<(usize, FileRefs)> {
+        let (addr, mut refs) = match placement {
+            Placement::Hint(hint) => (self.vmas.place(hint, vma.size())?, FileRefs::default()),
+            Placement::Fixed(addr) => {
+                let end = addr.checked_add(vma.size())?;
+                (addr, self.unmap(addr..end, loaded))
+            }
+        };
+        refs.added.extend(vma.info().file());
+        assert!(self.vmas.add_vma(vma, addr), "the range is free");
+        Some((addr, refs))
     }
 
     /// See [`AddressSpace::unmap`]. `loaded` tells whether the page tables
@@ -339,6 +371,53 @@ mod tests {
         assert_eq!(space.unmap(0..USER_TOP, false), FileRefs::default());
         assert!(!space.user_can_access(0x40_0000, false));
         assert!(space.vmas.add_vma(heap(3), 0x40_0000), "the range is free");
+    }
+
+    #[test]
+    fn a_fixed_mapping_replaces_what_is_there() {
+        let mut space = Mappings::new().expect("memory");
+        assert_eq!(
+            space.mmap(Placement::Hint(0x40_0000), heap(3), false),
+            Some((0x40_0000, FileRefs::default()))
+        );
+        for page in 0..3 {
+            assert_eq!(space.fault(0x40_0000 + page * PAGE), Ok(()));
+        }
+        let file = VMA::new(
+            VMAInfo::MMap {
+                fs: 1,
+                inode: 2,
+                offset: 0,
+            },
+            PAGE,
+            false,
+        );
+        let (addr, refs) = space
+            .mmap(Placement::Fixed(0x40_1000), file.clone(), false)
+            .expect("placed");
+        assert_eq!(addr, 0x40_1000);
+        assert_eq!(refs.added, [(1, 2)]);
+        // The old page is gone: the new one is faulted in from the file.
+        assert!(!space.user_can_access(0x40_1000, false));
+        assert!(space.user_can_access(0x40_0000, true));
+        assert!(space.user_can_access(0x40_2000, true));
+        // The hint is in use now.
+        let (addr, refs) = space
+            .mmap(Placement::Hint(0x40_1000), file, false)
+            .expect("placed");
+        assert_ne!(addr, 0x40_1000);
+        assert_eq!(refs.added, [(1, 2)]);
+        // Replacing a file mapping drops its reference.
+        let (_, refs) = space
+            .mmap(Placement::Fixed(0x40_1000), heap(1), false)
+            .expect("placed");
+        assert_eq!(
+            refs,
+            FileRefs {
+                added: alloc::vec![],
+                dropped: alloc::vec![(1, 2)],
+            }
+        );
     }
 
     #[test]
