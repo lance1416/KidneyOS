@@ -33,13 +33,24 @@ where
     A: PlacementAlgorithm,
 {
     fn alloc(&mut self, frames_requested: usize) -> Result<NonNull<u8>, AllocError> {
-        if self.frames_allocated + frames_requested > self.core_map.len() {
+        if frames_requested == 0
+            || self
+                .frames_allocated
+                .checked_add(frames_requested)
+                .is_none_or(|total| total > self.core_map.len())
+        {
             return Err(AllocError);
         }
 
         let range = self
             .placement_algorithm
             .place(&self.core_map, frames_requested)?;
+        assert!(
+            range.len() == frames_requested && range.end <= self.core_map.len(),
+            "[FRAME ALLOCATOR]: the placement algorithm returned {range:?} for {frames_requested} \
+             frames of {}",
+            self.core_map.len()
+        );
 
         for i in range.clone() {
             assert!(!self.core_map[i].allocated());
@@ -274,7 +285,17 @@ mod tests {
         Ok(())
     }
 
-    fn small_allocator() -> FrameAllocatorSolution<FirstFit> {
+    /// Returns `START..END` for every request.
+    #[derive(Default)]
+    struct Fixed<const START: usize, const END: usize>;
+
+    impl<const START: usize, const END: usize> PlacementAlgorithm for Fixed<START, END> {
+        fn place(&mut self, _: &[CoreMapEntry], _: usize) -> Result<Range<usize>, AllocError> {
+            Ok(START..END)
+        }
+    }
+
+    fn allocator<A: PlacementAlgorithm>() -> FrameAllocatorSolution<A> {
         const NUM_FRAMES: usize = 4;
         let layout = Layout::from_size_align(PAGE_FRAME_SIZE * NUM_FRAMES, PAGE_FRAME_SIZE)
             .expect("valid layout");
@@ -283,9 +304,28 @@ mod tests {
     }
 
     #[test]
+    fn alloc_of_no_frames_fails() {
+        let mut frames = allocator::<FirstFit>();
+        assert!(frames.alloc(0).is_err());
+        assert_eq!(frames.num_allocated(), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "returned 0..1 for 4 frames")]
+    fn short_placement_panics() {
+        allocator::<Fixed<0, 1>>().alloc(4).ok();
+    }
+
+    #[test]
+    #[should_panic(expected = "returned 3..5 for 2 frames of 4")]
+    fn placement_past_the_core_map_panics() {
+        allocator::<Fixed<3, 5>>().alloc(2).ok();
+    }
+
+    #[test]
     #[should_panic(expected = "doesn't manage")]
     fn dealloc_outside_the_region_panics() {
-        let mut frames = small_allocator();
+        let mut frames = allocator::<FirstFit>();
         // SAFETY: One past the region: the offset stays in the same allocation.
         let outside = unsafe { frames.start.cast::<u8>().byte_add(4 * PAGE_FRAME_SIZE) };
         // SAFETY: The call panics before it touches `outside`.
@@ -295,7 +335,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "inside a frame")]
     fn dealloc_misaligned_panics() {
-        let mut frames = small_allocator();
+        let mut frames = allocator::<FirstFit>();
         let frame = frames.alloc(1).unwrap();
         // SAFETY: The offset stays inside the frame, and the call panics
         // before it frees anything.
@@ -305,7 +345,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "free frame")]
     fn double_dealloc_panics() {
-        let mut frames = small_allocator();
+        let mut frames = allocator::<FirstFit>();
         let frame = frames.alloc(1).unwrap();
         // SAFETY: The frame came from this allocator, and the second call
         // panics before it frees anything.
@@ -318,7 +358,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "middle of an allocation")]
     fn dealloc_from_the_middle_panics() {
-        let mut frames = small_allocator();
+        let mut frames = allocator::<FirstFit>();
         let frame = frames.alloc(3).unwrap();
         // SAFETY: The offset stays inside the 3-frame allocation, and the
         // call panics before it frees anything.
