@@ -15,8 +15,11 @@ use kidneyos_syscalls::{close, exit, frames_in_use, mmap, munmap, open, write};
 
 const PAGE_SIZE: usize = 4096;
 const PAGES: usize = 3;
-/// [`PAGES`] as a frame count.
-const PAGE_FRAMES: i64 = 3;
+/// The pages of the mapping that checks the frame count. Kernel threads of
+/// the boot allocate and free a few frames meanwhile, so it is large.
+const COUNTED_PAGES: usize = 256;
+/// The change of the frame count that the check needs.
+const COUNTED_FRAMES: i64 = 192;
 const MMAP_MIN_ADDR: usize = 0x1_0000;
 const USER_TOP: usize = 0x8000_0000_0000;
 
@@ -60,7 +63,6 @@ fn page_is_zero(addr: *mut u8) -> bool {
 kidneyos_syscalls::entry_point!(main);
 
 extern "C" fn main() -> ! {
-    let frames_before = frames_in_use();
     let base = map(null_mut(), PAGES, 0);
     let addr = base as usize;
     check(
@@ -79,7 +81,6 @@ extern "C" fn main() -> ! {
     for n in 0..PAGES {
         check(3, page_has_pattern(base, n));
     }
-    check(4, frames_in_use() >= frames_before + PAGE_FRAMES);
 
     // munmap of the middle page. A system call can't read it any more.
     check(5, munmap(page(1).cast::<c_void>(), PAGE_SIZE) == 0);
@@ -98,10 +99,8 @@ extern "C" fn main() -> ! {
     check(13, page_is_zero(page(0)));
     check(14, page_has_pattern(base, 2));
 
-    // munmap frees the frames. It accepts a range with nothing in it.
-    let frames_mapped = frames_in_use();
+    // munmap accepts a range with nothing in it.
     check(15, munmap(base.cast::<c_void>(), PAGES * PAGE_SIZE) == 0);
-    check(16, frames_in_use() <= frames_mapped - PAGE_FRAMES);
     check(17, munmap(base.cast::<c_void>(), PAGES * PAGE_SIZE) == 0);
 
     // Bad arguments.
@@ -127,6 +126,20 @@ extern "C" fn main() -> ! {
         0,
     );
     check(21, page_is_zero(anon.cast::<u8>()));
+
+    // A write takes a frame, and munmap frees it.
+    let frames_before = frames_in_use();
+    let counted = map(null_mut(), COUNTED_PAGES, 0);
+    for n in 0..COUNTED_PAGES {
+        set(counted.wrapping_add(n * PAGE_SIZE), 0, 1);
+    }
+    let frames_mapped = frames_in_use();
+    check(4, frames_mapped >= frames_before + COUNTED_FRAMES);
+    check(
+        16,
+        munmap(counted.cast::<c_void>(), COUNTED_PAGES * PAGE_SIZE) == 0,
+    );
+    check(23, frames_in_use() <= frames_mapped - COUNTED_FRAMES);
 
     check(22, close(fd) == 0);
     exit(0);
