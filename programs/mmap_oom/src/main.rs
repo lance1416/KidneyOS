@@ -3,7 +3,8 @@
 
 //! Runs out of memory, and checks that each step fails without harm to the
 //! kernel: a system call that maps pages gives `ENOMEM`, a tmpfs file can't
-//! grow, and a child that writes to too many pages is killed.
+//! grow, `spawn` gives `ENOMEM`, and a child that writes to too many pages is
+//! killed.
 //! Run it with `-m 64M`.
 //!
 //! Exits with 0 on success, and otherwise with the number of the check that
@@ -97,9 +98,10 @@ extern "C" fn main() -> ! {
     check(8, close(fd) == 0);
 
     // User memory and then file data stop at the reserve, so the kernel can
-    // still allocate for the system calls.
+    // still allocate for the system calls, and fail a spawn cleanly.
     let base = fill_with_syscall();
     fill_tmpfs();
+    check(9, is_error(spawn_child(), Errno::ENOMEM));
     check(10, munmap(base.cast::<c_void>(), SIZE) == 0);
     check(11, unlink(FILL_PATH) == 0);
 

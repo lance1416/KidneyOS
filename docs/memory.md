@@ -45,7 +45,7 @@ they would go below it:
 
 The reserve counts frames, not runs of frames. An allocation of more than one
 frame, such as a kernel stack, can still fail if the free frames aren't
-adjacent.
+adjacent. A new thread then fails with `ENOMEM`.
 
 ## The kernel heap
 
