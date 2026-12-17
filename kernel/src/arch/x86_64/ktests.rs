@@ -119,7 +119,7 @@ kernel_test! {
 
         let user_page = 0x40_0000_u64;
         // SAFETY: The page tables aren't loaded, and are dropped below.
-        unsafe { pages.map(0x1000_u64, user_page, true, true) };
+        unsafe { pages.map(0x1000_u64, user_page, true, true) }.expect("memory");
         assert!(!global(&pages, user_page));
     }
 }

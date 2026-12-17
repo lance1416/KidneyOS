@@ -255,10 +255,15 @@ pub fn fault_in_user_page(vaddr: usize) -> Result<(), FaultError> {
             // Another fault installed it.
             return Ok(());
         }
+        let frame = frame.into_raw();
         // SAFETY: The page isn't mapped, so no pointer or TLB entry refers to
         // it. The frame was allocated by Global with FRAME_LAYOUT, as the page
         // manager frees it.
-        unsafe { page_manager.map_owned(frame.into_raw(), plan.page, plan.flags) };
+        if unsafe { page_manager.map_owned(frame, plan.page, plan.flags) }.is_err() {
+            // The frame is still unused.
+            drop(NewFrame(frame));
+            return Err(FaultError::OutOfMemory);
+        }
         return Ok(());
     }
 }

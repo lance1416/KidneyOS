@@ -12,15 +12,17 @@ use crate::{
     paging::{PageManager, PageManagerDefault},
     user_program::elf::Elf,
 };
+use alloc::alloc::Global;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::{
+    alloc::Allocator,
     mem::{offset_of, size_of},
     ops::Range,
     ptr::{NonNull, copy_nonoverlapping, write_bytes},
 };
 use kidneyos_shared::mem::{PAGE_FRAME_SIZE, PHYS_MAP_OFFSET, USER_TOP};
-use kidneyos_shared::paging::PageFlags;
+use kidneyos_shared::paging::{FRAME_LAYOUT, PageFlags};
 
 pub const USER_THREAD_STACK_FRAMES: usize = 4 * 1024;
 pub const USER_THREAD_STACK_SIZE: usize = USER_THREAD_STACK_FRAMES * PAGE_FRAME_SIZE;
@@ -258,7 +260,12 @@ impl ThreadControlBlock {
                     unsafe { write_bytes(frame.as_ptr(), 0, PAGE_FRAME_SIZE) };
                     // SAFETY: The frame comes from the page manager's allocator, the
                     // page isn't mapped, and nothing runs in this address space yet.
-                    unsafe { page_manager.map_owned(frame, page, flags) };
+                    if unsafe { page_manager.map_owned(frame, page, flags) }.is_err() {
+                        // SAFETY: `allocate_frame` allocated it from Global with
+                        // FRAME_LAYOUT, and nothing maps it.
+                        unsafe { Global.deallocate(frame, FRAME_LAYOUT) };
+                        return Err(ThreadElfCreateError::OutOfMemory);
+                    }
                     frame.as_ptr()
                 }
             };
@@ -485,10 +492,9 @@ impl ThreadControlBlock {
             process: Arc::new(Process::new_for_test()),
             status,
             wake_pending: false,
-            address_space: Arc::new(AddressSpace::new(PageManager::new_in(
-                alloc::alloc::Global,
-                0,
-            ))),
+            address_space: Arc::new(AddressSpace::new(
+                PageManager::new_in(Global, 0).expect("memory"),
+            )),
             fpu: FpuState::new(),
         }
     }

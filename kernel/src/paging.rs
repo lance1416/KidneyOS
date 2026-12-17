@@ -17,7 +17,8 @@ impl PageManagerDefault for PageManager<Global> {
             not(target_os = "none"),
             expect(unused_mut, reason = "only the kernel build changes the page manager")
         )]
-        let mut page_manager = PageManager::new_in(Global, PHYS_MAP_OFFSET);
+        let mut page_manager =
+            PageManager::new_in(Global, PHYS_MAP_OFFSET).expect("memory for a PML4");
         // Host tests have no kernel page tables to share.
         #[cfg(target_os = "none")]
         // SAFETY: The page tables are allocated from the kernel heap, which is

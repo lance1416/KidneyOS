@@ -146,6 +146,8 @@ pub fn init_frames(memory_map: &MemoryMapTag, reserved: &[PhysRegion]) -> Physic
     PhysicalMemory { direct_map }
 }
 
+const NO_MEMORY: &str = "no memory for the kernel's page tables";
+
 /// Builds and loads the kernel's page tables (see the module documentation).
 ///
 /// # Safety
@@ -171,7 +173,7 @@ pub unsafe fn init_kernel_page_tables(memory: &PhysicalMemory) {
     let kernel_base = KERNEL_BASE as u64;
     let phys_map_offset = PHYS_MAP_OFFSET as u64;
 
-    let mut pages = PageManager::new_in(FrameAllocator, PHYS_MAP_OFFSET);
+    let mut pages = PageManager::new_in(FrameAllocator, PHYS_MAP_OFFSET).expect(NO_MEMORY);
     // SAFETY: Not loaded yet.
     unsafe {
         let data_flags = PageFlags {
@@ -180,12 +182,14 @@ pub unsafe fn init_kernel_page_tables(memory: &PhysicalMemory) {
             exec: false,
         };
         for region in memory.direct_map.as_slice() {
-            pages.map_range_flags(
-                region.start,
-                region.start + phys_map_offset,
-                region.len(),
-                data_flags,
-            );
+            pages
+                .map_range_flags(
+                    region.start,
+                    region.start + phys_map_offset,
+                    region.len(),
+                    data_flags,
+                )
+                .expect(NO_MEMORY);
         }
 
         for (start, end, flags) in [
@@ -201,12 +205,14 @@ pub unsafe fn init_kernel_page_tables(memory: &PhysicalMemory) {
             (rodata, data, PageFlags::default()),
             (data, end, data_flags),
         ] {
-            pages.map_range_flags(start - kernel_base, start, end - start, flags);
+            pages
+                .map_range_flags(start - kernel_base, start, end - start, flags)
+                .expect(NO_MEMORY);
         }
     }
     // `share_kernel_half` copies the top-level entries of this half, so they
     // must all exist.
-    pages.allocate_kernel_half();
+    pages.allocate_kernel_half().expect(NO_MEMORY);
 
     let direct_map_size = memory.direct_map.total_len();
     let direct_map_end = memory.direct_map.as_slice().last().map_or(0, |r| r.end);
@@ -281,7 +287,8 @@ pub unsafe fn map_fresh_page(virt: u64) -> bool {
 
 /// Maps a zeroed frame at the page containing `virt` in the kernel's page
 /// tables, with `flags`, and returns the frame's physical address. Returns
-/// `None` if the page is already mapped or there is no free memory.
+/// `None` if the page is already mapped or there is no free memory. A frame
+/// for which no page table can be allocated stays used.
 ///
 /// # Safety
 ///
@@ -298,7 +305,7 @@ pub unsafe fn map_fresh_frame(virt: u64, flags: PageFlags) -> Option<u64> {
     // SAFETY: The frame was free, and the page wasn't mapped.
     unsafe {
         (phys_to_virt(frame) as *mut u8).write_bytes(0, PAGE_FRAME_SIZE);
-        pages.map_flags(frame, page, flags);
+        pages.map_flags(frame, page, flags).ok()?;
         invlpg(page);
     }
     Some(frame)
@@ -361,7 +368,9 @@ pub unsafe fn map_kernel_frames(virt: u64, phys: u64, count: usize) -> bool {
     for (frame, page) in pages {
         // SAFETY: Per the caller, and the page isn't mapped (checked above).
         unsafe {
-            page_tables.map_flags(frame, page, flags);
+            page_tables
+                .map_flags(frame, page, flags)
+                .expect("the table frames are reserved");
             invlpg(page);
         }
     }
