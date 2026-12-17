@@ -7,14 +7,16 @@ pub mod vsfs;
 
 use crate::fs::fs_manager::{FsLocation, Mode, OpenFile};
 use crate::system::root_filesystem;
+use crate::user_program::syscall::Errno;
 use crate::vfs::{Error, Path, Result};
 use alloc::sync::Arc;
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 pub type FileDescriptor = i16;
 
-/// Reads the whole file at `path`, relative to `cwd`.
-pub fn read_file(cwd: FsLocation, path: &Path) -> Result<Vec<u8>> {
+/// Reads the whole file at `path`, relative to `cwd`. Gives `ENOMEM` if it
+/// doesn't fit in kernel memory.
+pub fn read_file(cwd: FsLocation, path: &Path) -> core::result::Result<Vec<u8>, Errno> {
     let file = root_filesystem().lock().open(cwd, path, Mode::ReadWrite)?;
     let data = read_all(&file);
     // Close the file even if the read failed.
@@ -25,10 +27,11 @@ pub fn read_file(cwd: FsLocation, path: &Path) -> Result<Vec<u8>> {
 }
 
 /// Reads `file` to its end.
-fn read_all(file: &OpenFile) -> Result<Vec<u8>> {
-    let mut data = vec![];
+fn read_all(file: &OpenFile) -> core::result::Result<Vec<u8>, Errno> {
+    let mut data = Vec::new();
     loop {
         let bytes_read = data.len();
+        data.try_reserve(4096).map_err(|_| Errno::ENOMEM)?;
         data.resize(bytes_read + 4096, 0);
         let n = read(file, &mut data[bytes_read..])?;
         data.truncate(bytes_read + n);

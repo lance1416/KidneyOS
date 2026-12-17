@@ -10,7 +10,7 @@ use crate::threading::process_functions;
 use crate::threading::scheduling::scheduler_yield_and_continue;
 use crate::user_program::random::getrandom;
 use crate::user_program::time::{get_rtc, get_tsc};
-use alloc::vec;
+use alloc::vec::Vec;
 pub use kidneyos_syscalls::defs::*;
 
 /// Whether to print each system call and its result. Build with
@@ -22,6 +22,14 @@ const TRACE: bool = match option_env!("KIDNEYOS_TRACE_SYSCALLS") {
 
 /// The most random bytes that one getrandom call returns.
 const MAX_RANDOM: usize = 128 << 10;
+
+/// A zeroed kernel buffer of `len` bytes, or `ENOMEM` if there is no memory.
+pub fn zeroed_buffer(len: usize) -> Result<Vec<u8>, Errno> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(len).map_err(|_| Errno::ENOMEM)?;
+    buffer.resize(len, 0);
+    Ok(buffer)
+}
 
 /// The number and arguments of a system call, from the registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -198,7 +206,7 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
         Syscall::Getrandom => {
             // The flags are ignored.
             let buf = UserSlice::<u8>::new(arg0, arg1).truncate(MAX_RANDOM);
-            let mut data = vec![0; buf.len()];
+            let mut data = zeroed_buffer(buf.len())?;
             let n = getrandom(&mut data).ok_or(Errno::ENOSYS)?;
             // The whole (truncated) buffer must be accessible, not only the part
             // that the call fills. Linux gives a short result instead of EFAULT.
@@ -347,5 +355,47 @@ mod tests {
         assert_eq!(Errno::from_result(0), None);
         assert_eq!(Errno::from_result(2), None);
         assert_eq!(Errno::from_result(isize::MIN), None);
+    }
+}
+
+kernel_test! {
+    /// The buffers of `write` and `getrandom` give `ENOMEM` when no frame is
+    /// free.
+    fn syscall_buffers_without_memory() {
+        use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
+
+        /// A user address. The calls fail before they use it.
+        const BUFFER: usize = 0x40_0000;
+        const COUNT: usize = 128 << 10;
+
+        let allocator = crate::kernel_allocator();
+        // No interrupt handler allocates while memory is full.
+        let _interrupts = hold_interrupts(IntrLevel::IntrOff);
+        let mut taken = [None; 64];
+        let mut taken_count = 0;
+        let mut frames = 1 << 20;
+        while frames > 0 && taken_count < taken.len() {
+            match allocator.frame_alloc(frames) {
+                Ok(start) => {
+                    taken[taken_count] = Some(start);
+                    taken_count += 1;
+                }
+                Err(_) => frames /= 2,
+            }
+        }
+
+        let write = crate::fs::syscalls::write(1, BUFFER, COUNT);
+        let random = dispatch(&SyscallArgs {
+            number: SYS_GETRANDOM,
+            args: [BUFFER, COUNT, 0, 0, 0, 0],
+        });
+
+        for start in taken.into_iter().flatten() {
+            // SAFETY: The frames came from `frame_alloc`, and nothing uses them.
+            unsafe { allocator.frame_dealloc(start) };
+        }
+        assert_eq!(frames, 0, "memory is full");
+        assert_eq!(write, Err(Errno::ENOMEM));
+        assert_eq!(random, Err(Errno::ENOMEM));
     }
 }

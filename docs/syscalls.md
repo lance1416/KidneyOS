@@ -111,6 +111,10 @@ whole buffer, up to that size, before they transfer anything. So a `count`
 that is larger than the buffer can give `EFAULT`, where Linux gives a short
 result.
 
+The kernel copies the data through a buffer of its own. If it has no memory
+for the buffer, the call gives `ENOMEM`. `spawn` and `execve` read the whole
+program file into such a buffer.
+
 A path ends with a NUL byte, and has at most 4096 bytes with it. A longer path
 gives `ENAMETOOLONG`.
 

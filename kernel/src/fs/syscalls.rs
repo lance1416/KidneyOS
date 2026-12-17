@@ -21,11 +21,11 @@ use crate::system::root_filesystem;
 use crate::threading::process;
 use crate::user_program::syscall::{
     Dirent, Errno, O_CREATE, PROT_EXEC, PROT_READ, PROT_WRITE, SEEK_CUR, SEEK_END, SEEK_SET, Stat,
+    zeroed_buffer,
 };
 use crate::vfs::tempfs::TempFS;
 use alloc::string::String;
 use alloc::sync::Arc;
-use alloc::vec;
 use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
 
 /// The size of the longest path, with its NUL byte (as on Linux).
@@ -98,7 +98,7 @@ pub fn read(fd: usize, buf: usize, count: usize) -> Result<usize, Errno> {
     let buf = UserSlice::<u8>::new(buf, count).truncate(MAX_TRANSFER);
     // A read from a pipe can't be undone.
     buf.check(Access::Write)?;
-    let mut data = vec![0; buf.len()];
+    let mut data = zeroed_buffer(buf.len())?;
     let n = with_file(fd, |file| Ok(fs::read(file, &mut data)?))?;
     copy_to_user(buf, &data[..n])?;
     Ok(n)
@@ -106,7 +106,7 @@ pub fn read(fd: usize, buf: usize, count: usize) -> Result<usize, Errno> {
 
 pub fn write(fd: usize, buf: usize, count: usize) -> Result<usize, Errno> {
     let buf = UserSlice::<u8>::new(buf, count).truncate(MAX_TRANSFER);
-    let mut data = vec![0; buf.len()];
+    let mut data = zeroed_buffer(buf.len())?;
     copy_from_user(&mut data, buf)?;
     with_file(fd, |file| Ok(fs::write(file, &data)?))
 }
@@ -196,7 +196,7 @@ pub fn getdents(fd: usize, output: usize, size: usize) -> Result<usize, Errno> {
     let output = UserSlice::<u8>::new(output, size).truncate(MAX_TRANSFER);
     // The call moves the offset of the directory.
     output.check(Access::Write)?;
-    let mut data = vec![0; output.len()];
+    let mut data = zeroed_buffer(output.len())?;
     let n = with_file(fd, |file| {
         Ok(root_filesystem().lock().getdents(file, &mut data)?)
     })?;
