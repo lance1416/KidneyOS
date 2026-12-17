@@ -21,8 +21,19 @@ pub fn intr_get_level() -> IntrLevel {
     }
 }
 
+/// Enables interrupts.
+///
+/// # Panics
+///
+/// In a debug build, if a `hold_interrupts(IntrLevel::IntrOff)` guard or a
+/// `SpinLockIrq` is held.
 #[inline(always)]
+#[track_caller]
 pub fn intr_enable() {
+    debug_assert!(
+        !mutex_irq::interrupts_held_off(),
+        "enabling interrupts while they are held off"
+    );
     arch::enable_interrupts();
 }
 

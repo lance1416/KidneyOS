@@ -41,6 +41,12 @@ contents of pipes.
 `hold_interrupts(IntrLevel::IntrOff)` does the same for data without a lock,
 such as the kernel heap.
 
+Interrupts stay masked until the last of these guards is dropped, so the
+guards may be dropped in any order. Each thread has its own count of them: a
+thread switch saves it, and restores it when the thread runs again.
+`hold_interrupts(IntrLevel::IntrOn)` panics while the count is not 0, and so
+does `intr_enable` in debug builds.
+
 ### `Mutex`
 
 This lock is a fair spinlock that leaves interrupts enabled.
