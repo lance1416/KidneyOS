@@ -18,16 +18,17 @@ use crate::mem::address_space::Placement;
 use crate::mem::user::{
     Access, UserCStr, UserPtr, UserSlice, copy_from_user, copy_to_user, read_cstr,
 };
-use crate::mem::vma::{MMAP_MIN_ADDR, VMA};
+use crate::mem::vma::{MMAP_MIN_ADDR, VMA, VMAInfo};
 use crate::system::root_filesystem;
 use crate::threading::{current_address_space, process};
 use crate::user_program::syscall::{
-    Dirent, Errno, MAP_FIXED, MAP_PRIVATE, O_CREATE, PROT_EXEC, PROT_READ, PROT_WRITE, SEEK_CUR,
-    SEEK_END, SEEK_SET, Stat, zeroed_buffer,
+    Dirent, Errno, MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, O_CREATE, PROT_EXEC, PROT_READ,
+    PROT_WRITE, SEEK_CUR, SEEK_END, SEEK_SET, Stat, zeroed_buffer,
 };
 use crate::vfs::tempfs::TempFS;
 use alloc::string::String;
 use alloc::sync::Arc;
+use core::ops::Range;
 use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
 
 /// The size of the longest path, with its NUL byte (as on Linux).
@@ -314,17 +315,19 @@ pub fn pipe(fds: usize) -> Result<usize, Errno> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MmapFlags {
     fixed: bool,
+    anonymous: bool,
 }
 
 impl MmapFlags {
     /// Checks the flags of `mmap`. `MAP_PRIVATE` is required: there are no
     /// shared mappings.
     fn parse(flags: i32) -> Result<Self, Errno> {
-        if flags & !(MAP_PRIVATE | MAP_FIXED) != 0 || flags & MAP_PRIVATE == 0 {
+        if flags & !(MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS) != 0 || flags & MAP_PRIVATE == 0 {
             return Err(Errno::EINVAL);
         }
         Ok(Self {
             fixed: flags & MAP_FIXED != 0,
+            anonymous: flags & MAP_ANONYMOUS != 0,
         })
     }
 }
@@ -346,8 +349,9 @@ fn placement(addr: usize, length: usize, flags: MmapFlags) -> Result<Placement, 
     Ok(Placement::Fixed(addr))
 }
 
-/// Maps `length` bytes of the file `fd`, from `offset` on, and returns the
-/// address of the mapping. `addr` is a hint, or the address with `MAP_FIXED`.
+/// Maps `length` bytes of the file `fd`, from `offset` on, or zeroes with
+/// `MAP_ANONYMOUS`, and returns the address of the mapping. `addr` is a hint,
+/// or the address with `MAP_FIXED`.
 pub fn mmap(
     addr: usize,
     length: usize,
@@ -377,9 +381,18 @@ pub fn mmap(
         .filter(|offset| offset.is_multiple_of(PAGE_FRAME_SIZE as u64))
         .ok_or(Errno::EINVAL)?;
     let placement = placement(addr, length, flags)?;
-    let fd = usize::try_from(fd).map_err(|_| Errno::EBADF)?;
     let space = current_address_space();
     let writeable = (prot & PROT_WRITE) != 0;
+    if flags.anonymous {
+        let vma = VMA::new(VMAInfo::Anonymous, length, writeable);
+        // MAP_FIXED can replace a file mapping. Lock order: root file
+        // system, then address space.
+        let mut root = root_filesystem().lock();
+        let (addr, refs) = space.mmap(placement, vma).ok_or(Errno::ENOMEM)?;
+        root.update_file_refs(refs);
+        return Ok(addr);
+    }
+    let fd = usize::try_from(fd).map_err(|_| Errno::EBADF)?;
     with_file(fd, |file| {
         // Lock order: root file system, then address space.
         let mut root = root_filesystem().lock();
@@ -392,7 +405,29 @@ pub fn mmap(
     })
 }
 
-// TODO: munmap
+/// Removes the mappings in the `length` bytes (rounded up to a page) from
+/// `addr`, which is page-aligned. Succeeds if nothing is mapped there.
+pub fn munmap(addr: usize, length: usize) -> Result<(), Errno> {
+    let range = munmap_range(addr, length)?;
+    let space = current_address_space();
+    // Lock order: root file system, then address space.
+    let mut root = root_filesystem().lock();
+    root.update_file_refs(space.unmap(range));
+    Ok(())
+}
+
+/// Checks the arguments of `munmap`, and returns its range of pages.
+fn munmap_range(addr: usize, length: usize) -> Result<Range<usize>, Errno> {
+    if !addr.is_multiple_of(PAGE_FRAME_SIZE) || length == 0 {
+        return Err(Errno::EINVAL);
+    }
+    length
+        .checked_next_multiple_of(PAGE_FRAME_SIZE)
+        .and_then(|length| addr.checked_add(length))
+        .filter(|&end| end <= USER_TOP)
+        .map(|end| addr..end)
+        .ok_or(Errno::EINVAL)
+}
 
 #[cfg(test)]
 mod tests {
@@ -403,15 +438,27 @@ mod tests {
 
     #[test]
     fn mmap_needs_map_private_and_known_flags() {
-        let private = MmapFlags { fixed: false };
-        let fixed = MmapFlags { fixed: true };
-        assert_eq!(MmapFlags::parse(MAP_PRIVATE), Ok(private));
-        assert_eq!(MmapFlags::parse(MAP_PRIVATE | MAP_FIXED), Ok(fixed));
+        let flags = |fixed, anonymous| Ok(MmapFlags { fixed, anonymous });
+        assert_eq!(MmapFlags::parse(MAP_PRIVATE), flags(false, false));
+        assert_eq!(
+            MmapFlags::parse(MAP_PRIVATE | MAP_FIXED),
+            flags(true, false)
+        );
+        assert_eq!(
+            MmapFlags::parse(MAP_PRIVATE | MAP_ANONYMOUS),
+            flags(false, true)
+        );
+        assert_eq!(
+            MmapFlags::parse(MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS),
+            flags(true, true)
+        );
         for flags in [
             0,
             MAP_FIXED,
+            MAP_ANONYMOUS,
             MAP_SHARED,
             MAP_SHARED | MAP_PRIVATE,
+            MAP_SHARED | MAP_ANONYMOUS,
             MAP_PRIVATE | 0x4000,
         ] {
             assert_eq!(MmapFlags::parse(flags), Err(Errno::EINVAL), "{flags:#X}");
@@ -420,7 +467,10 @@ mod tests {
 
     #[test]
     fn a_hint_can_be_any_address() {
-        let hint = MmapFlags { fixed: false };
+        let hint = MmapFlags {
+            fixed: false,
+            anonymous: false,
+        };
         for addr in [0, 1, PAGE + 1, USER_TOP, usize::MAX] {
             assert_eq!(placement(addr, PAGE, hint), Ok(Placement::Hint(addr)));
         }
@@ -428,7 +478,10 @@ mod tests {
 
     #[test]
     fn a_fixed_address_must_be_valid() {
-        let fixed = MmapFlags { fixed: true };
+        let fixed = MmapFlags {
+            fixed: true,
+            anonymous: false,
+        };
         assert_eq!(
             placement(MMAP_MIN_ADDR, PAGE, fixed),
             Ok(Placement::Fixed(MMAP_MIN_ADDR))
@@ -454,5 +507,16 @@ mod tests {
             placement(usize::MAX & !(PAGE - 1), 2 * PAGE, fixed),
             Err(Errno::ENOMEM)
         );
+    }
+
+    #[test]
+    fn munmap_needs_an_aligned_range_in_the_user_half() {
+        assert_eq!(munmap_range(PAGE, 1), Ok(PAGE..2 * PAGE));
+        assert_eq!(munmap_range(0, USER_TOP), Ok(0..USER_TOP));
+        assert_eq!(munmap_range(PAGE + 1, PAGE), Err(Errno::EINVAL));
+        assert_eq!(munmap_range(PAGE, 0), Err(Errno::EINVAL));
+        assert_eq!(munmap_range(USER_TOP - PAGE, 2 * PAGE), Err(Errno::EINVAL));
+        assert_eq!(munmap_range(USER_TOP, PAGE), Err(Errno::EINVAL));
+        assert_eq!(munmap_range(PAGE, usize::MAX), Err(Errno::EINVAL));
     }
 }

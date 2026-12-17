@@ -2,7 +2,7 @@
 
 use crate::fs::syscalls::{
     self, chdir, close, dup, dup2, fstat, ftruncate, getcwd, getdents, link, lseek, mkdir, mmap,
-    mount, open, pipe, read, rename, rmdir, symlink, sync, unlink, unmount, write,
+    mount, munmap, open, pipe, read, rename, rmdir, symlink, sync, unlink, unmount, write,
 };
 use crate::mem::user::{UserPtr, UserSlice, copy_to_user};
 use crate::threading::process::{self, Pid, WaitFor};
@@ -101,6 +101,7 @@ syscalls! {
     Getppid = SYS_GETPPID,
     Symlink = SYS_SYMLINK,
     Mmap = SYS_MMAP,
+    Munmap = SYS_MUNMAP,
     Ftruncate = SYS_FTRUNCATE,
     Fstat = SYS_FSTAT,
     Lseek = SYS_LSEEK,
@@ -221,6 +222,7 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
             arg_i32(arg4),
             arg_i64(arg5),
         ),
+        Syscall::Munmap => munmap(arg0, arg1).map(|()| 0),
         Syscall::Fork | Syscall::Nanosleep => Err(Errno::ENOSYS),
     }
 }

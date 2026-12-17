@@ -69,7 +69,8 @@ works as on Linux.
 | `0x29` | `dup(fd)` | |
 | `0x2a` | `pipe(fds)` | |
 | `0x3f` | `dup2(old_fd, new_fd)` | |
-| `0x5a` | `mmap(addr, length, prot, flags, fd, offset)` | Maps files only. `flags` must include `MAP_PRIVATE`, and can include `MAP_FIXED`; other flags give `EINVAL`. `prot` must include `PROT_READ`. See [`mmap`](#mmap). There is no `munmap`. |
+| `0x5a` | `mmap(addr, length, prot, flags, fd, offset)` | `flags` must include `MAP_PRIVATE`, and can include `MAP_FIXED` and `MAP_ANONYMOUS`; other flags give `EINVAL`. `prot` must include `PROT_READ`. See [`mmap`](#mmap). |
+| `0x5b` | `munmap(addr, length)` | `addr` must be page-aligned, and `length` not zero. Succeeds if nothing is mapped in the range. |
 | `0x5d` | `ftruncate(fd, size)` | |
 | `0x6c` | `fstat(fd, statbuf)` | |
 | `0x8c` | `lseek(fd, offset, whence)` | Has the number of `_llseek`, but takes the offset by value and returns the new offset. |
@@ -104,7 +105,14 @@ The kernel places a mapping as Linux does:
   `MMAP_MIN_ADDR` (else `EPERM`), and the mapping must end in the user half
   (else `ENOMEM`).
 
-Each mapping is private: writes change only the copy of this process.
+With `MAP_ANONYMOUS`, the mapping contains zeroes, and `mmap` ignores `fd`.
+Without it, the mapping contains the file `fd` from `offset` on, which must be
+a multiple of the page size. Each mapping is private: writes change only the
+copy of this process.
+
+`munmap` removes the mappings in a range, also the pages of the program and
+of the stack. The pages leave the TLB before the call returns. A later access
+to the range faults, and a system call that uses it gives `EFAULT`.
 
 ## Pointers to user memory
 
@@ -120,6 +128,9 @@ The kernel copies from and to user memory only with the functions in
 
 A failed check gives `EFAULT`. If the kernel can't map a page, the call gives
 `ENOMEM` (no free memory) or `EIO` (the mapped file can't be read).
+
+Only the thread of a process changes its mappings, and a process has one
+thread. So no page goes away between the check and the copy.
 
 A call transfers at most 128 KiB. `read`, `getdents` and `getrandom` check the
 whole buffer, up to that size, before they transfer anything. So a `count`

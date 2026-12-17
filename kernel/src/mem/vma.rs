@@ -36,8 +36,8 @@ pub enum VMAInfo {
     Stack,
     /// Nothing: an access faults, and no other VMA can be placed there.
     Guard,
-    /// The heap.
-    Heap,
+    /// Anonymous memory, which starts as zeroes.
+    Anonymous,
     /// The loaded segments of the program. The loader maps all of their pages,
     /// so they never fault in.
     Program,
@@ -166,7 +166,7 @@ impl VMAList {
         let (vma_addr, vma) = self.vma_at(page).ok_or(FaultError::NotMapped)?;
         let source = match vma.info.skip(page - vma_addr) {
             VMAInfo::Guard | VMAInfo::Program => return Err(FaultError::NotMapped),
-            VMAInfo::Stack | VMAInfo::Heap => PageSource::Zero,
+            VMAInfo::Stack | VMAInfo::Anonymous => PageSource::Zero,
             VMAInfo::MMap { fs, inode, offset } => PageSource::File { fs, inode, offset },
         };
         Ok(PagePlan {
@@ -298,7 +298,7 @@ mod tests {
 
     fn list() -> VMAList {
         let mut vmas = VMAList::new();
-        assert!(vmas.add_vma(VMA::new(VMAInfo::Heap, 4 * PAGE, true), 0x10_0000));
+        assert!(vmas.add_vma(VMA::new(VMAInfo::Anonymous, 4 * PAGE, true), 0x10_0000));
         assert!(vmas.add_vma(VMA::new(VMAInfo::Guard, PAGE, false), 0x20_0000));
         assert!(vmas.add_vma(VMA::new(file(2 * PAGE), 3 * PAGE, false), 0x30_0000));
         vmas
@@ -326,32 +326,38 @@ mod tests {
     #[test]
     fn add_vma_refuses_overlaps() {
         let mut vmas = list();
-        let heap = || VMA::new(VMAInfo::Heap, 2 * PAGE, true);
+        let anonymous = || VMA::new(VMAInfo::Anonymous, 2 * PAGE, true);
         // Overlapping the start, the end, the inside, or all of a VMA.
-        assert!(!vmas.add_vma(heap(), 0x0F_F000));
-        assert!(!vmas.add_vma(heap(), 0x10_3000));
-        assert!(!vmas.add_vma(heap(), 0x10_1000));
-        assert!(!vmas.add_vma(VMA::new(VMAInfo::Heap, 0x10_0000, true), 0x0F_0000));
+        assert!(!vmas.add_vma(anonymous(), 0x0F_F000));
+        assert!(!vmas.add_vma(anonymous(), 0x10_3000));
+        assert!(!vmas.add_vma(anonymous(), 0x10_1000));
+        assert!(!vmas.add_vma(VMA::new(VMAInfo::Anonymous, 0x10_0000, true), 0x0F_0000));
         // Right before and right after are fine.
-        assert!(vmas.add_vma(heap(), 0x0F_E000));
-        assert!(vmas.add_vma(heap(), 0x10_4000));
+        assert!(vmas.add_vma(anonymous(), 0x0F_E000));
+        assert!(vmas.add_vma(anonymous(), 0x10_4000));
         assert_eq!(vmas.iter().count(), 5);
     }
 
     #[test]
     fn add_vma_refuses_bad_ranges() {
         let mut vmas = VMAList::new();
-        assert!(!vmas.add_vma(VMA::new(VMAInfo::Heap, 2 * PAGE, true), USER_TOP - PAGE));
-        assert!(!vmas.add_vma(VMA::new(VMAInfo::Heap, usize::MAX - PAGE, true), 2 * PAGE));
-        assert!(!vmas.add_vma(VMA::new(VMAInfo::Heap, 0, true), PAGE));
-        assert!(vmas.add_vma(VMA::new(VMAInfo::Heap, PAGE, true), USER_TOP - PAGE));
+        assert!(!vmas.add_vma(
+            VMA::new(VMAInfo::Anonymous, 2 * PAGE, true),
+            USER_TOP - PAGE
+        ));
+        assert!(!vmas.add_vma(
+            VMA::new(VMAInfo::Anonymous, usize::MAX - PAGE, true),
+            2 * PAGE
+        ));
+        assert!(!vmas.add_vma(VMA::new(VMAInfo::Anonymous, 0, true), PAGE));
+        assert!(vmas.add_vma(VMA::new(VMAInfo::Anonymous, PAGE, true), USER_TOP - PAGE));
         assert_eq!(vmas.iter().count(), 1);
     }
 
     #[test]
     #[should_panic]
     fn add_vma_needs_an_aligned_address() {
-        let _ = VMAList::new().add_vma(VMA::new(VMAInfo::Heap, PAGE, true), 0x1234);
+        let _ = VMAList::new().add_vma(VMA::new(VMAInfo::Anonymous, PAGE, true), 0x1234);
     }
 
     #[test]
@@ -422,8 +428,11 @@ mod tests {
     #[test]
     fn find_free_takes_the_highest_gap_that_fits() {
         let mut vmas = VMAList::new();
-        assert!(vmas.add_vma(VMA::new(VMAInfo::Heap, PAGE, true), USER_TOP - PAGE));
-        assert!(vmas.add_vma(VMA::new(VMAInfo::Heap, PAGE, true), USER_TOP - 3 * PAGE));
+        assert!(vmas.add_vma(VMA::new(VMAInfo::Anonymous, PAGE, true), USER_TOP - PAGE));
+        assert!(vmas.add_vma(
+            VMA::new(VMAInfo::Anonymous, PAGE, true),
+            USER_TOP - 3 * PAGE
+        ));
         // The one-page gap between them.
         assert_eq!(vmas.place(0, PAGE), Some(USER_TOP - 2 * PAGE));
         // Two pages fit only below the lower one.
@@ -469,7 +478,7 @@ mod tests {
         assert_eq!(
             layout(&vmas),
             [
-                (0x10_1000, 3 * PAGE, VMAInfo::Heap),
+                (0x10_1000, 3 * PAGE, VMAInfo::Anonymous),
                 (0x20_0000, PAGE, VMAInfo::Guard),
                 (0x30_1000, PAGE, file(3 * PAGE)),
             ]
@@ -491,8 +500,8 @@ mod tests {
         assert_eq!(
             layout(&vmas),
             [
-                (0x10_0000, PAGE, VMAInfo::Heap),
-                (0x10_3000, PAGE, VMAInfo::Heap),
+                (0x10_0000, PAGE, VMAInfo::Anonymous),
+                (0x10_3000, PAGE, VMAInfo::Anonymous),
                 (0x20_0000, PAGE, VMAInfo::Guard),
                 (0x30_0000, PAGE, file(2 * PAGE)),
                 (0x30_2000, PAGE, file(4 * PAGE)),
@@ -501,7 +510,7 @@ mod tests {
         assert!(vmas.vma_at(0x30_1000).is_none());
         assert!(
             vmas.iter()
-                .all(|(_, vma)| vma.writeable() == (*vma.info() == VMAInfo::Heap))
+                .all(|(_, vma)| vma.writeable() == (*vma.info() == VMAInfo::Anonymous))
         );
     }
 }

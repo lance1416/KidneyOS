@@ -66,6 +66,8 @@
 
 #define SYS_MMAP 90
 
+#define SYS_MUNMAP 91
+
 #define SYS_FTRUNCATE 93
 
 #define SYS_FSTAT 108
@@ -127,6 +129,11 @@
  * Map at the address, in place of what is there.
  */
 #define MAP_FIXED 16
+
+/**
+ * Map zeroes instead of a file. `mmap` ignores `fd`.
+ */
+#define MAP_ANONYMOUS 32
 
 /**
  * An error number, with the value that Linux uses. A system call that fails
@@ -427,9 +434,16 @@ int32_t getrandom(int8_t *buf, uintptr_t size, uintptr_t flags);
 
 /**
  * Maps `length` bytes of the file `fd` from `offset` on, which is a
- * multiple of the page size, and returns the address. `flags` must have
- * `MAP_PRIVATE`. `addr` is a hint, or with `MAP_FIXED` the address.
+ * multiple of the page size, or zeroes with `MAP_ANONYMOUS`, and returns
+ * the address. `flags` must have `MAP_PRIVATE`. `addr` is a hint, or with
+ * `MAP_FIXED` the address.
  */
 void *mmap(void *addr, uintptr_t length, int32_t prot, int32_t flags, int32_t fd, int64_t offset);
+
+/**
+ * Removes the mappings of the pages from `addr`, which is page-aligned,
+ * to `addr + length`.
+ */
+int32_t munmap(void *addr, uintptr_t length);
 
 #endif  /* KIDNEYOS_SYSCALLS_H */

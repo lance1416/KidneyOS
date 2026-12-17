@@ -314,8 +314,8 @@ mod tests {
 
     const PAGE: usize = PAGE_FRAME_SIZE;
 
-    fn heap(pages: usize) -> VMA {
-        VMA::new(VMAInfo::Heap, pages * PAGE, true)
+    fn anonymous(pages: usize) -> VMA {
+        VMA::new(VMAInfo::Anonymous, pages * PAGE, true)
     }
 
     impl Mappings {
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn faults_fill_pages_from_their_vma() {
         let mut space = Mappings::new().expect("memory");
-        assert!(space.vmas.add_vma(heap(2), 0x40_0000));
+        assert!(space.vmas.add_vma(anonymous(2), 0x40_0000));
         assert!(!space.user_can_access(0x40_1000, true));
         assert_eq!(space.fault(0x40_1234), Ok(()));
         assert!(space.user_can_access(0x40_1000, true));
@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn a_fault_starts_again_if_the_vma_changed() {
         let mut space = Mappings::new().expect("memory");
-        assert!(space.vmas.add_vma(heap(1), 0x40_0000));
+        assert!(space.vmas.add_vma(anonymous(1), 0x40_0000));
         let plan = space.fault_plan(0x40_0000).unwrap().unwrap();
         let _ = space.vmas.remove_range(0x40_0000..0x40_1000);
         let frame = Frame::new_zeroed().expect("memory");
@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn unmap_removes_pages_and_vmas() {
         let mut space = Mappings::new().expect("memory");
-        assert!(space.vmas.add_vma(heap(3), 0x40_0000));
+        assert!(space.vmas.add_vma(anonymous(3), 0x40_0000));
         for page in 0..3 {
             assert_eq!(space.fault(0x40_0000 + page * PAGE), Ok(()));
         }
@@ -377,14 +377,17 @@ mod tests {
         assert!(space.user_can_access(0x40_2000, true));
         assert_eq!(space.unmap(0..USER_TOP, false), FileRefs::default());
         assert!(!space.user_can_access(0x40_0000, false));
-        assert!(space.vmas.add_vma(heap(3), 0x40_0000), "the range is free");
+        assert!(
+            space.vmas.add_vma(anonymous(3), 0x40_0000),
+            "the range is free"
+        );
     }
 
     #[test]
     fn a_fixed_mapping_replaces_what_is_there() {
         let mut space = Mappings::new().expect("memory");
         assert_eq!(
-            space.mmap(Placement::Hint(0x40_0000), heap(3), false),
+            space.mmap(Placement::Hint(0x40_0000), anonymous(3), false),
             Some((0x40_0000, FileRefs::default()))
         );
         for page in 0..3 {
@@ -416,7 +419,7 @@ mod tests {
         assert_eq!(refs.added, [(1, 2)]);
         // Replacing a file mapping drops its reference.
         let (_, refs) = space
-            .mmap(Placement::Fixed(0x40_1000), heap(1), false)
+            .mmap(Placement::Fixed(0x40_1000), anonymous(1), false)
             .expect("placed");
         assert_eq!(
             refs,
@@ -436,7 +439,7 @@ mod tests {
             space.map_frame(0x40_0000, frame(), flags),
             Err(MapError::NoVma)
         );
-        assert!(space.vmas.add_vma(heap(1), 0x40_0000));
+        assert!(space.vmas.add_vma(anonymous(1), 0x40_0000));
         assert_eq!(space.map_frame(0x40_0000, frame(), flags), Ok(()));
         assert_eq!(
             space.map_frame(0x40_0000, frame(), flags),

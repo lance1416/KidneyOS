@@ -273,6 +273,7 @@ pub const SYS_DUP2: usize = 0x3F;
 pub const SYS_GETPPID: usize = 0x40;
 pub const SYS_SYMLINK: usize = 0x53;
 pub const SYS_MMAP: usize = 0x5a;
+pub const SYS_MUNMAP: usize = 0x5b;
 pub const SYS_FTRUNCATE: usize = 0x5d;
 pub const SYS_FSTAT: usize = 0x6c;
 /// Passes the offset by value, unlike `_llseek` of i386 Linux.
@@ -305,3 +306,5 @@ pub const MAP_SHARED: i32 = 0x01;
 pub const MAP_PRIVATE: i32 = 0x02;
 /// Map at the address, in place of what is there.
 pub const MAP_FIXED: i32 = 0x10;
+/// Map zeroes instead of a file. `mmap` ignores `fd`.
+pub const MAP_ANONYMOUS: i32 = 0x20;

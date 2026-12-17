@@ -151,7 +151,7 @@ mod stubs {
         Dirent, Pid, SYS_CHDIR, SYS_CLOCK_GETTIME, SYS_CLOSE, SYS_DUP, SYS_DUP2, SYS_EXECVE,
         SYS_FORK, SYS_FRAMES_IN_USE, SYS_FSTAT, SYS_FTRUNCATE, SYS_GETCWD, SYS_GETDENTS,
         SYS_GETPID, SYS_GETPPID, SYS_GETRANDOM, SYS_LINK, SYS_LSEEK, SYS_MKDIR, SYS_MMAP,
-        SYS_MOUNT, SYS_NANOSLEEP, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_RENAME, SYS_RMDIR,
+        SYS_MOUNT, SYS_MUNMAP, SYS_NANOSLEEP, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_RENAME, SYS_RMDIR,
         SYS_SCHED_YIELD, SYS_SPAWN, SYS_SYMLINK, SYS_SYNC, SYS_UNLINK, SYS_UNMOUNT, SYS_WAITPID,
         SYS_WRITE, Stat, Timespec,
     };
@@ -453,8 +453,9 @@ mod stubs {
     }
 
     /// Maps `length` bytes of the file `fd` from `offset` on, which is a
-    /// multiple of the page size, and returns the address. `flags` must have
-    /// `MAP_PRIVATE`. `addr` is a hint, or with `MAP_FIXED` the address.
+    /// multiple of the page size, or zeroes with `MAP_ANONYMOUS`, and returns
+    /// the address. `flags` must have `MAP_PRIVATE`. `addr` is a hint, or with
+    /// `MAP_FIXED` the address.
     #[unsafe(no_mangle)]
     pub extern "C" fn mmap(
         addr: *mut c_void,
@@ -480,6 +481,14 @@ mod stubs {
             )
         };
         result as *mut c_void
+    }
+
+    /// Removes the mappings of the pages from `addr`, which is page-aligned,
+    /// to `addr + length`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn munmap(addr: *mut c_void, length: usize) -> i32 {
+        // SAFETY: The caller gives up the memory. An access to it faults.
+        result_i32(unsafe { syscall2(SYS_MUNMAP, addr as usize, length) })
     }
 }
 

@@ -70,6 +70,8 @@ and changes them together under one lock:
   tables, so any address space can be loaded.
 - `map_frame` maps a `Frame` (`mem/frame.rs`), which owns a zeroed physical
   frame until the page owns it. The page frees the frame when it is unmapped.
+- `mmap` adds a VMA at a free address, or with `MAP_FIXED` in place of the
+  mappings that were there.
 - `fault` maps the page of an address from the VMA that covers it.
 - `unmap` removes the VMAs and the pages of a range, and flushes the pages
   from the TLB if the address space is loaded.
@@ -89,6 +91,7 @@ access, according to the VMA that covers them:
 | --- | --- |
 | `Stack` | Zeroes. The stack is 16 MiB and ends at `USER_STACK_TOP_VIRT`. |
 | `Guard` | None: an access is an error. One guard page is below the stack. |
+| `Anonymous` | Zeroes. `mmap` with `MAP_ANONYMOUS` adds it. |
 | `Program` | None: the loader maps all of its pages. |
 | `MMap` | The bytes of the mapped file, and zeroes after its end. Each mapping has its own copy, so writes don't change the file. |
 
