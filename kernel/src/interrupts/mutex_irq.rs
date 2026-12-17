@@ -70,14 +70,16 @@ impl<T> SpinLockIrq<T> {
 
 impl<T: ?Sized> SpinLockIrq<T> {
     /// Takes the lock, and masks interrupts while it is held.
+    ///
+    /// # Panics
+    ///
+    /// If the lock is held. On one CPU, the holder has interrupts masked, so
+    /// it can't release the lock while another thread waits.
     #[inline(always)]
+    #[track_caller]
     pub fn lock(&self) -> SpinLockIrqGuard<'_, T> {
-        loop {
-            if let Some(guard) = self.try_lock() {
-                return guard;
-            }
-            core::hint::spin_loop();
-        }
+        self.try_lock()
+            .expect("taking a SpinLockIrq that is already held")
     }
 
     /// Takes the lock if it is free, and masks interrupts while it is held.
@@ -120,6 +122,22 @@ impl<T: ?Sized> Deref for SpinLockIrqGuard<'_, T> {
 impl<T: ?Sized> DerefMut for SpinLockIrqGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         &mut self.guard
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SpinLockIrq;
+
+    #[test]
+    #[should_panic(expected = "already held")]
+    fn second_lock_panics() {
+        let lock = SpinLockIrq::new(());
+        // The inner lock, which leaves interrupts alone: the host tests can't
+        // mask them.
+        let _held = lock.lock.lock();
+        // Returns before it masks interrupts.
+        let _again = lock.lock();
     }
 }
 

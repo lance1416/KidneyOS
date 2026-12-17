@@ -24,7 +24,7 @@ and in the scope of a `hold_interrupts(IntrLevel::IntrOff)` guard.
 
 | Lock | Code | A thread that waits | Allowed in interrupt handlers |
 | --- | --- | --- | --- |
-| `SpinLockIrq` | `interrupts/mutex_irq.rs` | Can't happen: the holder runs with interrupts masked | Yes |
+| `SpinLockIrq` | `interrupts/mutex_irq.rs` | Panics: the holder runs with interrupts masked, so it can't release the lock | Yes |
 | `Mutex` | `sync/mutex.rs` | Spins | No |
 | `SleepMutex`, `RwLock`, `Semaphore`, `WaitQueue` | `sync/` | Sleeps | No, except `wake_one` and `wake_all` |
 
@@ -36,7 +36,7 @@ contents of pipes.
 
 - Keep the section short.
 - Don't sleep while you hold it.
-- Don't take the same lock twice: that is a deadlock.
+- Don't take the same lock twice: the kernel panics.
 
 `hold_interrupts(IntrLevel::IntrOff)` does the same for data without a lock,
 such as the kernel heap.
