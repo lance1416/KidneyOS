@@ -123,13 +123,13 @@ gives `ENAMETOOLONG`.
 If the CPU has SMAP, a kernel access to a user page is a page fault, unless
 the AC flag is set. These rules apply to kernel code:
 
-- Only `read_bytes` and `write_bytes` of `CurrentAddressSpace` (`mem/user.rs`)
+- Only `read_bytes` and `write_bytes` of `CurrentUserMemory` (`mem/user.rs`)
   may set AC, with the `UserAccess` guard, for one copy.
 - AC must be clear at a thread switch, because the switch doesn't save it.
 
 The interrupt and system call entries clear AC. Code that prepares the memory
-of a program, such as the ELF loader, writes it through the direct map, to
-which SMAP doesn't apply.
+of a program, such as the ELF loader, writes to a `Frame` before it maps the
+frame. It uses the direct map, to which SMAP doesn't apply.
 
 ## The kernel entries
 

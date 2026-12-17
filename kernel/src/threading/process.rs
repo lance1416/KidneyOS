@@ -12,8 +12,7 @@ use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::{Cwd, OpenFile};
 use crate::fs::put_file;
 use crate::interrupts::mutex_irq::SpinLockIrq;
-use crate::mem::vma::VMAList;
-use crate::paging::PageManager;
+use crate::mem::address_space::AddressSpace;
 use crate::sync::mutex::Mutex;
 use crate::sync::wait_queue::WaitQueue;
 use crate::system::{root_filesystem, threads};
@@ -29,42 +28,11 @@ pub type AtomicTid = AtomicU16;
 /// The pid of the kernel process, which is init.
 pub const INIT_PID: Pid = 1;
 
-/// The page tables of a process. The threads of the process hold it too, so it
-/// is freed after the last of them.
-pub struct AddressSpace {
-    page_manager: SpinLockIrq<PageManager>,
-}
-
-// SAFETY: The page manager owns its page tables and frames like a `Box`, and the
-// lock makes sharing it safe.
-unsafe impl Send for AddressSpace {}
-// SAFETY: See above.
-unsafe impl Sync for AddressSpace {}
-
-impl core::fmt::Debug for AddressSpace {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("AddressSpace").finish_non_exhaustive()
-    }
-}
-
-impl AddressSpace {
-    pub fn new(page_manager: PageManager) -> Self {
-        Self {
-            page_manager: SpinLockIrq::new(page_manager),
-        }
-    }
-
-    /// Locks the page tables, and masks interrupts meanwhile.
-    pub fn lock(&self) -> crate::interrupts::mutex_irq::SpinLockIrqGuard<'_, PageManager> {
-        self.page_manager.lock()
-    }
-}
-
 /// The resources of a process (see [`Process::pcb`]).
 pub struct ProcessControlBlock {
     pub cwd: Cwd,
-    pub vmas: VMAList,
     pub fds: FdTable<OpenFile>,
+    /// The memory of the process. Its thread holds the same address space.
     /// `None` once the process has exited.
     pub address_space: Option<Arc<AddressSpace>>,
 }
@@ -107,7 +75,6 @@ impl Process {
                     dir: (0, 0),
                     path: "/".into(),
                 },
-                vmas: VMAList::new(),
                 fds: FdTable::new(),
                 address_space: None,
             },
@@ -125,7 +92,6 @@ impl ProcessControlBlock {
     pub fn take_resources(&mut self) -> ReleasedResources {
         ReleasedResources {
             files: self.fds.take_all(),
-            vmas: core::mem::take(&mut self.vmas),
             cwd: self.cwd.clone(),
             address_space: self.address_space.take(),
         }
@@ -135,22 +101,23 @@ impl ProcessControlBlock {
 /// The resources of a process that exits. Call [`release`](Self::release).
 pub struct ReleasedResources {
     pub files: Vec<Arc<OpenFile>>,
-    pub vmas: VMAList,
     pub cwd: Cwd,
     pub address_space: Option<Arc<AddressSpace>>,
 }
 
 impl ReleasedResources {
-    /// Closes the files and releases the references to the working directory,
-    /// the mapped files and the address space. Takes the root file system lock,
-    /// so the caller must hold no lock.
+    /// Closes the files, unmaps the memory, and releases the references to the
+    /// working directory and the address space. Takes the root file system
+    /// lock, so the caller must hold no lock.
     pub fn release(self) {
         for file in self.files {
             // Nothing can handle a close error.
             let _ = put_file(file);
         }
         let mut root = root_filesystem().lock();
-        root.release_vmas(&self.vmas);
+        if let Some(space) = &self.address_space {
+            root.update_file_refs(space.unmap_all());
+        }
         root.release_cwd(self.cwd);
         drop(root);
         drop(self.address_space);

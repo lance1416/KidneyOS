@@ -62,10 +62,24 @@ page.
 
 ## Process memory
 
-Each process has its own page tables (`AddressSpace`) and a list of virtual
-memory areas (`VMAList`, in `mem/vma.rs`). `spawn` and `execve` map the
-segments of the program when they load it. The other pages are mapped on the
-first access, according to the VMA that covers them:
+Each process has an `AddressSpace` (`mem/address_space.rs`). It owns the page
+tables of the process and its virtual memory areas (VMAs, in `mem/vma.rs`),
+and changes them together under one lock:
+
+- `new` makes page tables that share the kernel half of the kernel's page
+  tables, so any address space can be loaded.
+- `map_frame` maps a `Frame` (`mem/frame.rs`), which owns a zeroed physical
+  frame until the page owns it. The page frees the frame when it is unmapped.
+- `fault` maps the page of an address from the VMA that covers it.
+- `unmap` removes the VMAs and the pages of a range, and flushes the pages
+  from the TLB if the address space is loaded.
+
+The process and its thread hold the same address space. `execve` replaces it
+for both under the PCB lock, and exit unmaps all of it.
+
+The ELF loader (`user_program/loader.rs`) fills the frames of the program's
+segments, and maps them in a new address space with a stack. The other pages
+are mapped on the first access, according to the VMA that covers them:
 
 | VMA | Contents of a new page |
 | --- | --- |

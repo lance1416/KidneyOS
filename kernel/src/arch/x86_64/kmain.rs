@@ -12,7 +12,7 @@ use crate::{
     drivers::input::keyboard::atkbd,
     interrupts::{IntrLevel, mutex_irq::hold_interrupts, pic, timer},
     kernel_allocator, ktest,
-    paging::{PageManager, PageManagerDefault},
+    mem::address_space::AddressSpace,
     start_kernel,
     threading::thread_functions::ThreadFunction,
     user_program::time,
@@ -125,10 +125,8 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     unsafe { kernel_allocator().init(to_usize(heap.start)..to_usize(heap.end)) };
 
     // The address space of the kernel threads: only the kernel half.
-    let page_manager = PageManager::default();
-    // SAFETY: It has the kernel half of the loaded page tables, and nothing in
-    // use is in the user half.
-    unsafe { page_manager.load() };
+    let kernel_space = AddressSpace::new().expect("memory for the kernel's address space");
+    kernel_space.load();
 
     println!("Setting up PIT");
     // SAFETY: Interrupts are disabled until the threads start, and the IDT
@@ -149,7 +147,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         Some("stackoverflow") => &[crate::threading::kernel_stack::stack_overflow_test],
         _ => &[preemption_test, preemption_test],
     };
-    start_kernel(page_manager, INIT_PROGRAMS, kernel_threads)
+    start_kernel(kernel_space, INIT_PROGRAMS, kernel_threads)
 }
 
 /// Enables x87 and SSE for user programs.

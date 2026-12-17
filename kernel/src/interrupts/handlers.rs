@@ -1,6 +1,6 @@
 //! Handlers for page faults and for exceptions in user mode.
 use crate::interrupts::{intr_disable, intr_enable};
-use crate::mem::vma::fault_in_user_page;
+use crate::mem::address_space::fault_in_user_page;
 use crate::threading::process_functions::kill_process;
 
 /// Bit 0 of a page fault's error code: the page is present, so the access

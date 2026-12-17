@@ -13,12 +13,14 @@ pub mod thread_sleep;
 
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::OpenFile;
+use crate::mem::address_space::AddressSpace;
 use crate::rush::rush_core::rush_loop;
 use crate::system::{processes, root_filesystem, threads};
-use crate::threading::process::{AddressSpace, INIT_PID, Process, Tid};
+use crate::threading::process::{INIT_PID, Process, Tid};
 use crate::threading::process_functions::start_user_process;
 use crate::threading::scheduling::Scheduler;
 use crate::user_program::elf::Elf;
+use crate::user_program::loader::load_program;
 use crate::{
     interrupts::{IntrLevel, intr_enable, intr_get_level, mutex_irq::SpinLockIrq},
     threading::scheduling::create_scheduler,
@@ -82,8 +84,7 @@ pub fn thread_system_start(
 
     for init_elf in init_elfs {
         let elf = Elf::parse_bytes(init_elf).expect("failed to parse provided elf file");
-        let image = ThreadControlBlock::load_program(&elf)
-            .expect("Failed to parse Elf for initial program.");
+        let image = load_program(&elf).expect("Failed to parse Elf for initial program.");
         let cwd = root_filesystem()
             .lock()
             .root_cwd()

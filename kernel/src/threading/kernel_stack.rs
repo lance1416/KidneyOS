@@ -168,7 +168,7 @@ mod ktests {
     use super::{KERNEL_STACK_FRAMES, KERNEL_STACK_SIZE, KernelStack, OutOfMemory, slot_start};
     use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
     use crate::kernel_allocator;
-    use crate::paging::{PageManager, PageManagerDefault};
+    use crate::mem::address_space::AddressSpace;
     use crate::system::processes;
     use crate::threading::thread_control_block::{ThreadControlBlock, ThreadCreateError};
     use crate::threading::{current_address_space, process};
@@ -177,7 +177,7 @@ mod ktests {
     use kidneyos_shared::println;
 
     /// Checks that `pages` maps the stack to its frames, and not its guard page.
-    fn assert_mapped(pages: &PageManager, stack: &KernelStack) {
+    fn assert_mapped(pages: &AddressSpace, stack: &KernelStack) {
         let bottom = stack.bottom().as_ptr() as usize;
         let frames = stack.frames.as_ptr() as usize - PHYS_MAP_OFFSET;
         for index in 0..KERNEL_STACK_FRAMES {
@@ -198,9 +198,9 @@ mod ktests {
         /// before it, above an unmapped guard page. Dropping it unmaps and frees
         /// it.
         fn a_kernel_stack_is_in_every_address_space() {
-            let older = PageManager::default();
+            let older = AddressSpace::new().expect("memory");
             let stack = KernelStack::new().expect("memory for a stack");
-            let newer = PageManager::default();
+            let newer = AddressSpace::new().expect("memory");
             let frames_in_use = kernel_allocator().frames_in_use();
             let bottom = stack.bottom().as_ptr() as usize;
             assert_eq!(bottom, slot_start(stack.slot) + PAGE_FRAME_SIZE);

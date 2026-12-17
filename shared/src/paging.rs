@@ -201,11 +201,8 @@ fn allocate_table(alloc: &impl Allocator) -> Result<NonNull<PageTable>, AllocErr
     Ok(table)
 }
 
-/// The page tables of one address space.
-///
-/// `alloc` allocates them. The table at physical address `p` must be accessible
-/// at `p + phys_to_alloc_addr_offset`, which is also the address that `alloc`
-/// returns for it.
+/// The page tables of one address space. `alloc` allocates them (see
+/// [`new_in`](Self::new_in)).
 #[derive(Debug)]
 pub struct PageManager<A: Allocator> {
     root: NonNull<PageTable>,
@@ -217,7 +214,15 @@ pub struct PageManager<A: Allocator> {
 }
 
 impl<A: Allocator> PageManager<A> {
-    pub fn new_in(alloc: A, phys_to_alloc_addr_offset: usize) -> Result<Self, AllocError> {
+    /// Allocates an empty PML4.
+    ///
+    /// # Safety
+    ///
+    /// For each block that `alloc` returns, the physical address of the block
+    /// must be its address minus `phys_to_alloc_addr_offset`, and the block
+    /// must stay accessible at its address. Page tables that are never loaded
+    /// can use any offset, if they only map numbers.
+    pub unsafe fn new_in(alloc: A, phys_to_alloc_addr_offset: usize) -> Result<Self, AllocError> {
         let root = allocate_table(&alloc)?;
         Ok(Self {
             root,
@@ -227,12 +232,18 @@ impl<A: Allocator> PageManager<A> {
         })
     }
 
-    pub fn from_mapping_ranges_in<R: IntoIterator<Item = MappingRange>>(
+    /// Like [`new_in`](Self::new_in), with `mapping_ranges` mapped.
+    ///
+    /// # Safety
+    ///
+    /// As for [`new_in`](Self::new_in).
+    pub unsafe fn from_mapping_ranges_in<R: IntoIterator<Item = MappingRange>>(
         mapping_ranges: R,
         alloc: A,
         phys_to_alloc_addr_offset: usize,
     ) -> Result<Self, AllocError> {
-        let mut res = Self::new_in(alloc, phys_to_alloc_addr_offset)?;
+        // SAFETY: Per the caller.
+        let mut res = unsafe { Self::new_in(alloc, phys_to_alloc_addr_offset) }?;
         for range in mapping_ranges {
             // SAFETY: `res` isn't loaded.
             unsafe {
@@ -661,6 +672,39 @@ impl<A: Allocator> PageManager<A> {
         true
     }
 
+    /// Returns the lowest address in `range` that a 4 KiB page maps, without a
+    /// look at the parts of `range` whose page tables don't exist.
+    ///
+    /// # Panics
+    ///
+    /// If a huge page maps a part of `range`.
+    pub fn next_mapped(&self, range: core::ops::Range<u64>) -> Option<u64> {
+        // The sizes that a PML4, PDPT, PD and PT entry cover.
+        const COVERS: [u64; 4] = [1 << 39, 1 << 30, HUGE_PAGE_SIZE, PAGE_SIZE];
+        let mut addr = range.start - range.start % PAGE_SIZE;
+        'addresses: while addr < range.end && is_canonical(addr) {
+            let mut table = self.root;
+            for (level, index) in indices(addr).into_iter().enumerate() {
+                // SAFETY: Only this PageManager accesses its page tables.
+                let entry = unsafe { (*table.as_ptr()).0[index] };
+                if !entry.present() {
+                    let covers = COVERS[level];
+                    addr = (addr - addr % covers).checked_add(covers)?;
+                    continue 'addresses;
+                }
+                if level == 3 {
+                    return Some(addr);
+                }
+                assert!(
+                    !entry.huge(),
+                    "virtual address {addr:#X} is mapped by a huge page"
+                );
+                table = self.table_at(entry.addr());
+            }
+        }
+        None
+    }
+
     /// Returns whether `pointer` is mapped.
     pub fn is_mapped(&self, pointer: impl Address) -> bool {
         self.can_access(pointer, false, false)
@@ -860,7 +904,18 @@ mod tests {
     // The offset is 0, so the tables are ordinary heap memory. The mapped
     // addresses are only numbers.
     fn page_manager() -> PageManager<Global> {
-        PageManager::new_in(Global, 0).expect("memory")
+        // SAFETY: These page tables are never loaded.
+        unsafe { PageManager::new_in(Global, 0) }.expect("memory")
+    }
+
+    fn counting(live: &std::cell::Cell<usize>) -> PageManager<CountingAllocator<'_>> {
+        // SAFETY: These page tables are never loaded.
+        unsafe { PageManager::new_in(CountingAllocator(live), 0) }.expect("memory")
+    }
+
+    fn limited(allocations: usize) -> Result<PageManager<LimitedAllocator>, AllocError> {
+        // SAFETY: These page tables are never loaded.
+        unsafe { PageManager::new_in(LimitedAllocator(std::cell::Cell::new(allocations)), 0) }
     }
 
     fn rw(user: bool) -> PageFlags {
@@ -1107,28 +1162,31 @@ mod tests {
 
     #[test]
     fn from_mapping_ranges() {
-        let pm = PageManager::from_mapping_ranges_in(
-            [
-                MappingRange {
-                    phys_start: 0x10_0000_u64,
-                    virt_start: KERNEL_HALF + 0x10_0000_u64,
-                    len: 0x2000_u64,
-                    write: false,
-                    user: false,
-                    exec: true,
-                },
-                MappingRange {
-                    phys_start: 0,
-                    virt_start: 0x4000_0000_u64,
-                    len: 4 * MB,
-                    write: true,
-                    user: false,
-                    exec: false,
-                },
-            ],
-            Global,
-            0,
-        )
+        // SAFETY: These page tables are never loaded.
+        let pm = unsafe {
+            PageManager::from_mapping_ranges_in(
+                [
+                    MappingRange {
+                        phys_start: 0x10_0000_u64,
+                        virt_start: KERNEL_HALF + 0x10_0000_u64,
+                        len: 0x2000_u64,
+                        write: false,
+                        user: false,
+                        exec: true,
+                    },
+                    MappingRange {
+                        phys_start: 0,
+                        virt_start: 0x4000_0000_u64,
+                        len: 4 * MB,
+                        write: true,
+                        user: false,
+                        exec: false,
+                    },
+                ],
+                Global,
+                0,
+            )
+        }
         .expect("memory");
         assert!(
             pm.translate(KERNEL_HALF + 0x10_1000_u64)
@@ -1240,22 +1298,18 @@ mod tests {
     #[test]
     fn mapping_without_memory_fails() {
         // The PML4 and the PDPT.
-        let mut pm =
-            PageManager::new_in(LimitedAllocator(std::cell::Cell::new(2)), 0).expect("memory");
+        let mut pm = limited(2).expect("memory");
         // SAFETY: Only numbers are mapped here: these page tables are never loaded.
         let result = unsafe { pm.map(0x1000_u64, 0x40_0000_u64, true, true) };
-        assert_eq!(result, Err(core::alloc::AllocError));
+        assert_eq!(result, Err(AllocError));
         assert!(!pm.is_mapped(0x40_0000_u64));
-        assert_eq!(
-            PageManager::new_in(LimitedAllocator(std::cell::Cell::new(0)), 0).err(),
-            Some(core::alloc::AllocError)
-        );
+        assert_eq!(limited(0).err(), Some(AllocError));
     }
 
     #[test]
     fn unmap_frees_owned_frames_only() {
         let live = std::cell::Cell::new(0);
-        let mut pm = PageManager::new_in(CountingAllocator(&live), 0).expect("memory");
+        let mut pm = counting(&live);
         let tables = live.get();
 
         owned_page(&mut pm, 0x40_0000);
@@ -1290,7 +1344,7 @@ mod tests {
     #[test]
     fn protect_keeps_the_frame_and_its_owner() {
         let live = std::cell::Cell::new(0);
-        let mut pm = PageManager::new_in(CountingAllocator(&live), 0).expect("memory");
+        let mut pm = counting(&live);
         owned_page(&mut pm, 0x40_0000);
         let before = pm.translate(0x40_0000_u64).expect("mapped");
         let flags = PageFlags::w_xor_x(false, true);
@@ -1338,10 +1392,38 @@ mod tests {
     }
 
     #[test]
+    fn next_mapped_skips_missing_tables() {
+        let mut pm = page_manager();
+        assert_eq!(pm.next_mapped(0..USER_TOP), None);
+        // SAFETY: Only numbers are mapped here: these page tables are never loaded.
+        unsafe {
+            pm.map(0x1000_u64, 0x40_3000_u64, true, true)
+                .expect("memory");
+            pm.map(0x1000_u64, 0x7F_0000_0000_u64, true, true)
+                .expect("memory");
+            pm.map(0x1000_u64, USER_TOP - PAGE_SIZE, true, true)
+                .expect("memory");
+        }
+        assert_eq!(pm.next_mapped(0..USER_TOP), Some(0x40_3000));
+        assert_eq!(pm.next_mapped(0x40_3FFF..USER_TOP), Some(0x40_3000));
+        assert_eq!(pm.next_mapped(0x40_4000..USER_TOP), Some(0x7F_0000_0000));
+        assert_eq!(pm.next_mapped(0x40_4000..0x7F_0000_0000), None);
+        assert_eq!(
+            pm.next_mapped(0x7F_0000_1000..USER_TOP),
+            Some(USER_TOP - PAGE_SIZE)
+        );
+        assert_eq!(
+            pm.next_mapped(USER_TOP - PAGE_SIZE + 1..USER_TOP),
+            Some(USER_TOP - PAGE_SIZE)
+        );
+        assert_eq!(pm.next_mapped(0x40_0000..0x40_3000), None);
+    }
+
+    #[test]
     fn drop_frees_tables_and_owned_frames() {
         let live = std::cell::Cell::new(0);
         {
-            let mut pm = PageManager::new_in(CountingAllocator(&live), 0).expect("memory");
+            let mut pm = counting(&live);
             for page in 0..600_u64 {
                 owned_page(&mut pm, 0x40_0000 + page * PAGE_SIZE);
             }
@@ -1359,12 +1441,12 @@ mod tests {
     #[test]
     fn drop_leaves_the_shared_kernel_half() {
         let live = std::cell::Cell::new(0);
-        let mut kernel = PageManager::new_in(CountingAllocator(&live), 0).expect("memory");
+        let mut kernel = counting(&live);
         kernel.allocate_kernel_half().expect("memory");
         owned_page(&mut kernel, KERNEL_HALF);
         let kernel_allocations = live.get();
         {
-            let mut user = PageManager::new_in(CountingAllocator(&live), 0).expect("memory");
+            let mut user = counting(&live);
             // SAFETY: `kernel` outlives `user`.
             unsafe { user.share_kernel_half(&kernel) };
             owned_page(&mut user, 0x40_0000);

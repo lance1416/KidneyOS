@@ -3,7 +3,8 @@
 
 use super::{cpu, interrupts_enabled, paging};
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts, timer};
-use crate::paging::{PageManager, PageManagerDefault};
+use crate::mem::address_space::AddressSpace;
+use crate::mem::vma::{VMA, VMAInfo};
 use crate::threading::scheduling::scheduler_yield_and_continue;
 use core::{
     hint::black_box,
@@ -106,21 +107,19 @@ kernel_test! {
     /// CR4.PGE is on, kernel pages are global and user pages aren't.
     fn kernel_pages_are_global() {
         assert_ne!(cpu::cr4() & cpu::CR4_PGE, 0, "CR4.PGE is set");
-        let mut pages = PageManager::default();
-        let global = |pages: &PageManager, virt: u64| {
-            pages.translate(virt).expect("mapped").global
-        };
+        let space = AddressSpace::new().expect("memory");
+        let global = |virt: usize| space.translate(virt).expect("mapped").global;
         // Kernel text, the direct map and a page mapped at run time.
-        assert!(global(&pages, kernel_pages_are_global as *const () as u64));
-        assert!(global(&pages, paging::phys_to_virt(0x1000) as u64));
+        assert!(global(kernel_pages_are_global as *const () as usize));
+        assert!(global(paging::phys_to_virt(0x1000)));
         // SAFETY: Nothing else uses this address.
         assert!(unsafe { paging::map_fresh_page(GLOBAL_PAGE_ADDRESS) });
-        assert!(global(&pages, GLOBAL_PAGE_ADDRESS));
+        assert!(global(usize::try_from(GLOBAL_PAGE_ADDRESS).expect("64-bit")));
 
-        let user_page = 0x40_0000_u64;
-        // SAFETY: The page tables aren't loaded, and are dropped below.
-        unsafe { pages.map(0x1000_u64, user_page, true, true) }.expect("memory");
-        assert!(!global(&pages, user_page));
+        let user_page = 0x40_0000;
+        assert!(space.add_vma(user_page, VMA::new(VMAInfo::Heap, 0x1000, true)));
+        assert_eq!(space.fault(user_page), Ok(()));
+        assert!(!global(user_page));
     }
 }
 
@@ -149,21 +148,16 @@ kernel_test! {
         // remapped page only.
         unsafe { (paging::phys_to_virt(frame) as *mut u64).write_volatile(0x0EE0_F1A3) };
 
-        let other = PageManager::default();
+        let other = AddressSpace::new().expect("memory");
         let read = {
             // A context switch would load another CR3.
             let _interrupts = hold_interrupts(IntrLevel::IntrOff);
-            let cr3: u64;
-            // SAFETY: Only reads CR3.
-            unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack)) };
-            // SAFETY: The other page tables share the kernel half, and the old CR3
-            // is loaded again before they are dropped.
-            unsafe {
-                other.load();
-                let read = pointer.read_volatile();
-                core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack));
-                read
-            }
+            other.load();
+            // SAFETY: The page is mapped in the kernel half, which `other`
+            // shares.
+            let read = unsafe { pointer.read_volatile() };
+            crate::threading::current_address_space().load();
+            read
         };
         assert_eq!(read, 0x0EE0_F1A3, "the remapped page shows its new frame");
     }

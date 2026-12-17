@@ -118,15 +118,19 @@ While you hold a lock of rows 6 to 8, take only the locks of rows 9 and 10.
 
 ## Page faults in user memory
 
-`fault_in_user_page` (`mem/vma.rs`) maps a missing page:
+`AddressSpace::fault` (`mem/address_space.rs`) maps a missing page:
 
-1. It locks the PCB, copies what it needs to know about the page, and releases
-   the lock.
+1. It locks the address space, copies what it needs to know about the page,
+   and releases the lock.
 2. It allocates and fills a frame. For a memory-mapped file, it holds only the
    `root_filesystem` lock.
-3. It locks the PCB and then the address space, and maps the frame. If the VMA
-   has changed, it starts again. If another fault has mapped the page, it
-   frees the frame.
+3. It locks the address space again, and maps the frame. If the VMA has
+   changed, it starts again. If another fault has mapped the page, it frees
+   the frame.
+
+A change to the VMAs that adds or removes a mapping of a file (`mmap`,
+`execve`, exit) takes the `root_filesystem` lock first, because the mapping
+holds a reference to the file.
 
 The handler for page faults on kernel addresses (`set_page_fault_fixup`) takes
 no lock.

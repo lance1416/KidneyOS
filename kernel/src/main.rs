@@ -15,7 +15,6 @@ mod drivers;
 pub mod fs;
 mod interrupts;
 pub mod mem;
-mod paging;
 mod rush;
 pub mod sync;
 mod system;
@@ -32,20 +31,17 @@ use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::OpenFile;
 use crate::fs::fs_manager::RootFileSystem;
 use crate::interrupts::mutex_irq::SpinLockIrq;
-use crate::mem::vma::VMAList;
+use crate::mem::address_space::AddressSpace;
 use crate::sync::mutex::sleep::SleepMutex;
 use crate::sync::rwlock::sleep::RwLock;
 use crate::system::SystemState;
-use crate::threading::process::{
-    AddressSpace, INIT_PID, Process, ProcessControlBlock, create_process_state,
-};
+use crate::threading::process::{INIT_PID, Process, ProcessControlBlock, create_process_state};
 use crate::threading::thread_control_block::ThreadControlBlock;
 use crate::threading::thread_functions::ThreadFunction;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use kidneyos_shared::println;
 use mem::KernelAllocator;
-use paging::PageManager;
 use threading::{create_thread_state, thread_system_start};
 use vfs::tempfs::TempFS;
 
@@ -81,10 +77,10 @@ pub const INIT_PROGRAMS: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/init_pro
 /// kernel shell (rush).
 ///
 /// The kernel allocator, the descriptor tables and the PIT must be set up.
-/// `page_manager` is the address space of the kernel threads.
+/// `kernel_space` is the address space of the kernel threads.
 /// `kernel_threads` start in addition to the IDE driver's thread.
 pub fn start_kernel(
-    page_manager: PageManager,
+    kernel_space: AddressSpace,
     init: &[&[u8]],
     kernel_threads: &[ThreadFunction],
 ) -> ! {
@@ -100,14 +96,13 @@ pub fn start_kernel(
     println!("Root filesystem mounted");
 
     // The kernel process (pid 1). All kernel threads belong to it.
-    let kernel_space = Arc::new(AddressSpace::new(page_manager));
+    let kernel_space = Arc::new(kernel_space);
     let mut fds = FdTable::new();
     for file in OpenFile::standard_files() {
         fds.insert(file).expect("a new table has room");
     }
     let mut kernel_pcb = Some(ProcessControlBlock {
         cwd: root.root_cwd().expect("the root is mounted"),
-        vmas: VMAList::new(),
         fds,
         address_space: Some(kernel_space.clone()),
     });

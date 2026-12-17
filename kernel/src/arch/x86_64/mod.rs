@@ -28,7 +28,10 @@ pub use context::{
 };
 pub use gdt::set_kernel_stack;
 #[cfg(target_os = "none")]
-pub use paging::{map_kernel_frames, share_kernel_half, unmap_kernel_pages};
+pub use paging::{
+    flush_tlb_page, load_page_tables, loaded_page_tables, map_kernel_frames, share_kernel_half,
+    unmap_kernel_pages,
+};
 
 use core::{
     arch::asm,

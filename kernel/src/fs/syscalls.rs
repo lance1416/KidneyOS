@@ -17,8 +17,9 @@ use crate::fs::{self, FileDescriptor, put_file};
 use crate::mem::user::{
     Access, UserCStr, UserPtr, UserSlice, copy_from_user, copy_to_user, read_cstr,
 };
+use crate::mem::vma::{FileRefs, VMA};
 use crate::system::root_filesystem;
-use crate::threading::process;
+use crate::threading::{current_address_space, process};
 use crate::user_program::syscall::{
     Dirent, Errno, O_CREATE, PROT_EXEC, PROT_READ, PROT_WRITE, SEEK_CUR, SEEK_END, SEEK_SET, Stat,
     zeroed_buffer,
@@ -26,6 +27,7 @@ use crate::user_program::syscall::{
 use crate::vfs::tempfs::TempFS;
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
 
 /// The size of the longest path, with its NUL byte (as on Linux).
@@ -331,22 +333,30 @@ pub fn mmap(
         return Err(Errno::EINVAL);
     }
     // The offset must be a whole number of pages.
-    if !u64::try_from(offset).is_ok_and(|offset| offset.is_multiple_of(PAGE_FRAME_SIZE as u64)) {
-        return Err(Errno::EINVAL);
-    }
+    let offset = u64::try_from(offset)
+        .ok()
+        .filter(|offset| offset.is_multiple_of(PAGE_FRAME_SIZE as u64))
+        .ok_or(Errno::EINVAL)?;
     let fd = usize::try_from(fd).map_err(|_| Errno::EBADF)?;
     let addr = addr & !(PAGE_FRAME_SIZE - 1);
     let length = length.div_ceil(PAGE_FRAME_SIZE) * PAGE_FRAME_SIZE;
     if !addr.checked_add(length).is_some_and(|end| end <= USER_TOP) {
         return Err(Errno::EINVAL);
     }
-    let me = process::current();
+    let space = current_address_space();
+    let writeable = (prot & PROT_WRITE) != 0;
     let mapped = with_file(fd, |file| {
-        // Lock order: root file system, then PCB.
+        // Lock order: root file system, then address space.
         let mut root = root_filesystem().lock();
-        let mut pcb = me.pcb.lock();
-        let writeable = (prot & PROT_WRITE) != 0;
-        Ok(root.mmap_file(&mut pcb.vmas, addr, file, length, offset, writeable)?)
+        let info = root.file_mapping(file, offset)?;
+        if !space.add_vma(addr, VMA::new(info, length, writeable)) {
+            return Ok(false);
+        }
+        root.update_file_refs(FileRefs {
+            added: info.file().into_iter().collect(),
+            dropped: Vec::new(),
+        });
+        Ok(true)
     })?;
     if mapped {
         Ok(addr)

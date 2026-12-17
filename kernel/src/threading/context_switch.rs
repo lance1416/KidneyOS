@@ -50,9 +50,7 @@ pub unsafe fn switch_threads(
         );
         from.stop_running(status_for_current_thread);
 
-        // SAFETY: Every address space maps the kernel half (where this code,
-        // the stacks and the TCBs are) the same way.
-        unsafe { to.address_space().lock().load() };
+        to.address_space().load();
 
         // Interrupts in user mode use the kernel stack in the TSS, so it must
         // be the next thread's. Kernel threads never leave ring 0.

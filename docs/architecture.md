@@ -25,7 +25,7 @@ The paths are relative to `kernel/src/`.
 | --- | --- | --- |
 | Architecture | `arch/x86_64/` | Boot, descriptor tables, exception handlers, the system call entries, the kernel's page tables, the register part of the context switch |
 | Interrupts | `interrupts/` | The PIC, the timer, the page fault handler for user memory, `SpinLockIrq` |
-| [Memory](./memory.md) | `mem/`, `paging.rs` | The frame allocator, the kernel heap, VMAs, the user-copy functions |
+| [Memory](./memory.md) | `mem/` | The frame allocator, the kernel heap, address spaces, VMAs, the user-copy functions |
 | [Locks](./kernel-locking.md) | `sync/` | `Mutex`, `SleepMutex`, `RwLock`, `Semaphore`, `WaitQueue` |
 | [Threads](./threads.md) and [processes](./process-model.md) | `threading/` | Thread control blocks, the scheduler, the context switch, the process tree |
 | [System calls](./syscalls.md) | `user_program/` | The system call table, the ELF loader, the time and random calls |

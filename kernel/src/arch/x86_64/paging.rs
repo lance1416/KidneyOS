@@ -173,7 +173,9 @@ pub unsafe fn init_kernel_page_tables(memory: &PhysicalMemory) {
     let kernel_base = KERNEL_BASE as u64;
     let phys_map_offset = PHYS_MAP_OFFSET as u64;
 
-    let mut pages = PageManager::new_in(FrameAllocator, PHYS_MAP_OFFSET).expect(NO_MEMORY);
+    // SAFETY: FrameAllocator returns the direct map address of each frame.
+    let mut pages =
+        unsafe { PageManager::new_in(FrameAllocator, PHYS_MAP_OFFSET) }.expect(NO_MEMORY);
     // SAFETY: Not loaded yet.
     unsafe {
         let data_flags = PageFlags {
@@ -427,4 +429,31 @@ pub unsafe fn unmap_kernel_pages(virt: u64, count: usize) -> bool {
 unsafe fn invlpg(page: u64) {
     // SAFETY: Per the function's documentation.
     unsafe { core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack, preserves_flags)) };
+}
+
+/// Loads the page tables whose PML4 is at physical address `root` into CR3.
+///
+/// # Safety
+///
+/// The page tables must map the kernel half as the loaded ones do, and must
+/// stay allocated while they are loaded.
+pub unsafe fn load_page_tables(root: u64) {
+    // SAFETY: Per the caller, everything that the kernel uses stays mapped.
+    unsafe { core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
+}
+
+/// The physical address of the loaded PML4.
+pub fn loaded_page_tables() -> u64 {
+    let cr3: u64;
+    // SAFETY: Only reads CR3.
+    unsafe {
+        core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack, preserves_flags));
+    };
+    cr3 & 0x000F_FFFF_FFFF_F000
+}
+
+/// Flushes the page at `page` from the TLB.
+pub fn flush_tlb_page(page: u64) {
+    // SAFETY: Removing a TLB entry has no other effect.
+    unsafe { invlpg(page) };
 }

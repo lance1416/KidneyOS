@@ -1,6 +1,9 @@
-//! The kernel allocator, user memory access and virtual memory areas.
+//! The kernel allocator, address spaces, user memory access and virtual memory
+//! areas.
 
+pub mod address_space;
 mod dummy_allocator;
+pub mod frame;
 mod frame_allocator;
 mod kernel_allocator;
 mod subblock_allocator;

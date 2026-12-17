@@ -14,9 +14,14 @@
 //! Callers must not hold a kernel lock while they copy: a copy takes
 //! `running_thread`, the address space's lock and the locks of
 //! [`fault_in_user_page`], and may sleep.
+//!
+//! Only the thread of a process removes its mappings (`munmap`, `execve`), and
+//! a process has one thread. So no page goes away between the check of a
+//! range and the copy.
 
 use crate::arch;
-use crate::mem::vma::{FaultError, fault_in_user_page};
+use crate::mem::address_space::fault_in_user_page;
+use crate::mem::vma::FaultError;
 use crate::threading::current_address_space;
 use crate::user_program::syscall::Errno;
 use alloc::vec::Vec;
@@ -32,8 +37,9 @@ pub enum Access {
     Write,
 }
 
-/// What the user copies need from an address space. Host tests use a fake one.
-pub trait AddressSpace {
+/// What the user copies need from the user memory of an address space. Host
+/// tests use a fake one.
+pub trait UserMemory {
     /// Returns whether user mode may access the page that starts at `page`
     /// (which is page-aligned and below [`USER_TOP`]) for `access`.
     fn user_can_access(&self, page: usize, access: Access) -> bool;
@@ -63,7 +69,7 @@ pub trait AddressSpace {
 /// the [module documentation](self). `align` is the alignment of the type
 /// they hold.
 pub fn check_range(
-    space: &impl AddressSpace,
+    space: &impl UserMemory,
     addr: usize,
     len: usize,
     align: usize,
@@ -94,15 +100,13 @@ pub fn check_range(
     Ok(())
 }
 
-/// The address space of the running thread, whose page tables are the
-/// active ones.
-pub struct CurrentAddressSpace;
+/// The user memory of the running thread, whose page tables are the active
+/// ones.
+pub struct CurrentUserMemory;
 
-impl AddressSpace for CurrentAddressSpace {
+impl UserMemory for CurrentUserMemory {
     fn user_can_access(&self, page: usize, access: Access) -> bool {
-        current_address_space()
-            .lock()
-            .can_access(page, access == Access::Write, true)
+        current_address_space().user_can_access(page, access == Access::Write)
     }
 
     fn fault_in(&self, page: usize) -> Result<(), FaultError> {
@@ -113,9 +117,9 @@ impl AddressSpace for CurrentAddressSpace {
         let _access = UserAccess::begin();
         // SAFETY: The caller checked that user mode can read the range in the
         // running thread's page tables, which are active, and `_access` lets
-        // the kernel access it. Mappings are removed only when the address
-        // space is dropped, and the running thread holds it. `dst` is kernel
-        // memory, so the ranges don't overlap.
+        // the kernel access it. Only this thread removes mappings (see the
+        // module documentation). `dst` is kernel memory, so the ranges don't
+        // overlap.
         unsafe {
             core::ptr::copy_nonoverlapping(addr as *const u8, dst.as_mut_ptr(), dst.len());
         }
@@ -200,11 +204,11 @@ impl<T> UserPtr<T> {
 impl<T: FromBytes + IntoBytes> UserPtr<T> {
     /// Copies the value from user memory.
     pub fn read(self) -> Result<T, Errno> {
-        self.read_in(&CurrentAddressSpace)
+        self.read_in(&CurrentUserMemory)
     }
 
     /// [`read`](Self::read) in `space`.
-    pub fn read_in(self, space: &impl AddressSpace) -> Result<T, Errno> {
+    pub fn read_in(self, space: &impl UserMemory) -> Result<T, Errno> {
         let mut value = T::new_zeroed();
         copy_from_user_in(space, core::slice::from_mut(&mut value), self.as_slice())?;
         Ok(value)
@@ -214,11 +218,11 @@ impl<T: FromBytes + IntoBytes> UserPtr<T> {
 impl<T: IntoBytes + Immutable> UserPtr<T> {
     /// Copies `value` to user memory.
     pub fn write(self, value: &T) -> Result<(), Errno> {
-        self.write_in(&CurrentAddressSpace, value)
+        self.write_in(&CurrentUserMemory, value)
     }
 
     /// [`write`](Self::write) in `space`.
-    pub fn write_in(self, space: &impl AddressSpace, value: &T) -> Result<(), Errno> {
+    pub fn write_in(self, space: &impl UserMemory, value: &T) -> Result<(), Errno> {
         copy_to_user_in(space, self.as_slice(), core::slice::from_ref(value))
     }
 }
@@ -276,11 +280,11 @@ impl<T> UserSlice<T> {
     /// Checks that the whole slice can be accessed for `access`, so that a
     /// system call can fail before it has an effect.
     pub fn check(self, access: Access) -> Result<(), Errno> {
-        self.check_in(&CurrentAddressSpace, access)
+        self.check_in(&CurrentUserMemory, access)
     }
 
     /// [`check`](Self::check) in `space`.
-    pub fn check_in(self, space: &impl AddressSpace, access: Access) -> Result<(), Errno> {
+    pub fn check_in(self, space: &impl UserMemory, access: Access) -> Result<(), Errno> {
         check_range(
             space,
             self.addr,
@@ -298,12 +302,12 @@ pub fn copy_from_user<T: FromBytes + IntoBytes>(
     dst: &mut [T],
     src: UserSlice<T>,
 ) -> Result<(), Errno> {
-    copy_from_user_in(&CurrentAddressSpace, dst, src)
+    copy_from_user_in(&CurrentUserMemory, dst, src)
 }
 
 /// [`copy_from_user`] in `space`.
 pub fn copy_from_user_in<T: FromBytes + IntoBytes>(
-    space: &impl AddressSpace,
+    space: &impl UserMemory,
     dst: &mut [T],
     src: UserSlice<T>,
 ) -> Result<(), Errno> {
@@ -323,12 +327,12 @@ pub fn copy_from_user_in<T: FromBytes + IntoBytes>(
 /// [`Errno::EFAULT`] if that can't all be written, or if `dst` is shorter
 /// than `src`.
 pub fn copy_to_user<T: IntoBytes + Immutable>(dst: UserSlice<T>, src: &[T]) -> Result<(), Errno> {
-    copy_to_user_in(&CurrentAddressSpace, dst, src)
+    copy_to_user_in(&CurrentUserMemory, dst, src)
 }
 
 /// [`copy_to_user`] in `space`.
 pub fn copy_to_user_in<T: IntoBytes + Immutable>(
-    space: &impl AddressSpace,
+    space: &impl UserMemory,
     dst: UserSlice<T>,
     src: &[T],
 ) -> Result<(), Errno> {
@@ -366,12 +370,12 @@ impl UserCStr {
 /// [`Errno::ENAMETOOLONG`] if it is longer than `max_len` bytes (not counting
 /// the NUL). It reads at most `max_len + 1` bytes, and no page after the NUL's.
 pub fn read_cstr(src: UserCStr, max_len: usize) -> Result<Vec<u8>, Errno> {
-    read_cstr_in(&CurrentAddressSpace, src, max_len)
+    read_cstr_in(&CurrentUserMemory, src, max_len)
 }
 
 /// [`read_cstr`] in `space`.
 pub fn read_cstr_in(
-    space: &impl AddressSpace,
+    space: &impl UserMemory,
     src: UserCStr,
     max_len: usize,
 ) -> Result<Vec<u8>, Errno> {
@@ -473,7 +477,7 @@ mod tests {
         }
     }
 
-    impl AddressSpace for FakeSpace {
+    impl UserMemory for FakeSpace {
         fn user_can_access(&self, page: usize, access: Access) -> bool {
             assert!(page.is_multiple_of(PAGE) && page < USER_TOP);
             self.pages

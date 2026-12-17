@@ -1,22 +1,15 @@
 //! Virtual memory areas (VMAs): the parts of a process's address space whose
-//! pages are installed on the first access.
-//!
-//! # Lock order
-//!
-//! Root file system, then PCB, then address space. So [`fault_in_user_page`]
-//! releases the PCB lock while it reads a file. Nothing may access a
-//! memory-mapped user page while it holds the root file system lock.
+//! pages are installed on the first access. An
+//! [`AddressSpace`](super::address_space::AddressSpace) holds them.
 
 use crate::fs::fs_manager::FileSystemID;
-use crate::system::{root_filesystem, threads};
-use crate::threading::process;
 use crate::vfs::INodeNum;
-use alloc::alloc::Global;
 use alloc::collections::BTreeMap;
-use core::{alloc::Allocator, mem::ManuallyDrop, ops::Range, ptr::NonNull};
+use alloc::vec::Vec;
+use core::ops::Range;
 use kidneyos_shared::{
     mem::{PAGE_FRAME_SIZE, USER_TOP},
-    paging::{FRAME_LAYOUT, PageFlags},
+    paging::PageFlags,
 };
 
 /// The VMAs of a process, by start address.
@@ -24,7 +17,7 @@ use kidneyos_shared::{
 pub struct VMAList(BTreeMap<usize, VMA>);
 
 /// A virtual memory area.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct VMA {
     info: VMAInfo,
     size: usize,
@@ -33,7 +26,7 @@ pub struct VMA {
 }
 
 /// What a VMA contains.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VMAInfo {
     /// The stack.
     Stack,
@@ -41,12 +34,25 @@ pub enum VMAInfo {
     Guard,
     /// The heap.
     Heap,
-    /// A memory-mapped file, from page `offset` of the file.
+    /// A memory-mapped file, from byte `offset` of the file, which is a
+    /// multiple of the page size.
     MMap {
         fs: FileSystemID,
         inode: INodeNum,
-        offset: u32,
+        offset: u64,
     },
+}
+
+/// A mapped file: its file system and inode.
+pub type FileRef = (FileSystemID, INodeNum);
+
+/// The references to mapped files that a change of the VMAs adds and drops.
+/// The root file system applies them (`RootFileSystem::update_file_refs`).
+#[derive(Debug, Default, PartialEq, Eq)]
+#[must_use]
+pub struct FileRefs {
+    pub added: Vec<FileRef>,
+    pub dropped: Vec<FileRef>,
 }
 
 /// Why a page can't be faulted in.
@@ -74,13 +80,35 @@ pub enum PageSource {
 }
 
 /// How to fault in one page. It is a copy, so that the page can be filled
-/// without the PCB lock.
+/// without the address space lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PagePlan {
     /// The page-aligned user address.
     pub page: usize,
     pub flags: PageFlags,
     pub source: PageSource,
+}
+
+impl VMAInfo {
+    /// The file that the VMA maps, if any.
+    pub fn file(self) -> Option<FileRef> {
+        match self {
+            Self::MMap { fs, inode, .. } => Some((fs, inode)),
+            _ => None,
+        }
+    }
+
+    /// The contents of the VMA from `bytes` bytes after its start on.
+    fn skip(self, bytes: usize) -> Self {
+        match self {
+            Self::MMap { fs, inode, offset } => Self::MMap {
+                fs,
+                inode,
+                offset: offset + bytes as u64,
+            },
+            other => other,
+        }
+    }
 }
 
 impl VMA {
@@ -129,14 +157,10 @@ impl VMAList {
         }
         let page = addr & !(PAGE_FRAME_SIZE - 1);
         let (vma_addr, vma) = self.vma_at(page).ok_or(FaultError::NotMapped)?;
-        let source = match vma.info {
+        let source = match vma.info.skip(page - vma_addr) {
             VMAInfo::Guard => return Err(FaultError::NotMapped),
             VMAInfo::Stack | VMAInfo::Heap => PageSource::Zero,
-            VMAInfo::MMap { fs, inode, offset } => PageSource::File {
-                fs,
-                inode,
-                offset: (u64::from(offset) * PAGE_FRAME_SIZE as u64) + (page - vma_addr) as u64,
-            },
+            VMAInfo::MMap { fs, inode, offset } => PageSource::File { fs, inode, offset },
         };
         Ok(PagePlan {
             page,
@@ -162,109 +186,57 @@ impl VMAList {
         true
     }
 
-    pub fn iter(&self) -> impl '_ + Iterator<Item = (usize, &VMA)> {
-        self.0.iter().map(|(&k, v)| (k, v))
-    }
-}
-
-/// A frame that isn't mapped yet. Dropping it frees it.
-struct NewFrame(NonNull<u8>);
-
-impl NewFrame {
-    fn allocate() -> Result<Self, FaultError> {
-        Global
-            .allocate(FRAME_LAYOUT)
-            .map(|frame| Self(frame.cast()))
-            .map_err(|_| FaultError::OutOfMemory)
-    }
-
-    fn bytes(&mut self) -> &mut [u8] {
-        // SAFETY: The frame has FRAME_LAYOUT.size() bytes, and only this
-        // NewFrame refers to it.
-        unsafe { core::slice::from_raw_parts_mut(self.0.as_ptr(), FRAME_LAYOUT.size()) }
-    }
-
-    /// Fills the frame from `source`. The caller must not hold the PCB lock,
-    /// since a file takes the root file system lock.
-    fn fill(&mut self, source: PageSource) -> Result<(), FaultError> {
-        let data = self.bytes();
-        let PageSource::File { fs, inode, offset } = source else {
-            data.fill(0);
-            return Ok(());
-        };
-        let mut root = root_filesystem().lock();
-        let mut bytes_read = 0;
-        while bytes_read < data.len() {
-            match root.read_direct(
-                fs,
-                inode,
-                offset + bytes_read as u64,
-                &mut data[bytes_read..],
-            ) {
-                Ok(0) => break,
-                Ok(n) => bytes_read += n,
-                Err(_) => return Err(FaultError::Io),
+    /// Removes the parts of the VMAs in `range`, whose ends must be multiples
+    /// of `PAGE_FRAME_SIZE`. A VMA that `range` splits becomes two.
+    pub fn remove_range(&mut self, range: Range<usize>) -> FileRefs {
+        assert_eq!(range.start % PAGE_FRAME_SIZE, 0);
+        assert_eq!(range.end % PAGE_FRAME_SIZE, 0);
+        let mut refs = FileRefs::default();
+        if range.is_empty() {
+            return refs;
+        }
+        let first = self
+            .vma_at(range.start)
+            .map_or(range.start, |(addr, _)| addr);
+        let starts: Vec<usize> = self.0.range(first..range.end).map(|(&a, _)| a).collect();
+        for start in starts {
+            let vma = self.0.remove(&start).expect("just found");
+            let end = start + vma.size;
+            let mut parts = 0;
+            if start < range.start {
+                self.0.insert(
+                    start,
+                    VMA {
+                        size: range.start - start,
+                        ..vma.clone()
+                    },
+                );
+                parts += 1;
+            }
+            if range.end < end {
+                self.0.insert(
+                    range.end,
+                    VMA {
+                        info: vma.info.skip(range.end - start),
+                        size: end - range.end,
+                        writeable: vma.writeable,
+                    },
+                );
+                parts += 1;
+            }
+            if let Some(file) = vma.info.file() {
+                match parts {
+                    0 => refs.dropped.push(file),
+                    2 => refs.added.push(file),
+                    _ => {}
+                }
             }
         }
-        drop(root);
-        // The rest of the page is after the end of the file.
-        data[bytes_read..].fill(0);
-        Ok(())
+        refs
     }
 
-    /// Returns the frame without freeing it.
-    fn into_raw(self) -> NonNull<u8> {
-        ManuallyDrop::new(self).0
-    }
-}
-
-impl Drop for NewFrame {
-    fn drop(&mut self) {
-        // SAFETY: Allocated by `allocate` with Global and FRAME_LAYOUT.
-        unsafe { Global.deallocate(self.0, FRAME_LAYOUT) };
-    }
-}
-
-/// Installs the page that contains user address `vaddr` in the running process,
-/// from the VMA that covers it. Does nothing if the page is mapped already.
-///
-/// The caller must not hold the PCB lock, the running thread's lock or the root
-/// file system lock.
-pub fn fault_in_user_page(vaddr: usize) -> Result<(), FaultError> {
-    let process = process::current();
-    let pcb = &process.pcb;
-    let address_space = threads()
-        .running_thread
-        .lock()
-        .as_ref()
-        .expect("no running thread")
-        .address_space()
-        .clone();
-    loop {
-        let plan = pcb.lock().vmas.page_plan(vaddr)?;
-        let mut frame = NewFrame::allocate()?;
-        frame.fill(plan.source)?;
-
-        let pcb_guard = pcb.lock();
-        if pcb_guard.vmas.page_plan(vaddr) != Ok(plan) {
-            // The VMA changed meanwhile: start again.
-            continue;
-        }
-        let mut page_manager = address_space.lock();
-        if page_manager.is_mapped(plan.page) {
-            // Another fault installed it.
-            return Ok(());
-        }
-        let frame = frame.into_raw();
-        // SAFETY: The page isn't mapped, so no pointer or TLB entry refers to
-        // it. The frame was allocated by Global with FRAME_LAYOUT, as the page
-        // manager frees it.
-        if unsafe { page_manager.map_owned(frame, plan.page, plan.flags) }.is_err() {
-            // The frame is still unused.
-            drop(NewFrame(frame));
-            return Err(FaultError::OutOfMemory);
-        }
-        return Ok(());
+    pub fn iter(&self) -> impl '_ + Iterator<Item = (usize, &VMA)> {
+        self.0.iter().map(|(&k, v)| (k, v))
     }
 }
 
@@ -274,23 +246,27 @@ mod tests {
 
     const PAGE: usize = PAGE_FRAME_SIZE;
 
+    fn file(offset: usize) -> VMAInfo {
+        VMAInfo::MMap {
+            fs: 1,
+            inode: 7,
+            offset: offset as u64,
+        }
+    }
+
     fn list() -> VMAList {
         let mut vmas = VMAList::new();
         assert!(vmas.add_vma(VMA::new(VMAInfo::Heap, 4 * PAGE, true), 0x10_0000));
         assert!(vmas.add_vma(VMA::new(VMAInfo::Guard, PAGE, false), 0x20_0000));
-        assert!(vmas.add_vma(
-            VMA::new(
-                VMAInfo::MMap {
-                    fs: 1,
-                    inode: 7,
-                    offset: 2
-                },
-                3 * PAGE,
-                false
-            ),
-            0x30_0000
-        ));
+        assert!(vmas.add_vma(VMA::new(file(2 * PAGE), 3 * PAGE, false), 0x30_0000));
         vmas
+    }
+
+    /// The start, size and contents of each VMA.
+    fn layout(vmas: &VMAList) -> Vec<(usize, usize, VMAInfo)> {
+        vmas.iter()
+            .map(|(addr, vma)| (addr, vma.size(), *vma.info()))
+            .collect()
     }
 
     #[test]
@@ -368,5 +344,65 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn removing_whole_vmas() {
+        let mut vmas = list();
+        assert_eq!(
+            vmas.remove_range(0x10_0000..0x30_3000),
+            FileRefs {
+                added: Vec::new(),
+                dropped: alloc::vec![(1, 7)],
+            }
+        );
+        assert_eq!(vmas.iter().count(), 0);
+        // Nothing there.
+        assert_eq!(vmas.remove_range(0..USER_TOP), FileRefs::default());
+    }
+
+    #[test]
+    fn removing_the_ends_of_vmas() {
+        let mut vmas = list();
+        assert_eq!(vmas.remove_range(0x30_0000..0x30_1000), FileRefs::default());
+        assert_eq!(vmas.remove_range(0x30_2000..0x30_5000), FileRefs::default());
+        assert_eq!(vmas.remove_range(0x0F_0000..0x10_1000), FileRefs::default());
+        assert_eq!(
+            layout(&vmas),
+            [
+                (0x10_1000, 3 * PAGE, VMAInfo::Heap),
+                (0x20_0000, PAGE, VMAInfo::Guard),
+                (0x30_1000, PAGE, file(3 * PAGE)),
+            ]
+        );
+    }
+
+    #[test]
+    fn splitting_a_vma() {
+        let mut vmas = list();
+        // The middle page of the file mapping: both parts refer to the file.
+        assert_eq!(
+            vmas.remove_range(0x30_1000..0x30_2000),
+            FileRefs {
+                added: alloc::vec![(1, 7)],
+                dropped: Vec::new(),
+            }
+        );
+        assert_eq!(vmas.remove_range(0x10_1000..0x10_3000), FileRefs::default());
+        assert_eq!(
+            layout(&vmas),
+            [
+                (0x10_0000, PAGE, VMAInfo::Heap),
+                (0x10_3000, PAGE, VMAInfo::Heap),
+                (0x20_0000, PAGE, VMAInfo::Guard),
+                (0x30_0000, PAGE, file(2 * PAGE)),
+                (0x30_2000, PAGE, file(4 * PAGE)),
+            ]
+        );
+        assert!(vmas.vma_at(0x30_1000).is_none());
+        assert!(
+            vmas.iter()
+                .all(|(_, vma)| vma.writeable() == (*vma.info() == VMAInfo::Heap))
+        );
     }
 }

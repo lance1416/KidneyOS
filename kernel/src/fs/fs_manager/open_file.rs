@@ -3,11 +3,10 @@
 use super::RootFileSystem;
 use super::mount::{FileSystemID, FsLocation};
 use crate::fs::pipe::{self, PipeReadEnd, PipeWriteEnd};
-use crate::mem::vma::{VMA, VMAInfo, VMAList};
+use crate::mem::vma::{FileRefs, VMAInfo};
 use crate::vfs::{Error, FileInfo, OwnedPath, Result};
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
-use kidneyos_shared::mem::PAGE_FRAME_SIZE;
 
 /// The base of an offset for [`RootFileSystem::lseek`].
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -209,46 +208,23 @@ impl RootFileSystem {
         Ok((*fs, self.file_systems.get(*fs).inode_of(*id)?))
     }
 
-    /// Maps `length` bytes of `file`, from `offset` on, at `addr` in `vmas`.
-    /// Returns `false` if the address range is not free.
-    pub fn mmap_file(
-        &mut self,
-        vmas: &mut VMAList,
-        addr: usize,
-        file: &OpenFile,
-        length: usize,
-        offset: i64,
-        writeable: bool,
-    ) -> Result<bool> {
+    /// The contents of a mapping of `file` from byte `offset` on, which must be
+    /// a multiple of the page size. The mapping doesn't hold a reference to the
+    /// file yet (see [`update_file_refs`](Self::update_file_refs)).
+    pub fn file_mapping(&self, file: &OpenFile, offset: u64) -> Result<VMAInfo> {
         let (fs, _, _) = regular_file(file).map_err(|_| Error::InvalidArgument)?;
-        let offset = u64::try_from(offset).map_err(|_| Error::BadOffset)?;
         let (_, inode) = self.inode_of(file)?;
-        let offset_in_pages: u32 = (offset / PAGE_FRAME_SIZE as u64)
-            .try_into()
-            .map_err(|_| Error::BadOffset)?;
-        let vma = VMA::new(
-            VMAInfo::MMap {
-                fs,
-                inode,
-                offset: offset_in_pages,
-            },
-            length,
-            writeable,
-        );
-        if !vmas.add_vma(vma, addr) {
-            return Ok(false);
-        }
-        // The mapping keeps the file until `release_vmas`.
-        self.file_systems.get_mut(fs).inc_ref(inode);
-        Ok(true)
+        Ok(VMAInfo::MMap { fs, inode, offset })
     }
 
-    /// Drops the references that the file mappings in `vmas` hold.
-    pub fn release_vmas(&mut self, vmas: &VMAList) {
-        for (_addr, vma) in vmas.iter() {
-            if let VMAInfo::MMap { fs, inode, .. } = vma.info() {
-                self.file_systems.get_mut(*fs).dec_ref(*inode);
-            }
+    /// Takes the references to mapped files in `refs.added`, and drops those
+    /// in `refs.dropped`. A mapping keeps its file until it is removed.
+    pub fn update_file_refs(&mut self, refs: FileRefs) {
+        for (fs, inode) in refs.added {
+            self.file_systems.get_mut(fs).inc_ref(inode);
+        }
+        for (fs, inode) in refs.dropped {
+            self.file_systems.get_mut(fs).dec_ref(inode);
         }
     }
 }

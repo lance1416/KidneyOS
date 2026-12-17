@@ -1,17 +1,13 @@
 //! Starting, replacing, ending and reaping processes.
 
-use super::process::{
-    self, AddressSpace, INIT_PID, NoSuchChild, Pid, Process, ProcessControlBlock, WaitFor,
-};
-use super::thread_control_block::{
-    ProgramImage, ThreadControlBlock, ThreadCreateError, ThreadElfCreateError, USER_STACK_TOP_VIRT,
-    user_stack_vmas,
-};
+use super::process::{self, INIT_PID, NoSuchChild, Pid, Process, ProcessControlBlock, WaitFor};
+use super::thread_control_block::{ThreadControlBlock, ThreadCreateError, USER_STACK_TOP_VIRT};
 use super::thread_functions;
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::{Cwd, OpenFile};
 use crate::system::{processes, root_filesystem, threads};
 use crate::user_program::elf::Elf;
+use crate::user_program::loader::{self, ProgramImage};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -19,15 +15,6 @@ use core::fmt::Arguments;
 use core::ptr::NonNull;
 use kidneyos_shared::{eprintln, println};
 use kidneyos_syscalls::defs::Errno;
-
-impl From<ThreadElfCreateError> for Errno {
-    fn from(error: ThreadElfCreateError) -> Self {
-        match error {
-            ThreadElfCreateError::OutOfMemory => Self::ENOMEM,
-            _ => Self::ENOEXEC,
-        }
-    }
-}
 
 impl From<ThreadCreateError> for Errno {
     fn from(error: ThreadCreateError) -> Self {
@@ -41,7 +28,7 @@ impl From<ThreadCreateError> for Errno {
 /// Loads the program in `data` into a new address space.
 pub fn load_program(data: &[u8]) -> Result<ProgramImage, Errno> {
     let elf = Elf::parse_bytes(data).map_err(|_| Errno::ENOEXEC)?;
-    Ok(ThreadControlBlock::load_program(&elf)?)
+    Ok(loader::load_program(&elf)?)
 }
 
 /// Starts `image` as a new process, a child of `parent`, with the working
@@ -55,10 +42,9 @@ pub fn start_user_process(
     cwd: Cwd,
     fds: FdTable<OpenFile>,
 ) -> Result<Pid, Errno> {
-    let address_space = Arc::new(AddressSpace::new(image.page_manager));
+    let address_space = Arc::new(image.space);
     let pcb = ProcessControlBlock {
         cwd,
-        vmas: user_stack_vmas(),
         fds,
         address_space: Some(address_space.clone()),
     };
@@ -144,25 +130,24 @@ fn replace_image(path: &str) -> Result<NonNull<u8>, Errno> {
     let image = load_program(&data)?;
     drop(data);
 
-    let space = Arc::new(AddressSpace::new(image.page_manager));
-    let (old_vmas, old_space) = {
+    let space = Arc::new(image.space);
+    // The process and its thread change to the new address space together.
+    let old_space = {
         let mut pcb = me.pcb.lock();
-        let old_vmas = core::mem::replace(&mut pcb.vmas, user_stack_vmas());
-        (old_vmas, pcb.address_space.replace(space.clone()))
-    };
-    let old_thread_space = {
         let mut running = threads().running_thread.lock();
         let thread = running.as_mut().expect("no running thread");
-        // SAFETY: Every address space maps the kernel half the same way. The
-        // lock masks interrupts, so no switch comes before the thread has the
-        // new address space.
-        unsafe { space.lock().load() };
-        thread.replace_address_space(space)
+        // The lock masks interrupts, so no switch comes before the thread has
+        // the new address space.
+        space.load();
+        let _ = thread.replace_address_space(space.clone());
+        pcb.address_space.replace(space)
     };
-    // The old address space isn't loaded any more.
-    drop(old_thread_space);
-    drop(old_space);
-    root_filesystem().lock().release_vmas(&old_vmas);
+    if let Some(old_space) = old_space {
+        // It isn't loaded any more.
+        root_filesystem()
+            .lock()
+            .update_file_refs(old_space.unmap_all());
+    }
     Ok(image.entry)
 }
 
