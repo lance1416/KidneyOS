@@ -77,14 +77,19 @@ and changes them together under one lock:
 The process and its thread hold the same address space. `execve` replaces it
 for both under the PCB lock, and exit unmaps all of it.
 
+Each mapped user page is in a VMA, so `mmap` never places a mapping over a
+page that is in use.
+
 The ELF loader (`user_program/loader.rs`) fills the frames of the program's
-segments, and maps them in a new address space with a stack. The other pages
-are mapped on the first access, according to the VMA that covers them:
+segments, and maps them in a new address space with a stack. The pages of the
+segments are in `Program` VMAs. The other pages are mapped on the first
+access, according to the VMA that covers them:
 
 | VMA | Contents of a new page |
 | --- | --- |
 | `Stack` | Zeroes. The stack is 16 MiB and ends at `USER_STACK_TOP_VIRT`. |
 | `Guard` | None: an access is an error. One guard page is below the stack. |
+| `Program` | None: the loader maps all of its pages. |
 | `MMap` | The bytes of the mapped file, and zeroes after its end. Each mapping has its own copy, so writes don't change the file. |
 
 A page fault in user mode outside these areas kills the process. The kernel

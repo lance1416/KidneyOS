@@ -2,7 +2,8 @@
 #![cfg_attr(not(test), no_main)]
 
 //! Checks where `mmap` places a mapping: at a free hint, elsewhere for a null
-//! or used hint, and over the old mapping with `MAP_FIXED`.
+//! or used hint (also one in the program), and over the old mapping with
+//! `MAP_FIXED`.
 //!
 //! Exits with 0 on success, and otherwise with the number of the check that
 //! failed.
@@ -19,6 +20,10 @@ const USER_TOP: usize = 0x8000_0000_0000;
 // Statics, as the programs have no memset.
 static ONES: [u8; PAGE_SIZE] = [1; PAGE_SIZE];
 static TWOS: [u8; PAGE_SIZE] = [2; PAGE_SIZE];
+/// A page of the program's read-only data.
+#[repr(align(4096))]
+struct Page([u8; PAGE_SIZE]);
+static DATA: Page = Page([7; PAGE_SIZE]);
 /// A free address.
 const FREE: usize = 0x3456_7000;
 
@@ -78,6 +83,21 @@ extern "C" fn main() -> ! {
         map(FREE, MAP_PRIVATE | MAP_FIXED, fd, PAGE_SIZE) as usize == FREE,
     );
     check(11, first_byte(FREE as *mut c_void) == 2);
+
+    // The pages of the program are in use: its code, and its data.
+    let code = (main as extern "C" fn() -> !) as usize & !(PAGE_SIZE - 1);
+    let addr = map(code, MAP_PRIVATE, fd, 0);
+    check(13, is_valid(addr) && addr as usize != code);
+    let data = DATA.0.as_ptr() as usize;
+    let addr = map(data, MAP_PRIVATE, fd, 0);
+    check(14, is_valid(addr) && addr as usize != data);
+    check(15, first_byte(data as *mut c_void) == 7);
+    // MAP_FIXED replaces the data page.
+    check(
+        16,
+        map(data, MAP_PRIVATE | MAP_FIXED, fd, 0) as usize == data,
+    );
+    check(17, first_byte(data as *mut c_void) == 1);
 
     check(12, close(fd) == 0);
     exit(0);

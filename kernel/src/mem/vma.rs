@@ -38,6 +38,9 @@ pub enum VMAInfo {
     Guard,
     /// The heap.
     Heap,
+    /// The loaded segments of the program. The loader maps all of their pages,
+    /// so they never fault in.
+    Program,
     /// A memory-mapped file, from byte `offset` of the file, which is a
     /// multiple of the page size.
     MMap {
@@ -162,7 +165,7 @@ impl VMAList {
         let page = addr & !(PAGE_FRAME_SIZE - 1);
         let (vma_addr, vma) = self.vma_at(page).ok_or(FaultError::NotMapped)?;
         let source = match vma.info.skip(page - vma_addr) {
-            VMAInfo::Guard => return Err(FaultError::NotMapped),
+            VMAInfo::Guard | VMAInfo::Program => return Err(FaultError::NotMapped),
             VMAInfo::Stack | VMAInfo::Heap => PageSource::Zero,
             VMAInfo::MMap { fs, inode, offset } => PageSource::File { fs, inode, offset },
         };

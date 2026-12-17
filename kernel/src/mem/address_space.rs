@@ -2,6 +2,8 @@
 //! together. The pages of the kernel half belong to the kernel's page tables,
 //! which every address space shares.
 //!
+//! Each mapped user page is in a VMA, so a new VMA never covers an old page.
+//!
 //! # Lock order
 //!
 //! The root file system before the address space. So [`AddressSpace::fault`]
@@ -67,6 +69,8 @@ pub enum MapError {
     Mapped,
     /// The page isn't in the user half.
     NotUser,
+    /// No VMA covers the page.
+    NoVma,
     /// There is no memory for a page table.
     OutOfMemory,
 }
@@ -186,6 +190,9 @@ impl Mappings {
         if page >= USER_TOP {
             return Err(MapError::NotUser);
         }
+        if self.vmas.vma_at(page).is_none() {
+            return Err(MapError::NoVma);
+        }
         if self.pages.is_mapped(page) {
             return Err(MapError::Mapped);
         }
@@ -248,7 +255,7 @@ impl Mappings {
             // Another fault installed it.
             Ok(()) | Err(MapError::Mapped) => Ok(true),
             Err(MapError::OutOfMemory) => Err(FaultError::OutOfMemory),
-            Err(MapError::NotUser) => unreachable!("a VMA is in the user half"),
+            Err(MapError::NotUser | MapError::NoVma) => unreachable!("the VMA covers the page"),
         }
     }
 }
@@ -421,10 +428,15 @@ mod tests {
     }
 
     #[test]
-    fn map_frame_refuses_mapped_and_kernel_pages() {
+    fn map_frame_needs_a_free_page_in_a_vma() {
         let mut space = Mappings::new().expect("memory");
         let flags = PageFlags::w_xor_x(true, true);
         let frame = || Frame::new_zeroed().expect("memory");
+        assert_eq!(
+            space.map_frame(0x40_0000, frame(), flags),
+            Err(MapError::NoVma)
+        );
+        assert!(space.vmas.add_vma(heap(1), 0x40_0000));
         assert_eq!(space.map_frame(0x40_0000, frame(), flags), Ok(()));
         assert_eq!(
             space.map_frame(0x40_0000, frame(), flags),

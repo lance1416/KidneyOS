@@ -71,16 +71,39 @@ pub fn load_program(elf: &Elf) -> Result<ProgramImage, LoadError> {
     }
 
     let space = AddressSpace::new().map_err(|_| LoadError::OutOfMemory)?;
+    for (addr, vma) in program_vmas(&pages) {
+        if !space.add_vma(addr, vma) {
+            return Err(LoadError::InvalidSegment);
+        }
+    }
     add_stack(&space)?;
     for (page, LoadedPage { frame, flags }) in pages {
         space
             .map_frame(page, frame, flags)
             .map_err(|error| match error {
                 MapError::OutOfMemory => LoadError::OutOfMemory,
-                MapError::Mapped | MapError::NotUser => LoadError::InvalidSegment,
+                MapError::Mapped | MapError::NotUser | MapError::NoVma => {
+                    unreachable!("a program VMA covers each page")
+                }
             })?;
     }
     Ok(ProgramImage { entry, space })
+}
+
+/// Returns the VMAs that cover `pages`: one for each run of adjacent pages
+/// that are all writable or all read-only.
+fn program_vmas(pages: &BTreeMap<usize, LoadedPage>) -> Vec<(usize, VMA)> {
+    let mut vmas: Vec<(usize, VMA)> = Vec::new();
+    for (&page, loaded) in pages {
+        let writeable = loaded.flags.write;
+        match vmas.last_mut() {
+            Some((start, vma)) if *start + vma.size() == page && vma.writeable() == writeable => {
+                *vma = VMA::new(VMAInfo::Program, vma.size() + PAGE_FRAME_SIZE, writeable);
+            }
+            _ => vmas.push((page, VMA::new(VMAInfo::Program, PAGE_FRAME_SIZE, writeable))),
+        }
+    }
+    vmas
 }
 
 /// Adds the stack and its guard page.
@@ -177,4 +200,48 @@ fn load_segment(
     }
     segments.push(segment_pages);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PAGE: usize = PAGE_FRAME_SIZE;
+
+    fn pages(list: &[(usize, bool)]) -> BTreeMap<usize, LoadedPage> {
+        list.iter()
+            .map(|&(page, write)| {
+                let frame = Frame::new_zeroed().expect("memory");
+                let flags = PageFlags::w_xor_x(write, true);
+                (page, LoadedPage { frame, flags })
+            })
+            .collect()
+    }
+
+    fn layout(vmas: &[(usize, VMA)]) -> Vec<(usize, usize, bool)> {
+        vmas.iter()
+            .map(|(addr, vma)| (*addr, vma.size(), vma.writeable()))
+            .collect()
+    }
+
+    #[test]
+    fn each_run_of_pages_is_a_vma() {
+        let vmas = program_vmas(&pages(&[
+            (0x40_0000, false),
+            (0x40_1000, false),
+            (0x40_2000, true),
+            (0x40_3000, true),
+            (0x50_0000, true),
+        ]));
+        assert_eq!(
+            layout(&vmas),
+            [
+                (0x40_0000, 2 * PAGE, false),
+                (0x40_2000, 2 * PAGE, true),
+                (0x50_0000, PAGE, true),
+            ]
+        );
+        assert!(vmas.iter().all(|(_, vma)| *vma.info() == VMAInfo::Program));
+        assert!(program_vmas(&BTreeMap::new()).is_empty());
+    }
 }
