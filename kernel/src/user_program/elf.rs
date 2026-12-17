@@ -64,6 +64,16 @@ pub enum ElfClass {
 }
 
 impl ElfClass {
+    /// The size of a program header in the file.
+    const fn program_header_size(self) -> usize {
+        match self {
+            Self::Elf32 => 32,
+            Self::Elf64 => 56,
+        }
+    }
+}
+
+impl ElfClass {
     /// Parses an address or offset: 4 bytes in 32-bit ELFs, 8 in 64-bit ones.
     fn word(self, endian: Endianness) -> impl Fn(&[u8]) -> IResult<&[u8], u64> {
         move |bytes| match self {
@@ -313,7 +323,23 @@ impl<'a> Elf<'a> {
         let (mut program_header_bytes, _) =
             take(to_usize(header.program_headers_offset, full_bytes)?).parse(full_bytes)?;
 
-        let mut program_headers = Vec::with_capacity(header.program_header_count as usize);
+        // Each entry must be at least a whole program header, and all of them
+        // must be in the file. So the list takes memory in proportion to the
+        // file, and not to the count that the file claims.
+        let count = usize::from(header.program_header_count);
+        let entry_size = usize::from(header.program_header_entry_size);
+        let too_large =
+            || nom::Err::Failure(Error::new(full_bytes, nom::error::ErrorKind::TooLarge));
+        if count > 0
+            && (entry_size < header.class.program_header_size()
+                || count * entry_size > program_header_bytes.len())
+        {
+            return Err(too_large());
+        }
+        let mut program_headers = Vec::new();
+        program_headers
+            .try_reserve_exact(count)
+            .map_err(|_| too_large())?;
 
         for _ in 0..header.program_header_count {
             let (_, program_header) = ElfProgramHeader::parse(
@@ -341,5 +367,36 @@ impl<'a> Elf<'a> {
 
     pub fn parse_bytes(bytes: &'a [u8]) -> Result<Elf<'a>, nom::Err<Error<&'a [u8]>>> {
         Ok(Self::parse(bytes)?.1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An x86-64 executable whose program headers start at byte 64, followed
+    /// by `table` bytes of zeroes.
+    fn elf(entry_size: u16, count: u16, table: usize) -> alloc::vec::Vec<u8> {
+        let mut bytes = alloc::vec![0; 64 + table];
+        bytes[..8].copy_from_slice(b"\x7FELF\x02\x01\x01\x00");
+        bytes[16..20].copy_from_slice(&[2, 0, 0x3E, 0]);
+        bytes[20] = 1;
+        bytes[32] = 64;
+        bytes[52] = 64;
+        bytes[54..56].copy_from_slice(&entry_size.to_le_bytes());
+        bytes[56..58].copy_from_slice(&count.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn program_headers_must_be_in_the_file() {
+        let elf_ok = elf(56, 2, 112);
+        let parsed = Elf::parse_bytes(&elf_ok).expect("valid");
+        assert_eq!(parsed.program_headers.len(), 2);
+        // Entries that overlap, so that a small file has many of them.
+        assert!(Elf::parse_bytes(&elf(0, u16::MAX, 56)).is_err());
+        assert!(Elf::parse_bytes(&elf(8, u16::MAX, 56 + 8 * 0xFFFF)).is_err());
+        // More entries than the file has.
+        assert!(Elf::parse_bytes(&elf(56, 3, 112)).is_err());
     }
 }
