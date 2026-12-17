@@ -122,3 +122,18 @@ impl<T: ?Sized> DerefMut for SpinLockIrqGuard<'_, T> {
         &mut self.guard
     }
 }
+
+kernel_test! {
+    /// `try_lock` finds a free lock free, also when the timer interrupt takes
+    /// and releases it during the call. The timer takes the scheduler lock at
+    /// each tick.
+    fn try_lock_during_interrupts() {
+        use crate::interrupts::timer;
+
+        let scheduler = &crate::system::threads().scheduler;
+        let end = timer::ticks() + 100;
+        while timer::ticks() < end {
+            assert!(scheduler.try_lock().is_some(), "a free lock looked held");
+        }
+    }
+}

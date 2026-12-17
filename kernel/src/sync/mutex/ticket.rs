@@ -84,31 +84,53 @@ impl<T: ?Sized> TicketMutex<T> {
         }
     }
 
+    /// The next ticket, and whether the lock is held.
+    ///
+    /// An interrupt or another thread can take and release the lock between
+    /// two loads, which makes a free lock look held. So the loads are repeated
+    /// until the next ticket stays the same.
+    #[inline(always)]
+    fn state(&self) -> (usize, bool) {
+        loop {
+            let ticket = self.next_ticket.load(Ordering::Acquire);
+            let serving = self.next_serving.load(Ordering::Acquire);
+            if self.next_ticket.load(Ordering::Acquire) == ticket {
+                return (ticket, serving != ticket);
+            }
+        }
+    }
+
     #[inline(always)]
     pub fn is_locked(&self) -> bool {
-        let ticket = self.next_ticket.load(Ordering::Relaxed);
-        self.next_serving.load(Ordering::Relaxed) != ticket
+        self.state().1
     }
 
     #[inline(always)]
     pub fn try_lock(&self) -> Option<TicketMutexGuard<'_, T>> {
-        let ticket = self
-            .next_ticket
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |ticket| {
-                if self.next_serving.load(Ordering::Acquire) == ticket {
-                    Some(ticket.wrapping_add(1))
-                } else {
-                    None
-                }
-            });
-
-        ticket.ok().map(|ticket| TicketMutexGuard {
-            next_serving: &self.next_serving,
-            ticket,
-            // SAFETY: The ticket taken is the one being served, so nobody else
-            // has the data until the guard is dropped.
-            data: unsafe { &mut *self.data.get() },
-        })
+        loop {
+            let (ticket, locked) = self.state();
+            if locked {
+                return None;
+            }
+            if self
+                .next_ticket
+                .compare_exchange(
+                    ticket,
+                    ticket.wrapping_add(1),
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_ok()
+            {
+                return Some(TicketMutexGuard {
+                    next_serving: &self.next_serving,
+                    ticket,
+                    // SAFETY: The ticket taken is the one being served, so
+                    // nobody else has the data until the guard is dropped.
+                    data: unsafe { &mut *self.data.get() },
+                });
+            }
+        }
     }
 
     #[inline(always)]
