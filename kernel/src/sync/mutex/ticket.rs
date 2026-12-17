@@ -217,7 +217,7 @@ mod ktests {
 
     /// `KIDNEYOS_TEST=masklock`: waits for a held ticket lock with interrupts
     /// masked. The kernel must panic.
-    pub extern "C" fn masked_wait_test() -> i32 {
+    pub fn masked_wait_test() -> i32 {
         let mutex = Mutex::new(());
         let _held = mutex.lock();
         let _interrupts = hold_interrupts(IntrLevel::IntrOff);

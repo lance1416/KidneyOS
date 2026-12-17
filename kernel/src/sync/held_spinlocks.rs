@@ -126,7 +126,7 @@ mod ktests {
 
     /// `KIDNEYOS_TEST=sleeplock`: sleeps while it holds a ticket lock. A debug
     /// kernel must panic.
-    pub extern "C" fn sleep_under_lock_test() -> i32 {
+    pub fn sleep_under_lock_test() -> i32 {
         let mutex = Mutex::new(());
         let _held = mutex.lock();
         println!("KIDNEYOS_TEST=sleeplock: sleeping with a spinlock held");

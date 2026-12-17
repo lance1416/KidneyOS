@@ -11,9 +11,7 @@ use crate::{
 use alloc::boxed::Box;
 
 /// The function of a kernel thread. It returns the thread's exit code.
-///
-/// TODO: Thread arguments.
-pub type ThreadFunction = unsafe extern "C" fn() -> i32;
+pub type ThreadFunction = fn() -> i32;
 
 /// Ends the running thread.
 ///
@@ -65,13 +63,26 @@ pub(crate) unsafe extern "C" fn run_thread(
     if is_kernel {
         // SAFETY: The `ip` of a kernel thread is its `ThreadFunction`.
         let entry_function: ThreadFunction = unsafe { core::mem::transmute(ip.as_ptr()) };
-        // SAFETY: Thread functions take no arguments and may run in any
-        // kernel thread.
-        let exit_code = unsafe { entry_function() };
+        let exit_code = entry_function();
         exit_thread(exit_code);
     } else {
         // SAFETY: `ip` and `sp` are the user entry point and stack in the
         // thread's address space, which the switch loaded.
         unsafe { arch::enter_user_mode(ip, sp) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ThreadFunction;
+
+    fn seven() -> i32 {
+        7
+    }
+
+    #[test]
+    fn safe_code_can_call_a_thread_function() {
+        let function: ThreadFunction = seven;
+        assert_eq!(function(), 7);
     }
 }

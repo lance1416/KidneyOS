@@ -32,7 +32,7 @@ static PING_PONG_TURN: AtomicU64 = AtomicU64::new(0);
 
 /// The partner thread of `context_switch_ping_pong`, which kmain.rs starts. It
 /// ends after the last round.
-pub extern "C" fn context_switch_partner() -> i32 {
+pub fn context_switch_partner() -> i32 {
     loop {
         let turn = PING_PONG_TURN.load(Ordering::Acquire);
         if turn % 2 == 1 {

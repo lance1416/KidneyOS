@@ -29,7 +29,7 @@ const IDENTIFY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The kernel thread that finds the disks and registers them and their
 /// partitions as block devices.
-pub extern "C" fn ide_init() -> i32 {
+pub fn ide_init() -> i32 {
     assert_eq!(
         intr_get_level(),
         IntrLevel::IntrOn,

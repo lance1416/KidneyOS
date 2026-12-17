@@ -178,12 +178,12 @@ pub mod sleep_test {
     static FAILED: AtomicBool = AtomicBool::new(false);
 
     /// Sleeps for 1 s; it must wake second.
-    pub extern "C" fn long() -> i32 {
+    pub fn long() -> i32 {
         run("long", Duration::from_millis(1000), 1)
     }
 
     /// Sleeps for 250 ms; it must wake first.
-    pub extern "C" fn short() -> i32 {
+    pub fn short() -> i32 {
         run("short", Duration::from_millis(250), 0)
     }
 

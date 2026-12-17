@@ -109,7 +109,7 @@ mod runner {
 
     /// The kernel thread that runs the tests. It ends QEMU, so it doesn't
     /// return.
-    pub extern "C" fn run() -> i32 {
+    pub fn run() -> i32 {
         let filter = option_env!("KIDNEYOS_KTEST_FILTER").unwrap_or("");
         let mut tests: Vec<&KTest> = registered()
             .iter()

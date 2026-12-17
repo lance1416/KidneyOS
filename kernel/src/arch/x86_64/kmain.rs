@@ -287,7 +287,7 @@ static PREEMPTION_TEST_STARTED: [AtomicBool; 2] = [AtomicBool::new(false), Atomi
 
 /// Checks that the timer preempts threads. Two kernel threads run it, and each
 /// spins without yielding until the other has started.
-extern "C" fn preemption_test() -> i32 {
+fn preemption_test() -> i32 {
     let me = PREEMPTION_TEST_THREADS.fetch_add(1, Ordering::Relaxed) % 2;
     let other = 1 - me;
     PREEMPTION_TEST_STARTED[me].store(true, Ordering::Relaxed);
@@ -333,7 +333,7 @@ const PRINTSTORM_MASKED_SPINS: u32 = 10_000_000;
 ///   with the console held. The fixup maps a page and prints to the serial
 ///   port directly.
 /// - Timer interrupt: preempts the thread between lines.
-extern "C" fn printstorm_test() -> i32 {
+fn printstorm_test() -> i32 {
     /// Maps a page at `PRINTSTORM_FAULT_ADDRESS`, and prints.
     fn map_fault_page(cr2: u64, _frame: &TrapFrame) -> bool {
         // SAFETY: Nothing uses this address yet.
