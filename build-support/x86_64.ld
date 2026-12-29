@@ -55,6 +55,10 @@ SECTIONS {
     .rodata ALIGN(4K) : AT(ADDR(.rodata) - KERNEL_BASE) {
         kernel_rodata_start = .;
         *(.rodata .rodata.*)
+        /* Constants with addresses, and the GOT of the prebuilt `core`, which
+           is position independent. The linker fills in both. */
+        *(.data.rel.ro .data.rel.ro.*)
+        *(.got .got.*)
     }
 
     .data ALIGN(4K) : AT(ADDR(.data) - KERNEL_BASE) {
@@ -65,8 +69,6 @@ SECTIONS {
         ktests_start = .;
         KEEP(*(.ktests))
         ktests_end = .;
-        /* The prebuilt `core` is position independent and can use a GOT. */
-        *(.got .got.*)
     }
 
     .bss ALIGN(4K) : AT(ADDR(.bss) - KERNEL_BASE) {

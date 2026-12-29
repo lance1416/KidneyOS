@@ -54,7 +54,7 @@ higher half, for the kernel.
 | Virtual address | Contents |
 | --- | --- |
 | `0` to `USER_TOP` (`0x0000_7FFF_FFFF_F000`) | The program's segments, its memory-mapped files and its stack |
-| `PHYS_MAP_OFFSET` (`0xFFFF_8000_0000_0000`) | The direct map: physical address `p` is at `p + PHYS_MAP_OFFSET`. The kernel heap is here. |
+| `PHYS_MAP_OFFSET` (`0xFFFF_8000_0000_0000`) | The direct map: physical address `p` is at `p + PHYS_MAP_OFFSET`. The kernel heap is here. It isn't executable, and the kernel's code and constants are read-only in it. |
 | `KERNEL_STACKS_START` (`0xFFFF_FF00_0000_0000`) | The [kernel stacks](./memory.md#kernel-stacks), each with a guard page below it |
 | `KERNEL_BASE` (`0xFFFF_FFFF_8000_0000`) | The kernel image |
 

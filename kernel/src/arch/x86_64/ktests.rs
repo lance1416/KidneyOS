@@ -11,6 +11,7 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
+use kidneyos_shared::paging::PageFlags;
 
 // Unmapped kernel addresses, one for each test that maps a page.
 const FRESH_PAGE_ADDRESS: u64 = 0xFFFF_FFA0_7E57_0000;
@@ -126,9 +127,36 @@ kernel_test! {
         assert!(global(usize::try_from(GLOBAL_PAGE_ADDRESS).expect("64-bit")));
 
         let user_page = 0x40_0000;
-        assert!(space.add_vma(user_page, VMA::new(VMAInfo::Anonymous, 0x1000, kidneyos_shared::paging::PageFlags::USER_WRITE)));
+        assert!(space.add_vma(user_page, VMA::new(VMAInfo::Anonymous, 0x1000, PageFlags::USER_WRITE)));
         assert_eq!(space.fault(user_page), Ok(()));
         assert!(!global(user_page));
+    }
+}
+
+kernel_test! {
+    /// The code and the constants of the kernel are read-only, in the image and
+    /// in the direct map. The direct map isn't executable.
+    fn kernel_constants_are_read_only() {
+        /// A constant with an address, in the section where position-independent
+        /// code, such as the prebuilt `core`, has them.
+        #[unsafe(link_section = ".data.rel.ro.ktest")]
+        static WITH_ADDRESS: &fn() -> u64 = &(cpu::cr4 as fn() -> u64);
+        /// A variable.
+        static VARIABLE: AtomicU64 = AtomicU64::new(1);
+
+        let space = AddressSpace::new().expect("memory");
+        let flags = |virt: usize| {
+            let image = space.translate(virt).expect("mapped");
+            let alias = paging::phys_to_virt(image.phys);
+            (image.flags, space.translate(alias).expect("mapped").flags)
+        };
+        let read = PageFlags::default();
+        let exec = PageFlags { exec: true, ..read };
+        let write = PageFlags { write: true, ..read };
+        assert_eq!(flags(kernel_constants_are_read_only as *const () as usize), (exec, read));
+        assert_eq!(flags("a string".as_ptr() as usize), (read, read));
+        assert_eq!(flags(&raw const WITH_ADDRESS as usize), (read, read));
+        assert_eq!(flags(VARIABLE.as_ptr() as usize), (write, write));
     }
 }
 
@@ -149,7 +177,7 @@ kernel_test! {
 
         // SAFETY: Nothing uses the page until the remap below.
         assert!(unsafe { paging::unmap_kernel_page(REMAP_PAGE_ADDRESS) });
-        let flags = kidneyos_shared::paging::PageFlags::w_xor_x(true, false);
+        let flags = PageFlags::w_xor_x(true, false);
         // SAFETY: The page isn't mapped any more.
         let frame = unsafe { paging::map_fresh_frame(REMAP_PAGE_ADDRESS, flags) }
             .expect("a free frame");

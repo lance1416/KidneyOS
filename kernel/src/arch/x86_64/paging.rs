@@ -3,7 +3,8 @@
 //! The kernel half of every address space has:
 //!
 //! - the direct map: every physical address `p` in the multiboot2 memory map,
-//!   and the first 1MiB, at `p + PHYS_MAP_OFFSET`, writable and not executable;
+//!   and the first 1MiB, at `p + PHYS_MAP_OFFSET`, not executable, and writable
+//!   except for .text and .rodata of the kernel image;
 //! - the kernel image at `KERNEL_BASE + p`, with .text executable, .rodata
 //!   read-only and the rest writable;
 //! - the kernel stacks, which [`map_kernel_frames`] maps;
@@ -183,15 +184,23 @@ pub unsafe fn init_kernel_page_tables(memory: &PhysicalMemory) {
             user: false,
             exec: false,
         };
-        for region in memory.direct_map.as_slice() {
-            pages
-                .map_range_flags(
-                    region.start,
-                    region.start + phys_map_offset,
-                    region.len(),
-                    data_flags,
-                )
-                .expect(NO_MEMORY);
+        // The constant part of the image is read-only here too. Otherwise, a
+        // stray write through the direct map could change the kernel's code.
+        let (constant_start, constant_end) = (text - kernel_base, data - kernel_base);
+        for &region in memory.direct_map.as_slice() {
+            for (part, flags) in [
+                (region.clamp(0, constant_start), data_flags),
+                (
+                    region.clamp(constant_start, constant_end),
+                    PageFlags::default(),
+                ),
+                (region.clamp(constant_end, u64::MAX), data_flags),
+            ] {
+                let Some(part) = part else { continue };
+                pages
+                    .map_range_flags(part.start, part.start + phys_map_offset, part.len(), flags)
+                    .expect(NO_MEMORY);
+            }
         }
 
         for (start, end, flags) in [
