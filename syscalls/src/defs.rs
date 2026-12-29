@@ -299,6 +299,17 @@ pub const S_DIRECTORY: u8 = 3;
 
 pub const CLOCK_REALTIME: usize = 0;
 pub const CLOCK_MONOTONIC: usize = 1;
+pub const CLOCK_MONOTONIC_RAW: usize = 4;
+pub const CLOCK_REALTIME_COARSE: usize = 5;
+pub const CLOCK_MONOTONIC_COARSE: usize = 6;
+pub const CLOCK_BOOTTIME: usize = 7;
+
+/// `waitpid` returns 0 if no child has exited.
+pub const WNOHANG: i32 = 1;
+/// No effect: no child stops.
+pub const WUNTRACED: i32 = 2;
+/// No effect: no child continues.
+pub const WCONTINUED: i32 = 8;
 
 pub const PROT_READ: i32 = 1;
 pub const PROT_WRITE: i32 = 2;

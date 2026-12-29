@@ -104,10 +104,6 @@ impl<T> SleepMutex<T> {
     pub fn into_inner(self) -> T {
         self.data.into_inner()
     }
-
-    pub fn as_mut_ptr(&self) -> *mut T {
-        self.data.get()
-    }
 }
 
 impl<T: ?Sized> SleepMutex<T> {
@@ -143,11 +139,6 @@ impl<T: ?Sized> SleepMutex<T> {
 
     pub fn is_locked(&self) -> bool {
         self.holding_thread.load(Acquire) != NO_THREAD
-    }
-
-    /// Locks the mutex if it is free. There is no guard, so nothing unlocks it.
-    pub fn try_lock(&self) -> bool {
-        self.try_take(current_tid())
     }
 
     pub fn get_mut(&mut self) -> &mut T {

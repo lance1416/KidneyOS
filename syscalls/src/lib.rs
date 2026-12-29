@@ -358,7 +358,7 @@ mod stubs {
 
     /// Waits for the child `pid` (any child, if it is -1 or 0) to exit, and
     /// returns its pid. Writes its status to `stat`, unless that is null.
-    /// `options` is ignored.
+    /// With `WNOHANG` in `options`, returns 0 if no child has exited.
     #[unsafe(no_mangle)]
     pub extern "C" fn waitpid(pid: i32, stat: *mut i32, options: i32) -> i32 {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.
@@ -418,7 +418,8 @@ mod stubs {
         result_i32(unsafe { syscall3(SYS_EXECVE, filename as usize, argv as usize, envp as usize) })
     }
 
-    /// Not implemented: fails with `ENOSYS`.
+    /// Sleeps for `duration`. `remainder` is not used: nothing interrupts the
+    /// call.
     #[unsafe(no_mangle)]
     pub extern "C" fn nanosleep(duration: *const Timespec, remainder: *mut Timespec) -> i32 {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.

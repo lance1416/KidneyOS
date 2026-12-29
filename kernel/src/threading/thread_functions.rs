@@ -10,14 +10,13 @@ use crate::{
 };
 use alloc::boxed::Box;
 
-/// The function of a kernel thread. It returns the thread's exit code.
+/// The function of a kernel thread. Nothing uses its result.
 pub type ThreadFunction = fn() -> i32;
 
 /// Ends the running thread.
 ///
 /// The caller must hold no lock or sleep lock, since the thread never returns.
-/// `_exit_code` is unused: the exit code of a process is in the process tree.
-pub fn exit_thread(_exit_code: i32) -> ! {
+pub fn exit_thread() -> ! {
     intr_disable();
     scheduler_yield_and_die();
 }
@@ -62,7 +61,10 @@ pub(crate) unsafe extern "C" fn run_thread(
     intr_enable();
 
     match entry {
-        Entry::Kernel(function) => exit_thread(function()),
+        Entry::Kernel(function) => {
+            function();
+            exit_thread();
+        }
         // SAFETY: `ip` and `sp` are the user entry point and stack in the
         // thread's address space, which the switch loaded.
         Entry::User { ip, sp } => unsafe { arch::enter_user_mode(ip, sp) },

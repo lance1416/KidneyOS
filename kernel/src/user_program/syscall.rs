@@ -4,13 +4,14 @@ use crate::fs::syscalls::{
     self, chdir, close, dup, dup2, fstat, ftruncate, getcwd, getdents, link, lseek, mkdir, mmap,
     mount, munmap, open, pipe, read, rename, rmdir, symlink, sync, unlink, unmount, write,
 };
+use crate::interrupts::timer;
 use crate::mem::user::{UserPtr, UserSlice, copy_to_user};
 use crate::threading::process::{self, Pid, WaitFor};
 use crate::threading::process_functions;
 use crate::threading::scheduling::scheduler_yield_and_continue;
 use crate::user_program::args::ProgramArgs;
 use crate::user_program::random::getrandom;
-use crate::user_program::time::{get_rtc, get_tsc};
+use crate::user_program::time;
 use alloc::vec::Vec;
 pub use kidneyos_syscalls::defs::*;
 
@@ -107,7 +108,6 @@ syscalls! {
     Fstat = SYS_FSTAT,
     Lseek = SYS_LSEEK,
     Getdents = SYS_GETDENTS,
-    /// Not implemented.
     Nanosleep = SYS_NANOSLEEP,
     SchedYield = SYS_SCHED_YIELD,
     Getcwd = SYS_GETCWD,
@@ -183,7 +183,7 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
         Syscall::Unmount => unmount(arg0),
         Syscall::Mount => mount(arg0, arg1, arg2),
         Syscall::Sync => sync(),
-        Syscall::Waitpid => waitpid(arg_i32(arg0), arg1),
+        Syscall::Waitpid => waitpid(arg_i32(arg0), arg1, arg_i32(arg2)),
         Syscall::Spawn => {
             let path = syscalls::read_path(arg0, Errno::ENOENT)?;
             let args = ProgramArgs::from_user(arg1, arg2)?;
@@ -210,11 +210,11 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
             // The flags are ignored.
             let buf = UserSlice::<u8>::new(arg0, arg1).truncate(MAX_RANDOM);
             let mut data = zeroed_buffer(buf.len())?;
-            let n = getrandom(&mut data).ok_or(Errno::ENOSYS)?;
+            getrandom(&mut data).ok_or(Errno::ENOSYS)?;
             // The whole (truncated) buffer must be accessible, not only the part
             // that the call fills. Linux gives a short result instead of EFAULT.
-            copy_to_user(buf, &data[..n])?;
-            Ok(n)
+            copy_to_user(buf, &data)?;
+            Ok(data.len())
         }
         Syscall::Mmap => mmap(
             arg0,
@@ -225,7 +225,8 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
             arg_i64(arg5),
         ),
         Syscall::Munmap => munmap(arg0, arg1).map(|()| 0),
-        Syscall::Fork | Syscall::Nanosleep => Err(Errno::ENOSYS),
+        Syscall::Nanosleep => nanosleep(arg0),
+        Syscall::Fork => Err(Errno::ENOSYS),
     }
 }
 
@@ -235,8 +236,13 @@ fn pid_result(pid: Pid) -> usize {
 }
 
 /// Waits until the child `pid` (any child, if it is -1 or 0) exits, writes its
-/// status to `status` if that isn't null, and returns its pid.
-fn waitpid(pid: i32, status: usize) -> Result<usize, Errno> {
+/// status to `status` if that isn't null, and returns its pid. With `WNOHANG`,
+/// returns 0 if no child has exited.
+fn waitpid(pid: i32, status: usize, options: i32) -> Result<usize, Errno> {
+    // No child stops or continues, so the last two have no effect.
+    if options & !(WNOHANG | WUNTRACED | WCONTINUED) != 0 {
+        return Err(Errno::EINVAL);
+    }
     let wait_for = match pid {
         // 0 is the caller's process group, and there is only one group.
         -1 | 0 => WaitFor::Any,
@@ -250,9 +256,12 @@ fn waitpid(pid: i32, status: usize) -> Result<usize, Errno> {
         status.as_slice().check(crate::mem::user::Access::Write)?;
     }
 
-    let (pid, exit_code) = process_functions::wait_for_child(wait_for)?;
+    let block = options & WNOHANG == 0;
+    let Some((pid, exit_status)) = process_functions::wait_for_child(wait_for, block)? else {
+        return Ok(0);
+    };
     if !status.is_null() {
-        status.write(&((exit_code & 0xff) << 8))?;
+        status.write(&exit_status.wait_status())?;
     }
     Ok(pid_result(pid))
 }
@@ -266,12 +275,24 @@ fn execve(path: usize, argv: usize, envp: usize) -> Result<usize, Errno> {
 
 /// Writes the time on `clock` to `time`.
 fn clock_gettime(clock: usize, time: usize) -> Result<usize, Errno> {
-    let timespec = match clock {
-        CLOCK_REALTIME => get_rtc(),
-        CLOCK_MONOTONIC => get_tsc(),
-        _ => return Err(Errno::EINVAL), // Only supporting realtime and monotonic for now
+    let now = match clock {
+        CLOCK_REALTIME | CLOCK_REALTIME_COARSE => time::realtime(),
+        // The clock is not adjusted, and the machine doesn't suspend.
+        CLOCK_MONOTONIC | CLOCK_MONOTONIC_RAW | CLOCK_MONOTONIC_COARSE | CLOCK_BOOTTIME => {
+            time::monotonic()
+        }
+        _ => return Err(Errno::EINVAL),
     };
-    UserPtr::<Timespec>::new(time).write(&timespec)?;
+    UserPtr::<Timespec>::new(time).write(&time::to_timespec(now))?;
+    Ok(0)
+}
+
+/// Blocks for the time in `duration`. Nothing interrupts the call, so there is
+/// never a remainder.
+fn nanosleep(duration: usize) -> Result<usize, Errno> {
+    let duration = UserPtr::<Timespec>::new(duration).read()?;
+    let duration = time::from_timespec(duration).ok_or(Errno::EINVAL)?;
+    timer::sleep(duration);
     Ok(0)
 }
 

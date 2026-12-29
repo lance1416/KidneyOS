@@ -15,7 +15,7 @@ use crate::{
     interrupts::{handlers, intr_disable, intr_enable, pic, timer},
     sync::held_spinlocks,
     system::system_initialized,
-    threading::{kernel_stack, scheduling},
+    threading::{kernel_stack, process::Signal, scheduling},
     user_program::syscall,
 };
 use core::{
@@ -36,8 +36,7 @@ pub const PAGE_FAULT: u8 = 14;
 /// The first vector of the PICs' IRQs.
 pub const IRQ_BASE: u8 = pic::PIC1_OFFSET;
 const IRQ_COUNT: u8 = 16;
-/// The vector of system calls. It is the only gate that user mode can use with
-/// `int`.
+/// The vector of system calls.
 pub const SYSCALL: u8 = 0x80;
 
 const STUB_SIZE: usize = 16;
@@ -224,8 +223,12 @@ pub unsafe fn init() {
         let stubs = &raw const interrupt_stubs as u64;
         let idt = &raw mut IDT;
         for (vector, gate) in (0..=u8::MAX).zip((*idt).iter_mut()) {
-            // User mode can use only the system call gate.
-            let dpl = if vector == SYSCALL { 3 } else { 0 };
+            // The gates that `int` and `int3` can use in user mode.
+            let dpl = if matches!(vector, BREAKPOINT | SYSCALL) {
+                3
+            } else {
+                0
+            };
             // Double faults and NMIs can come with a broken stack, so each
             // has its own stack.
             let ist = match vector {
@@ -287,6 +290,7 @@ extern "C" fn interrupt_dispatch(frame: &mut TrapFrame) {
         // general protection fault is a selector, or an IDT vector << 3 with
         // bit 1 set.
         0..32 if from_user_mode(frame) => handlers::user_exception(
+            exception_signal(vector),
             exception_name(vector),
             frame.error_code,
             to_usize(frame.rip),
@@ -445,6 +449,20 @@ fn fatal(frame: &TrapFrame, what: &str) -> ! {
     );
     eprintln!("{frame:#X?}");
     panic!("{what}");
+}
+
+/// The signal that Linux sends for an exception in user mode.
+fn exception_signal(vector: u8) -> Signal {
+    match vector {
+        // Divide error, and x87 and SIMD floating-point exceptions.
+        DIVIDE_ERROR | 16 | 19 => Signal::Sigfpe,
+        1 | BREAKPOINT => Signal::Sigtrap,
+        // Invalid opcode.
+        6 => Signal::Sigill,
+        // Segment not present, stack-segment fault and alignment check.
+        11 | 12 | 17 => Signal::Sigbus,
+        _ => Signal::Sigsegv,
+    }
 }
 
 fn exception_name(vector: u8) -> &'static str {

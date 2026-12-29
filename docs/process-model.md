@@ -37,7 +37,7 @@ There is no `fork`. A process starts a program with `spawn(path, argv, envp)`:
 
 `execve(path, argv, envp)` replaces the program of the running process with
 the one at `path`. The process keeps its pid, its open files and its working
-directory. It loads the new program into a new address space, and replaces
+directory, and its floating-point registers get their initial values. It loads the new program into a new address space, and replaces
 the old one only when the load succeeds. So it returns, on failure, to the old
 program with its memory unchanged.
 
@@ -86,15 +86,15 @@ In QEMU, type in its window. The keyboard doesn't work without a display
 
 A process ends when it calls `exit(code)`, or when the kernel kills it for a
 fault in user mode (a page fault outside its memory, a general protection
-fault, and so on) with exit code -1. The kernel logs both:
-`Process N exited with code C`, after `Process N killed: reason` for a kill.
+fault, and so on). The kernel logs `Process N exited with code C`, or
+`Process N killed: reason`.
 
 At exit the process:
 
 1. closes its files (so the reader of a pipe that only it could write to gets
    end of file),
 2. unmaps all of its address space, which frees its frames,
-3. becomes a zombie: only its pid and exit code stay in the process tree,
+3. becomes a zombie: only its pid and exit status stay in the process tree,
 4. wakes its parent if the parent waits in `waitpid`.
 
 A process ends only from its own thread, and no system call ends another
@@ -107,11 +107,15 @@ the lock rules of exit.
 can be used again) and returns its pid:
 
 - `pid` is a child's pid, or `-1` or `0` for any child.
-- If `status` is not null, the exit code is stored there as Linux does:
-  `(code & 0xff) << 8`.
+- If `status` is not null, the kernel stores the status there as Linux does:
+  `(code & 0xff) << 8` after `exit`, or the number of a signal if the kernel
+  killed the process. KidneyOS has no signals: the number only tells the
+  parent the reason, for example 11 (`SIGSEGV`) for a bad memory access.
 - It fails with `-ECHILD` if the caller has no such child (also for a child
   that was reaped already, and for a process that isn't its child).
-- `options` is ignored.
+- With `WNOHANG` in `options`, it doesn't wait: it returns 0 if no child has
+  exited. `WUNTRACED` and `WCONTINUED` have no effect, and other options give
+  `-EINVAL`.
 
 A child is reaped once. A zombie stays until its parent reaps it or exits.
 

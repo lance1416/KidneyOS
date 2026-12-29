@@ -180,13 +180,49 @@ impl<V> Default for IdMap<V> {
     }
 }
 
+/// How a process ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitStatus {
+    /// It called `exit` with this code.
+    Exited(i32),
+    /// The kernel killed it. Linux would send this signal.
+    Killed(Signal),
+}
+
+impl ExitStatus {
+    /// The status that `waitpid` stores, as Linux encodes it.
+    pub fn wait_status(self) -> i32 {
+        match self {
+            Self::Exited(code) => (code & 0xff) << 8,
+            Self::Killed(signal) => signal as i32,
+        }
+    }
+}
+
+/// The signals that the kernel kills a process with, with Linux's numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    /// An invalid instruction.
+    Sigill = 4,
+    /// A breakpoint or a debug exception.
+    Sigtrap = 5,
+    /// A bad memory access that the memory map allows.
+    Sigbus = 7,
+    /// An arithmetic error.
+    Sigfpe = 8,
+    /// Out of memory.
+    Sigkill = 9,
+    /// A memory access that isn't allowed.
+    Sigsegv = 11,
+}
+
 /// A process in the tree.
 #[derive(Debug)]
 struct TreeEntry<P> {
     process: P,
     parent: Pid,
-    /// The exit status, if the process is a zombie.
-    exit_status: Option<i32>,
+    /// How the process ended, if it is a zombie.
+    exit_status: Option<ExitStatus>,
 }
 
 /// What `waitpid` waits for.
@@ -224,6 +260,11 @@ impl<P> ProcessTree<P> {
         })
     }
 
+    /// Removes `pid`, a process that never ran, and returns it.
+    pub fn cancel(&mut self, pid: Pid) -> Option<P> {
+        self.processes.remove(pid).map(|entry| entry.process)
+    }
+
     pub fn get(&self, pid: Pid) -> Option<&P> {
         self.processes.get(pid).map(|entry| &entry.process)
     }
@@ -236,7 +277,7 @@ impl<P> ProcessTree<P> {
     /// Makes `pid` a zombie with `status`, and gives its children to init.
     /// Returns the processes that init reaps: the zombies among the children,
     /// and `pid` itself if its parent is init.
-    pub fn exit(&mut self, pid: Pid, status: i32) -> Vec<P> {
+    pub fn exit(&mut self, pid: Pid, status: ExitStatus) -> Vec<P> {
         let mut reaped = Vec::new();
         let Some(entry) = self.processes.get_mut(pid) else {
             return reaped;
@@ -270,9 +311,9 @@ impl<P> ProcessTree<P> {
         &mut self,
         parent: Pid,
         wait_for: WaitFor,
-    ) -> Result<Option<(Pid, i32, P)>, NoSuchChild> {
+    ) -> Result<Option<(Pid, ExitStatus, P)>, NoSuchChild> {
         let is_child = |entry: &TreeEntry<P>| entry.parent == parent;
-        let candidates: Vec<(Pid, Option<i32>)> = match wait_for {
+        let candidates: Vec<(Pid, Option<ExitStatus>)> = match wait_for {
             WaitFor::Child(pid) => {
                 let entry = self.processes.get(pid).filter(|entry| is_child(entry));
                 let entry = entry.ok_or(NoSuchChild)?;
@@ -349,6 +390,7 @@ impl ProcessState {
 
 #[cfg(test)]
 mod tests {
+    use super::ExitStatus::Exited;
     use super::*;
 
     #[test]
@@ -410,19 +452,42 @@ mod tests {
     #[test]
     fn a_zombie_is_reaped_once() {
         let mut tree = tree();
-        assert!(tree.exit(4, 7).is_empty(), "3 reaps it, not init");
+        assert!(tree.exit(4, Exited(7)).is_empty(), "3 reaps it, not init");
         assert_eq!(tree.parent(4), Some(3));
-        assert_eq!(tree.try_reap(3, WaitFor::Child(4)), Ok(Some((4, 7, "c"))));
+        assert_eq!(
+            tree.try_reap(3, WaitFor::Child(4)),
+            Ok(Some((4, Exited(7), "c")))
+        );
         assert_eq!(tree.try_reap(3, WaitFor::Child(4)).err(), Some(NoSuchChild));
         assert!(tree.get(4).is_none());
+    }
+
+    #[test]
+    fn a_cancelled_process_leaves_no_child() {
+        let mut tree = tree();
+        let pid = tree.add(2, |_| "never ran").unwrap();
+        assert_eq!(tree.cancel(pid), Some("never ran"));
+        assert_eq!(tree.try_reap(2, WaitFor::Any).err(), Some(NoSuchChild));
+        assert_eq!(tree.cancel(pid), None);
+    }
+
+    #[test]
+    fn wait_statuses_are_those_of_linux() {
+        assert_eq!(Exited(0).wait_status(), 0);
+        assert_eq!(Exited(7).wait_status(), 0x700);
+        assert_eq!(Exited(-1).wait_status(), 0xff00);
+        assert_eq!(ExitStatus::Killed(Signal::Sigsegv).wait_status(), 11);
     }
 
     #[test]
     fn waitpid_any_takes_a_zombie() {
         let mut tree = tree();
         tree.add(3, |_| "d"); // 5
-        tree.exit(5, 1);
-        assert_eq!(tree.try_reap(3, WaitFor::Any), Ok(Some((5, 1, "d"))));
+        tree.exit(5, Exited(1));
+        assert_eq!(
+            tree.try_reap(3, WaitFor::Any),
+            Ok(Some((5, Exited(1), "d")))
+        );
         assert_eq!(tree.try_reap(3, WaitFor::Any), Ok(None), "4 runs still");
     }
 
@@ -430,14 +495,14 @@ mod tests {
     fn orphans_go_to_init_which_reaps_them() {
         let mut tree = tree();
         tree.add(3, |_| "d"); // 5
-        tree.exit(5, 1); // a zombie child of 3
+        tree.exit(5, Exited(1)); // a zombie child of 3
         // 3 exits: init reaps 3 (its child) and the zombie 5, and adopts 4.
-        let mut reaped = tree.exit(3, 0);
+        let mut reaped = tree.exit(3, Exited(0));
         reaped.sort_unstable();
         assert_eq!(reaped, ["b", "d"]);
         assert_eq!(tree.parent(4), Some(INIT_PID));
         // 4 exits: its parent is init now, so it is reaped at once.
-        assert_eq!(tree.exit(4, 0), ["c"]);
+        assert_eq!(tree.exit(4, Exited(0)), ["c"]);
         assert_eq!(tree.len(), 2, "init and 2 are left");
     }
 
@@ -446,10 +511,10 @@ mod tests {
         let mut tree = tree();
         for round in 0..1000 {
             let pid = tree.add(2, |_| "child").unwrap();
-            assert!(tree.exit(pid, round).is_empty());
+            assert!(tree.exit(pid, Exited(round)).is_empty());
             assert_eq!(
                 tree.try_reap(2, WaitFor::Child(pid)),
-                Ok(Some((pid, round, "child")))
+                Ok(Some((pid, Exited(round), "child")))
             );
         }
         assert_eq!(tree.len(), 4);

@@ -11,10 +11,16 @@
 //! - `e`: writes its pid to `/exec_pid`, sets the mode to `c` and runs itself
 //!   again with `execve`.
 //! - `c`: exits with 0 if its pid is the one in `/exec_pid`.
+//! - `r`: reads a byte from fd 9 (the read end of a pipe), and exits with 0.
+//! - `i`: runs an invalid instruction.
+//! - `f`: changes the x87 and SSE control registers, sets the mode to `g` and
+//!   runs itself again with `execve`.
+//! - `g`: exits with 0 if the control registers have their initial values.
 //! - `q`: exits with 0.
 //!
 //! Exits with 100 or more if the mode is unknown or a step fails.
 
+use core::arch::asm;
 use core::ffi::c_char;
 use kidneyos_syscalls::{Errno, O_CREATE};
 
@@ -49,6 +55,25 @@ fn get(path: *const c_char, data: &mut [u8]) -> bool {
     fd >= 0 && kidneyos_syscalls::close(fd) == 0 && usize::try_from(read) == Ok(data.len())
 }
 
+/// The control registers of x87 (`fcw`) and SSE (`mxcsr`).
+fn fpu_control() -> (u16, u32) {
+    let (mut fcw, mut mxcsr) = (0u16, 0u32);
+    // SAFETY: Both write only their operand.
+    unsafe {
+        asm!("fnstcw [{}]", in(reg) &raw mut fcw, options(nostack));
+        asm!("stmxcsr [{}]", in(reg) &raw mut mxcsr, options(nostack));
+    }
+    (fcw, mxcsr)
+}
+
+/// Runs this program again in `mode`. Returns only on failure.
+fn run_again(mode: u8) {
+    exit_if(!put(MODE_PATH, &[mode]), 106);
+    let argv = [SELF_PATH, core::ptr::null()];
+    let envp = [core::ptr::null()];
+    kidneyos_syscalls::execve(SELF_PATH, argv.as_ptr(), envp.as_ptr());
+}
+
 fn exit_if(failed: bool, code: i32) {
     if failed {
         kidneyos_syscalls::exit(code);
@@ -75,16 +100,36 @@ extern "C" fn main() -> ! {
         b'e' => {
             let pid = kidneyos_syscalls::getpid().to_le_bytes();
             exit_if(!put(EXEC_PID_PATH, &pid), 105);
-            exit_if(!put(MODE_PATH, b"c"), 106);
-            let argv = [SELF_PATH, core::ptr::null()];
-            let envp = [core::ptr::null()];
-            kidneyos_syscalls::execve(SELF_PATH, argv.as_ptr(), envp.as_ptr());
+            run_again(b'c');
             kidneyos_syscalls::exit(107);
         }
         b'c' => {
             let mut pid = [0; 2];
             exit_if(!get(EXEC_PID_PATH, &mut pid), 108);
             exit_if(u16::from_le_bytes(pid) != kidneyos_syscalls::getpid(), 109);
+            kidneyos_syscalls::exit(0);
+        }
+        b'r' => {
+            let mut byte = 0;
+            exit_if(kidneyos_syscalls::read(9, &raw mut byte, 1) != 1, 111);
+            kidneyos_syscalls::exit(0);
+        }
+        // SAFETY: The kernel kills the process.
+        b'i' => unsafe { asm!("ud2") },
+        b'f' => {
+            // Round towards zero.
+            let (fcw, mxcsr) = (0x0F7Fu16, 0x7F80u32);
+            // SAFETY: The program does no floating-point arithmetic.
+            unsafe {
+                asm!("fldcw [{}]", in(reg) &raw const fcw, options(nostack));
+                asm!("ldmxcsr [{}]", in(reg) &raw const mxcsr, options(nostack));
+            }
+            run_again(b'g');
+            kidneyos_syscalls::exit(112);
+        }
+        b'g' => {
+            // The values of the System V ABI.
+            exit_if(fpu_control() != (0x037F, 0x1F80), 113);
             kidneyos_syscalls::exit(0);
         }
         b'q' => kidneyos_syscalls::exit(0),

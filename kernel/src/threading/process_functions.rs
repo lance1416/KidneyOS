@@ -1,6 +1,8 @@
 //! Starting, replacing, ending and reaping processes.
 
-use super::process::{self, INIT_PID, NoSuchChild, Pid, Process, ProcessControlBlock, WaitFor};
+use super::process::{
+    self, ExitStatus, INIT_PID, NoSuchChild, Pid, Process, ProcessControlBlock, Signal, WaitFor,
+};
 use super::thread_control_block::{ThreadControlBlock, ThreadCreateError};
 use super::thread_functions;
 use crate::fs::fd_table::FdTable;
@@ -77,8 +79,11 @@ pub fn start_user_process(
     ) {
         Ok(thread) => thread,
         Err(error) => {
-            // The process exits before it starts.
-            finish_exit(&process, -1);
+            // The process never ran, so its parent must not see it.
+            let cancelled = processes().tree.lock().cancel(pid);
+            process.take_resources().release();
+            // Freed without the tree lock.
+            drop(cancelled);
             return Err(error.into());
         }
     };
@@ -115,6 +120,9 @@ pub fn execve(path: String, args: ProgramArgs) -> Errno {
     };
     drop(path);
     drop(args);
+    // SAFETY: SSE is enabled. The registers hold only the state of the old
+    // program.
+    unsafe { crate::arch::FpuState::new().load() };
     // SAFETY: `replace_image` loaded the address space, where `entry` is the
     // program's entry point and `stack_pointer` is in its stack VMA. Nothing on
     // this stack needs to be dropped.
@@ -151,28 +159,36 @@ fn replace_image(path: &str, args: &ProgramArgs) -> Result<(NonNull<u8>, NonNull
     Ok((image.entry, image.stack_pointer))
 }
 
-/// Ends the running process with `exit_code`: releases its resources, and
-/// leaves its exit status for its parent.
+/// Ends the running process, which called `exit` with `exit_code`.
 ///
 /// The caller must hold no lock, since the thread never returns.
 pub fn exit_process(exit_code: i32) -> ! {
+    println!(
+        "Process {} exited with code {exit_code}",
+        process::current().pid
+    );
+    end_process(ExitStatus::Exited(exit_code));
+}
+
+/// Ends the running process: releases its resources, and leaves `status` for
+/// its parent.
+fn end_process(status: ExitStatus) -> ! {
     let process = process::current();
     assert_ne!(process.pid, INIT_PID, "the kernel process exits");
-    println!("Process {} exited with code {exit_code}", process.pid);
-    finish_exit(&process, exit_code);
+    finish_exit(&process, status);
     // The thread never returns to drop it.
     drop(process);
-    thread_functions::exit_thread(exit_code);
+    thread_functions::exit_thread();
 }
 
 /// Releases the resources of `process`, makes it a zombie and wakes its parent.
-/// Its only thread must be the running one, or must never have run.
-fn finish_exit(process: &Process, exit_code: i32) {
+/// Its only thread must be the running one.
+fn finish_exit(process: &Process, status: ExitStatus) {
     process.take_resources().release();
     let (reaped, parent) = {
         let mut tree = processes().tree.lock();
         let parent = tree.parent(process.pid);
-        let reaped = tree.exit(process.pid, exit_code);
+        let reaped = tree.exit(process.pid, status);
         let parent = parent.and_then(|parent| tree.get(parent).cloned());
         (reaped, parent)
     };
@@ -183,29 +199,30 @@ fn finish_exit(process: &Process, exit_code: i32) {
     }
 }
 
-/// Ends the running process with exit code -1, because of an error that it made.
-pub fn kill_process(reason: Arguments) -> ! {
+/// Ends the running process because of an error that it made. Its parent sees
+/// that `signal` killed it.
+pub fn kill_process(signal: Signal, reason: Arguments) -> ! {
     eprintln!("Process {} killed: {reason}", process::current().pid);
-    exit_process(-1);
+    end_process(ExitStatus::Killed(signal));
 }
 
-/// Waits until a child that `wait_for` selects exits, reaps it, and returns its
-/// pid and exit code.
-pub fn wait_for_child(wait_for: WaitFor) -> Result<(Pid, i32), Errno> {
+/// Reaps a child that `wait_for` selects, and returns its pid and exit status.
+/// If none has exited yet, waits for one if `block`, else returns `None`.
+pub fn wait_for_child(wait_for: WaitFor, block: bool) -> Result<Option<(Pid, ExitStatus)>, Errno> {
     let me = process::current();
     let tree = &processes().tree;
     let mut result = Ok(None);
     me.child_exited.wait_until(|| {
         result = tree.lock().try_reap(me.pid, wait_for);
-        !matches!(result, Ok(None))
+        !block || !matches!(result, Ok(None))
     });
     match result {
         Ok(Some((pid, status, child))) => {
             // Freed without the locks.
             drop(child);
-            Ok((pid, status))
+            Ok(Some((pid, status)))
         }
-        Ok(None) => unreachable!("waits until there is a result"),
+        Ok(None) => Ok(None),
         Err(NoSuchChild) => Err(Errno::ECHILD),
     }
 }

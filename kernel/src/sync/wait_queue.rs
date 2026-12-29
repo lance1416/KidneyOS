@@ -158,7 +158,7 @@ impl WaitList {
 
 /// The longest wait in the kernel tests below, in timer ticks.
 #[cfg(target_os = "none")]
-const KTEST_TIMEOUT_TICKS: u32 = 20;
+const KTEST_TIMEOUT_TICKS: u32 = 100;
 
 kernel_test! {
     /// A wakeup before the timeout makes `wait_until_timeout` check the

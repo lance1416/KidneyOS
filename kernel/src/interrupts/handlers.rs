@@ -1,6 +1,8 @@
 //! Handlers for page faults and for exceptions in user mode.
 use crate::interrupts::{intr_disable, intr_enable};
 use crate::mem::address_space::fault_in_user_page;
+use crate::mem::vma::FaultError;
+use crate::threading::process::Signal;
 use crate::threading::process_functions::kill_process;
 
 /// Bit 0 of a page fault's error code: the page is present, so the access
@@ -21,16 +23,26 @@ pub fn page_fault(vaddr: usize, error_code: u32, return_ip: usize, interrupts_we
     if interrupts_were_enabled {
         intr_enable();
     }
-    // A failed read of a mapped file also kills the process.
-    if error_code & PAGE_FAULT_PRESENT == 0 && fault_in_user_page(vaddr).is_ok() {
-        intr_disable();
-        return;
+    let mut signal = Signal::Sigsegv;
+    if error_code & PAGE_FAULT_PRESENT == 0 {
+        match fault_in_user_page(vaddr) {
+            Ok(()) => {
+                intr_disable();
+                return;
+            }
+            Err(FaultError::OutOfMemory) => signal = Signal::Sigkill,
+            Err(FaultError::Io) => signal = Signal::Sigbus,
+            Err(FaultError::NotMapped) => {}
+        }
     }
     if error_code & PAGE_FAULT_USER != 0 {
-        kill_process(format_args!(
-            "page fault with error code {error_code:#b} when accessing {vaddr:#X} from \
-             instruction at {return_ip:#X}"
-        ));
+        kill_process(
+            signal,
+            format_args!(
+                "page fault with error code {error_code:#b} when accessing {vaddr:#X} from \
+                 instruction at {return_ip:#X}"
+            ),
+        );
     }
     panic!(
         "page fault with error code {error_code:#b} occurred when trying to access {vaddr:#X} from instruction at {return_ip:#X}"
@@ -38,9 +50,10 @@ pub fn page_fault(vaddr: usize, error_code: u32, return_ip: usize, interrupts_we
 }
 
 /// Kills the running process for an exception it caused in user mode.
-pub fn user_exception(name: &str, error_code: u64, return_ip: usize) -> ! {
+pub fn user_exception(signal: Signal, name: &str, error_code: u64, return_ip: usize) -> ! {
     intr_enable();
-    kill_process(format_args!(
-        "{name} with error code {error_code:#X} at instruction {return_ip:#X}"
-    ));
+    kill_process(
+        signal,
+        format_args!("{name} with error code {error_code:#X} at instruction {return_ip:#X}"),
+    );
 }

@@ -109,6 +109,29 @@
 
 #define CLOCK_MONOTONIC 1
 
+#define CLOCK_MONOTONIC_RAW 4
+
+#define CLOCK_REALTIME_COARSE 5
+
+#define CLOCK_MONOTONIC_COARSE 6
+
+#define CLOCK_BOOTTIME 7
+
+/**
+ * `waitpid` returns 0 if no child has exited.
+ */
+#define WNOHANG 1
+
+/**
+ * No effect: no child stops.
+ */
+#define WUNTRACED 2
+
+/**
+ * No effect: no child continues.
+ */
+#define WCONTINUED 8
+
 #define PROT_READ 1
 
 #define PROT_WRITE 2
@@ -380,7 +403,7 @@ int32_t mount(const char *device, const char *target, const char *filesystem_typ
 /**
  * Waits for the child `pid` (any child, if it is -1 or 0) to exit, and
  * returns its pid. Writes its status to `stat`, unless that is null.
- * `options` is ignored.
+ * With `WNOHANG` in `options`, returns 0 if no child has exited.
  */
 int32_t waitpid(int32_t pid, int32_t *stat, int32_t options);
 
@@ -416,7 +439,8 @@ int32_t pipe(int32_t *fds);
 int32_t execve(const char *filename, const char *const *argv, const char *const *envp);
 
 /**
- * Not implemented: fails with `ENOSYS`.
+ * Sleeps for `duration`. `remainder` is not used: nothing interrupts the
+ * call.
  */
 int32_t nanosleep(const struct Timespec *duration, struct Timespec *remainder);
 

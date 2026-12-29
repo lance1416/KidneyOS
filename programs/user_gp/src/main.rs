@@ -1,8 +1,8 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
-//! Causes a general protection fault in user mode, which must kill only this
-//! process (`make KIDNEYOS_TEST=usergp smoke-test`).
+//! Causes a general protection fault or a breakpoint exception in user mode,
+//! which must kill only this process (`make KIDNEYOS_TEST=usergp smoke-test`).
 //!
 //! The pid selects the fault: processes that start together have consecutive
 //! pids. Exits with 1 if it survives.
@@ -22,7 +22,6 @@ extern "C" fn main() -> ! {
         match getpid() % 4 {
             0 => asm!("cli"),
             1 => asm!("hlt"),
-            // Ring 3 can't use the breakpoint gate.
             2 => asm!("int3"),
             _ => {
                 read_volatile(NON_CANONICAL as *const u8);

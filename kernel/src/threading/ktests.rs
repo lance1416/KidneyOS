@@ -32,7 +32,8 @@ kernel_test! {
 kernel_test! {
     /// waitpid fails at once with ECHILD for a process that isn't a child.
     fn waitpid_for_a_non_child_fails() {
-        assert_eq!(wait_for_child(WaitFor::Child(30_000)), Err(Errno::ECHILD));
-        assert_eq!(wait_for_child(WaitFor::Child(INIT_PID)), Err(Errno::ECHILD));
+        for pid in [30_000, INIT_PID] {
+            assert_eq!(wait_for_child(WaitFor::Child(pid), true), Err(Errno::ECHILD));
+        }
     }
 }

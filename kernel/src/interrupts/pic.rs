@@ -66,11 +66,15 @@ pub unsafe fn pic_remap(offset1: u8, offset2: u8) {
     }
 }
 
-/// How many cycles the PIT counts down between two interrupts.
-pub const PIT_RELOAD: u16 = 0xffff;
+/// How many cycles the PIT counts down between two interrupts: 10 ms.
+pub const PIT_RELOAD: u16 = 11932;
 
-/// Programs the PIT to interrupt at its slowest rate, about 18.2Hz (see
-/// `timer::TIMER_INTERRUPT_INTERVAL`), and unmasks all IRQs.
+/// The IRQs that have a driver: the timer, the keyboard, PIC2 and the two IDE
+/// channels.
+const USED_IRQS: u16 = 1 << 0 | 1 << 1 | 1 << 2 | 1 << 14 | 1 << 15;
+
+/// Programs the PIT to interrupt at 100 Hz (see
+/// `timer::TIMER_INTERRUPT_INTERVAL`), and unmasks the IRQs in use.
 ///
 /// # Safety
 ///
@@ -86,9 +90,10 @@ pub unsafe fn init_pit() {
         out(0x40, low);
         out(0x40, high);
 
-        // Unmask all IRQs.
-        out(PIC1_DATA, 0x0);
-        out(PIC2_DATA, 0x0);
+        // A set bit masks an IRQ.
+        let [mask1, mask2] = (!USED_IRQS).to_le_bytes();
+        out(PIC1_DATA, mask1);
+        out(PIC2_DATA, mask2);
     }
 }
 
@@ -144,7 +149,9 @@ fn io_wait() {
 
 #[cfg(target_os = "none")]
 mod ktests {
-    use super::{OCW3_READ_IN_SERVICE, PIC_EOI, PIC1_CMD, PIC2_CMD, inb, out, outb, send_eoi};
+    use super::{
+        OCW3_READ_IN_SERVICE, PIC_EOI, PIC1_CMD, PIC2_CMD, PIC2_DATA, inb, out, outb, send_eoi,
+    };
     use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
     use core::arch::asm;
 
@@ -201,6 +208,12 @@ mod ktests {
             const PERIODIC_INTERRUPT: u8 = 1 << 6;
 
             let _interrupts = hold_interrupts(IntrLevel::IntrOff);
+            // SAFETY: Interrupts are masked, and the mask is restored below.
+            let mask = unsafe {
+                let mask = inb(PIC2_DATA);
+                out(PIC2_DATA, mask & !(1 << 0));
+                mask
+            };
             // Make the RTC raise IRQ 8, the first of PIC2.
             rtc_register(STATUS_C);
             let status_b = rtc_register(STATUS_B);
@@ -219,8 +232,11 @@ mod ktests {
             unsafe { asm!("int 0x2F") };
             let in_service = [PIC1_CMD, PIC2_CMD].map(|port| read(port, OCW3_READ_IN_SERVICE));
             // SAFETY: The poll put IRQ 8 in service, and the handler must have
-            // ended the IRQ of PIC1.
-            unsafe { out(PIC2_CMD, PIC_EOI) };
+            // ended the IRQ of PIC1. The mask is the earlier one.
+            unsafe {
+                out(PIC2_CMD, PIC_EOI);
+                out(PIC2_DATA, mask);
+            }
             rtc_register(STATUS_C);
             assert_eq!(in_service, [0, 1 << 0]);
         }

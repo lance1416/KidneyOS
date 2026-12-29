@@ -58,14 +58,31 @@ fn check_getrandom() {
 
 fn check_unimplemented() {
     check(3, is_error(fork(), Errno::ENOSYS));
+}
+
+fn check_nanosleep() {
+    for (tv_sec, tv_nsec) in [(-1, 0), (0, -1), (0, 1_000_000_000)] {
+        let duration = Timespec { tv_sec, tv_nsec };
+        check(
+            4,
+            is_error(nanosleep(&raw const duration, null_mut()), Errno::EINVAL),
+        );
+    }
+    check(
+        80,
+        is_error(nanosleep(core::ptr::null(), null_mut()), Errno::EFAULT),
+    );
+    let monotonic = i32::try_from(CLOCK_MONOTONIC).unwrap_or(-1);
+    let (mut start, mut end) = (Timespec::default(), Timespec::default());
     let duration = Timespec {
         tv_sec: 0,
-        tv_nsec: 0,
+        tv_nsec: 30_000_000,
     };
-    check(
-        4,
-        is_error(nanosleep(&raw const duration, null_mut()), Errno::ENOSYS),
-    );
+    check(81, clock_gettime(monotonic, &raw mut start) == 0);
+    check(82, nanosleep(&raw const duration, null_mut()) == 0);
+    check(83, clock_gettime(monotonic, &raw mut end) == 0);
+    let slept = (end.tv_sec - start.tv_sec) * 1_000_000_000 + end.tv_nsec - start.tv_nsec;
+    check(84, slept >= duration.tv_nsec);
 }
 
 fn check_mmap() {
@@ -178,6 +195,8 @@ fn check_waitpid() {
     );
     // No child.
     check(62, is_error(waitpid(-1, &raw mut status, 0), Errno::ECHILD));
+    // An unknown option.
+    check(85, is_error(waitpid(-1, &raw mut status, 4), Errno::EINVAL));
     // Not a child of itself.
     check(
         24,
@@ -281,6 +300,7 @@ kidneyos_syscalls::entry_point!(main);
 extern "C" fn main() -> ! {
     check_getrandom();
     check_unimplemented();
+    check_nanosleep();
     check_mmap();
     check_getdents();
     check_dup2();

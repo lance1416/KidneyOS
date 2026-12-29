@@ -30,8 +30,8 @@ KIDNEYOS_TRACE_SYSCALLS ?=
 
 # The settings of the smoke test for each KIDNEYOS_TEST (see docs/testing.md).
 
-# SMOKE_FATAL for tests whose processes must be killed. A killed process exits
-# with -1, so a positive exit code means that it survived its fault.
+# SMOKE_FATAL for tests whose processes must be killed. An exit code that isn't
+# 0 means that a process survived its fault.
 SMOKE_FATAL_USER := panicked at|boot error|exited with code [1-9]
 ifeq ($(KIDNEYOS_TEST),)
 # A normal boot. The two preemption test threads both print only if the timer
@@ -43,10 +43,10 @@ else ifeq ($(KIDNEYOS_TEST),pagefault)
 # The kernel writes to an unmapped address, and the page fault handler maps it.
 SMOKE_EXPECT := 'page fault: cr2=0x00000BADBEEF0128' 'KIDNEYOS_TEST=pagefault: passed'
 else ifeq ($(KIDNEYOS_TEST),usergp)
-# Processes that cause general protection faults are killed, and another
-# process still runs.
+# Processes that cause exceptions are killed, and another process still runs.
 override KIDNEYOS_INIT := user_gp,user_gp,user_gp,user_gp,bss
-SMOKE_EXPECT := '4*killed: general protection fault' 'exited with code 0'
+SMOKE_EXPECT := '3*killed: general protection fault' 'killed: breakpoint' \
+	'exited with code 0'
 SMOKE_FATAL := $(SMOKE_FATAL_USER)
 else ifeq ($(KIDNEYOS_TEST),protfault)
 # The same for page faults that are protection violations.
@@ -332,11 +332,12 @@ PROGRAM_TESTS += pipe_eof
 PROGRAM_TEST_INIT_pipe_eof := pipe_eof
 PROGRAM_TEST_EXPECT_pipe_eof := 'exited with code 0'
 
-# The process model. Its children print "exited with code 0" too, so the test
+# The process model. One child gets killed. Its children print "exited with code 0" too, so the test
 # waits for process 2, the first init program.
 PROGRAM_TESTS += process_model
 PROGRAM_TEST_INIT_process_model := process_model
-PROGRAM_TEST_EXPECT_process_model := 'Process 2 exited with code 0'
+PROGRAM_TEST_EXPECT_process_model := 'killed: invalid opcode' 'Process 2 exited with code 0'
+PROGRAM_TEST_FATAL_process_model := panicked at|boot error|Process 2 exited with code [1-9]
 PROGRAM_TEST_QEMU_FLAGS_process_model := -m 64M
 
 # The `syscall` instruction keeps every register but rax, rcx and r11.

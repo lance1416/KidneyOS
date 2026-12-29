@@ -5,14 +5,15 @@
 //!
 //! - `waitpid` works only on children.
 //! - A process that exits closes its files.
-//! - `execve` keeps the pid.
+//! - `execve` keeps the pid, and resets the floating-point state.
+//! - The status of a killed process has the signal.
 //! - Processes that are started and reaped leak no frames.
 //!
 //! Exits with 0 on success, and otherwise with the number of the check that
 //! failed.
 
 use core::ffi::c_char;
-use kidneyos_syscalls::{Errno, O_CREATE};
+use kidneyos_syscalls::{Errno, O_CREATE, WNOHANG};
 
 // `programs.mk` builds it first.
 const CHILD_PROGRAM: &[u8] =
@@ -20,6 +21,9 @@ const CHILD_PROGRAM: &[u8] =
 
 const CHILD_PATH: *const c_char = c"/process_child".as_ptr();
 const MODE_PATH: *const c_char = c"/child_mode".as_ptr();
+
+/// The signal for an invalid instruction.
+const SIGILL: i32 = 4;
 
 /// The number of processes in each half of the leak check.
 const ROUNDS: usize = 200;
@@ -143,6 +147,28 @@ extern "C" fn main() -> ! {
     // `execve` keeps the pid.
     let child = spawn(b'e');
     check(20, wait(child) == (child, 0));
+
+    // ... and resets the floating-point state.
+    let child = spawn(b'f');
+    check(21, wait(child) == (child, 0));
+
+    // `WNOHANG` doesn't wait for a child that runs.
+    check(22, kidneyos_syscalls::pipe(fds.as_mut_ptr()) == 0);
+    check(23, kidneyos_syscalls::dup2(fds[0], 9) == 9);
+    let child = spawn(b'r');
+    let mut status = 0;
+    let waited = kidneyos_syscalls::waitpid(child, &raw mut status, WNOHANG);
+    check(24, waited == 0);
+    check(25, kidneyos_syscalls::write(fds[1], b"x".as_ptr(), 1) == 1);
+    check(26, wait(child) == (child, 0));
+    for fd in [fds[0], fds[1], 9] {
+        check(27, kidneyos_syscalls::close(fd) == 0);
+    }
+
+    // The status of a killed process is the number of the signal.
+    let child = spawn(b'i');
+    let waited = kidneyos_syscalls::waitpid(child, &raw mut status, 0);
+    check(28, waited == child && status == SIGILL);
 
     // Processes that are started and reaped leak no frames. The first rounds
     // are not counted: the kernel's tables still grow, and its boot-time work

@@ -132,6 +132,24 @@ impl FpuState {
         area.0[24..28].copy_from_slice(&0x1F80_u32.to_le_bytes());
         Self(area)
     }
+
+    /// Loads the x87 and SSE registers.
+    ///
+    /// # Safety
+    ///
+    /// SSE must be enabled (see `enable_sse` in kmain.rs), and the running
+    /// thread must not need its registers any more.
+    pub unsafe fn load(&self) {
+        // SAFETY: The area is 512 bytes, 16-byte aligned, and holds a valid
+        // state.
+        unsafe {
+            core::arch::asm!(
+                "fxrstor64 [{}]",
+                in(reg) self.0.0.as_ptr(),
+                options(nostack, preserves_flags, readonly),
+            );
+        }
+    }
 }
 
 /// Saves the x87 and SSE registers in `from`, and loads those of `to`.

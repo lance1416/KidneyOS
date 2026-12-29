@@ -136,7 +136,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         pic::init_pit();
     }
     println!("PIT set up!");
-    time::measure_tsc_rate();
+    time::init();
 
     let kernel_threads: &[ThreadFunction] = match TEST {
         Some("sleep") => &[timer::sleep_test::long, timer::sleep_test::short],
@@ -318,7 +318,7 @@ const PRINTSTORM_LINES: usize = 300;
 /// the shell no input.
 const PRINTSTORM_SCANCODES: [u8; 2] = [0x2A, 0xAA];
 /// The longest wait for the keyboard handler, in timer ticks (30 seconds).
-const PRINTSTORM_TIMEOUT_TICKS: u64 = 18 * 30;
+const PRINTSTORM_TIMEOUT_TICKS: u64 = 30 * 100;
 /// The unmapped kernel address it writes to once. It is in the top-level page
 /// table entry of the kernel image, which every address space shares.
 const PRINTSTORM_FAULT_ADDRESS: u64 = 0xFFFF_FFA0_BADB_E000;

@@ -52,8 +52,8 @@ works as on Linux.
 | `0x14` | `getpid()` | |
 | `0x40` | `getppid()` | |
 | `0x9e` | `scheduler_yield()` | Linux's `sched_yield`. |
-| `0xa2` | `nanosleep(duration, remainder)` | Not implemented: gives `ENOSYS`. |
-| `0x109` | `clock_gettime(clock_id, timespec)` | Supports the realtime (0) and monotonic (1) clocks. |
+| `0xa2` | `nanosleep(duration, remainder)` | Nothing interrupts it, so it never writes `remainder`. |
+| `0x109` | `clock_gettime(clock_id, timespec)` | The clocks are `CLOCK_REALTIME`, `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME`, and the `RAW` and `COARSE` clocks, which are not different from the others. |
 | `0x163` | `getrandom(buf, size, flags)` | Fails with `ENOSYS` if the CPU has no RDRAND. |
 | `0x200` | `spawn(path, argv, envp)` | Starts a program as a child process and returns its pid. See [Processes](./process-model.md#starting-a-program-spawn). |
 | `0x201` | `frames_in_use()` | Returns the number of physical frames in use, for leak tests. |
