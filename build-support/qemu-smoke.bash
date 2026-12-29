@@ -13,6 +13,9 @@
 #   SMOKE_EXIT   The exit code that the kernel must end QEMU with, in addition
 #                to the strings: pass (33) or fail (35). See docs/testing.md.
 #                If it is empty, the strings are enough.
+#   SMOKE_KEYS   Keys to press, separated by spaces, with the names that the
+#                `sendkey` command of the QEMU monitor uses.
+#   SMOKE_KEYS_AFTER  The string in the log after which to press the keys.
 
 set -euo pipefail
 
@@ -35,6 +38,8 @@ done
 shift # --
 fatal=${SMOKE_FATAL:-panicked at|boot error|Process [0-9]+ killed}
 want_exit=${SMOKE_EXIT:-}
+keys=${SMOKE_KEYS:-}
+keys_after=${SMOKE_KEYS_AFTER:-}
 [[ -z $want_exit || $want_exit == pass || $want_exit == fail ]] || {
   echo "SMOKE_EXIT must be empty, 'pass' or 'fail', not '$want_exit'" >&2
   exit 2
@@ -46,7 +51,16 @@ readonly exit_passed=33 exit_failed=35
 mkdir -p "$(dirname "$log")"
 : >"$log"
 
-"$qemu" -display none -serial "file:$log" "$@" &
+if [[ -n $keys ]]; then
+  # The QEMU monitor reads its commands from file descriptor 3.
+  fifo_dir=$(mktemp -d)
+  mkfifo "$fifo_dir/monitor"
+  exec 3<>"$fifo_dir/monitor"
+  rm -r "$fifo_dir"
+  "$qemu" -display none -serial "file:$log" -monitor stdio "$@" <&3 >/dev/null &
+else
+  "$qemu" -display none -serial "file:$log" "$@" &
+fi
 qemu_pid=$!
 trap 'kill "$qemu_pid" 2>/dev/null || true' EXIT
 
@@ -94,6 +108,12 @@ for ((i = 0; i < timeout_seconds; i++)); do
       echo "QEMU exited early (exit code $status)." >&2
     fi
     break
+  fi
+  if [[ -n $keys ]] && grep -qF -- "$keys_after" "$log"; then
+    for key in $keys; do
+      echo "sendkey $key" >&3
+    done
+    keys=
   fi
   if [[ -z $want_exit ]] && ! missing >/dev/null; then
     echo "Smoke test passed: saw all ${#expected[@]} expected strings after ~${i}s."

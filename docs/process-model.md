@@ -16,7 +16,9 @@ At boot, the kernel starts the init programs as children of pid 1, with pids
 2, 3 and so on. They are built into the kernel, and the
 [build option `KIDNEYOS_INIT`](./building.md#build-options) chooses them.
 Each one gets its name as `argv[0]`, and an empty environment. Their standard
-input is empty, and their standard output and error go to the console.
+input, output and error are the [console](#the-console).
+
+The kernel shell starts when no user process is left.
 
 ## Starting a program: `spawn`
 
@@ -64,6 +66,21 @@ arguments to the program's main function:
   point is in `programs/crt0.S`, and exits with the result of `main`.
 - Rust programs use `kidneyos_syscalls::entry_point!(main)`, where `main` has
   the same parameters and never returns.
+
+## The console
+
+A write to the console goes to the screen and the serial port. A read takes
+the input of the PS/2 keyboard, one line at a time
+(`drivers/input/terminal.rs`):
+
+- The read blocks until the user presses Enter. It returns at most one line,
+  with its newline. If the buffer is too small, the next read returns the rest.
+- The terminal shows the characters, and Backspace removes the last one.
+- Ctrl-D at the start of a line is the end of the file: the read returns 0.
+- If more than one process reads, each line goes to one of them.
+
+In QEMU, type in its window. The keyboard doesn't work without a display
+(`make run-qemu-ng`), because the serial port has no input.
 
 ## Ending: `exit`
 
@@ -113,5 +130,5 @@ change to the user copies (`kernel/src/mem/user.rs`).
 
 ## Tests
 
-The `process_model`, `waitpid`, `execve` and `args`
+The `process_model`, `waitpid`, `execve`, `args` and `keyboard`
 [program tests](./testing.md#program-tests) check the rules on this page.

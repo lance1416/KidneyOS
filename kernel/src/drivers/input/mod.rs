@@ -1,5 +1,6 @@
 pub mod input_core;
 pub mod keyboard;
+pub mod terminal;
 
 use crate::sync::wait_queue::WaitQueue;
 

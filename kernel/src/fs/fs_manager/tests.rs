@@ -566,18 +566,17 @@ fn ftruncate() {
         contents(&mut root, cwd, "/file").unwrap(),
         b"test\0\0\0\0\0\0"
     );
-    assert_eq!(errno(root.ftruncate(&OpenFile::Null, 0)), Errno::EINVAL);
+    assert_eq!(errno(root.ftruncate(&OpenFile::Console, 0)), Errno::EINVAL);
 }
 
 #[test]
 fn special_files_have_no_inode() {
     let (mut root, _) = setup();
     // (Not a pipe: its lock can't run on the host.)
-    for file in [&OpenFile::StdOut, &OpenFile::Null] {
-        assert_eq!(errno(root.inode_of(file)), Errno::EINVAL);
-        assert_eq!(errno(root.lseek(file, SeekFrom::Start, 0)), Errno::ESPIPE);
-        assert_eq!(errno(root.read(file, &mut [0; 1])), Errno::EBADF);
-    }
+    let file = &OpenFile::Console;
+    assert_eq!(errno(root.inode_of(file)), Errno::EINVAL);
+    assert_eq!(errno(root.lseek(file, SeekFrom::Start, 0)), Errno::ESPIPE);
+    assert_eq!(errno(root.read(file, &mut [0; 1])), Errno::EBADF);
 }
 
 #[test]

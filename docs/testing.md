@@ -189,6 +189,9 @@ serial output for their exit codes and for what they print. To add one:
    started as its own process. `PROGRAM_TEST_QEMU_FLAGS_name` adds QEMU flags
    (for example `-m 64M`). `PROGRAM_TEST_FATAL_name` replaces the pattern
    that fails the test, which by default includes a killed process.
+   `PROGRAM_TEST_KEYS_name` lists keys to press, with the names of the
+   `sendkey` command of QEMU. The test presses them when the output contains
+   `PROGRAM_TEST_KEYS_AFTER_name`.
 
 Every program that `programs.mk` builds must run in some test. Delete a
 program that no test runs.

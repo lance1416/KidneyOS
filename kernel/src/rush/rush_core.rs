@@ -1,13 +1,15 @@
-use crate::drivers::input::INPUT_WAITERS;
+use crate::drivers::input::terminal;
 use crate::rush::env::{HOST_NAME, current_dir};
 use crate::rush::parser::parse_input;
-use crate::system::input_buffer;
+use crate::system::processes;
+use crate::threading::process;
 use crate::threading::scheduling::scheduler_yield_and_continue;
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::SeqCst;
-use kidneyos_shared::{console, print, println};
+use kidneyos_shared::{print, println};
 
 /// Whether the disks are registered.
 pub static IS_SYSTEM_FULLY_INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -19,35 +21,26 @@ pub extern "C" fn rush_loop() -> ! {
         scheduler_yield_and_continue();
     }
 
-    let mut line = String::new();
-    print_prompt(false);
+    wait_for_user_processes();
+
+    let mut line = vec![0; terminal::MAX_LINE];
     loop {
-        let mut input = None;
-        INPUT_WAITERS.wait_until(|| {
-            input = input_buffer().lock().getc();
-            input.is_some()
-        });
-        match input {
-            None => unreachable!("wait_until returns when there is input"),
-            // Backspace or Delete.
-            Some(0x08 | 0x7F) => {
-                if line.pop().is_some() {
-                    console::lock().backspace();
-                }
-            }
-            Some(b'\r') => {
-                println!();
-                parse_input(&line);
-                line.clear();
-                print_prompt(false);
-            }
-            Some(c) => {
-                let c = char::from(c);
-                line.push(c);
-                print!("{c}");
-            }
+        print_prompt(false);
+        let length = terminal::read(&mut line);
+        if length == 0 {
+            // Ctrl-D: the kernel shell can't exit.
+            println!();
         }
+        parse_input(&String::from_utf8_lossy(&line[..length]));
     }
+}
+
+/// Waits until the kernel process is the only one, so that the programs get the
+/// keyboard input first.
+fn wait_for_user_processes() {
+    process::current()
+        .child_exited
+        .wait_until(|| processes().tree.lock().len() == 1);
 }
 
 fn print_prompt(is_root: bool) {

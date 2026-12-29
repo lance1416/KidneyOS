@@ -33,7 +33,7 @@ PROGRAMS_CARGO_INPUTS := $(addprefix $(PROJECT_DIR)/programs/,Cargo.toml Cargo.l
 
 # The C and assembly programs.
 NATIVE_PROGRAMS_DIR := $(PROGRAMS_TARGET_DIR)/bin
-C_PROGRAMS := example_c basic mmap lazy_copy mount_disk no_rdrand
+C_PROGRAMS := example_c basic mmap lazy_copy mount_disk no_rdrand keyboard
 ASM_PROGRAMS := exit syscall_abi
 # --gc-sections: the stub library is linked without `core`, and its unused
 # functions can refer to `core`.
@@ -77,6 +77,7 @@ $(eval $(call c-program,mmap,fs/mmap.c))
 $(eval $(call c-program,lazy_copy,fs/lazy_copy.c))
 $(eval $(call c-program,mount_disk,fs/mount_disk.c))
 $(eval $(call c-program,no_rdrand,no_rdrand/main.c))
+$(eval $(call c-program,keyboard,keyboard/main.c))
 
 # $(call asm-program,NAME)
 define asm-program

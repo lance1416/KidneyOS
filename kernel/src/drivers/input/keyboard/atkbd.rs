@@ -163,8 +163,8 @@ static EXTENDED_KEYMAP: &[Keymap] = &[
 
 pub fn on_keyboard_interrupt() {
     let shift: bool = L_SHIFT.load(Relaxed) || R_SHIFT.load(Relaxed);
-    // TODO: Handle Ctrl and Alt.
-    let _ctrl: bool = L_CTRL.load(Relaxed) || R_CTRL.load(Relaxed);
+    let ctrl: bool = L_CTRL.load(Relaxed) || R_CTRL.load(Relaxed);
+    // TODO: Handle Alt.
     let _alt: bool = L_ALT.load(Relaxed) || R_ALT.load(Relaxed);
 
     // SAFETY: The controller raised the interrupt because it has a byte, which
@@ -194,17 +194,15 @@ pub fn on_keyboard_interrupt() {
 
     let c = key_byte(code, shift);
 
-    if let Some(mut c) = c {
+    if let Some(c) = c {
         if release {
             return;
         }
 
-        // The keymaps have upper case letters.
-        if shift == CAPS_LOCK.load(Acquire) {
-            c = c.to_ascii_lowercase();
-        }
-
-        input_buffer().lock().putc(c);
+        let lowercase = shift == CAPS_LOCK.load(Acquire);
+        input_buffer()
+            .lock()
+            .putc(modify_letter(c, lowercase, ctrl));
         INPUT_WAITERS.wake_one();
     } else {
         match code {
@@ -232,6 +230,16 @@ fn key_byte(code: u16, shift: bool) -> Option<u8> {
         .or_else(|| map_key(case_keymap, code))
 }
 
+/// Changes the letter `c`, which is in upper case. Ctrl gives a control
+/// character, for example 0x04 for Ctrl-D. Returns other bytes unchanged.
+fn modify_letter(c: u8, lowercase: bool, ctrl: bool) -> u8 {
+    match c {
+        b'A'..=b'Z' if ctrl => c - b'@',
+        b'A'..=b'Z' if lowercase => c.to_ascii_lowercase(),
+        _ => c,
+    }
+}
+
 /// The byte for `scancode` in the keymaps `k`.
 fn map_key(k: &[Keymap], scancode: u16) -> Option<u8> {
     k.iter().find_map(|keymap| {
@@ -242,7 +250,7 @@ fn map_key(k: &[Keymap], scancode: u16) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::key_byte;
+    use super::{key_byte, modify_letter};
 
     #[test]
     fn extended_keys() {
@@ -253,6 +261,14 @@ mod tests {
         // Right Ctrl and Alt produce no byte.
         assert_eq!(key_byte(0xE01D, false), None);
         assert_eq!(key_byte(0xE038, false), None);
+    }
+
+    #[test]
+    fn letters() {
+        assert_eq!(modify_letter(b'D', false, false), b'D');
+        assert_eq!(modify_letter(b'D', true, false), b'd');
+        assert_eq!(modify_letter(b'D', true, true), 0x04);
+        assert_eq!(modify_letter(b'1', true, true), b'1');
     }
 
     #[test]

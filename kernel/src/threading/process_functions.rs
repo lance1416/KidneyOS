@@ -173,9 +173,7 @@ fn finish_exit(process: &Process, exit_code: i32) {
         let mut tree = processes().tree.lock();
         let parent = tree.parent(process.pid);
         let reaped = tree.exit(process.pid, exit_code);
-        let parent = parent
-            .filter(|&parent| parent != INIT_PID)
-            .and_then(|parent| tree.get(parent).cloned());
+        let parent = parent.and_then(|parent| tree.get(parent).cloned());
         (reaped, parent)
     };
     // Freed without the tree lock.

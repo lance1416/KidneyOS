@@ -54,10 +54,9 @@ pub enum OpenFile {
         offset: AtomicU64,
         is_dir: bool,
     },
-    /// The console.
-    StdOut,
-    /// Reads give the end of the file, and writes are discarded.
-    Null,
+    /// The console: reads come from the keyboard, and writes go to the screen
+    /// and the serial port.
+    Console,
     /// The read end of a pipe.
     PipeRead(PipeReadEnd),
     /// The write end of a pipe.
@@ -73,8 +72,8 @@ impl OpenFile {
 
     /// The standard input, output and error of a process that inherits no files.
     pub fn standard_files() -> [Arc<Self>; 3] {
-        let stdout = Arc::new(Self::StdOut);
-        [Arc::new(Self::Null), stdout.clone(), stdout]
+        let console = Arc::new(Self::Console);
+        [console.clone(), console.clone(), console]
     }
 }
 

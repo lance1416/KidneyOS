@@ -62,7 +62,7 @@ works as on Linux.
 
 | Number | Call | Notes |
 | --- | --- | --- |
-| `0x03` | `read(fd, buffer, count)` | |
+| `0x03` | `read(fd, buffer, count)` | On the [console](./process-model.md#the-console), waits for a line from the keyboard. |
 | `0x04` | `write(fd, buffer, count)` | |
 | `0x05` | `open(name, flags)` | The only flag is `O_CREATE`. Others give `EINVAL`. |
 | `0x06` | `close(fd)` | |

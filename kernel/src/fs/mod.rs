@@ -5,6 +5,7 @@ pub mod pipe;
 pub mod syscalls;
 pub mod vsfs;
 
+use crate::drivers::input::terminal;
 use crate::fs::fs_manager::{FsLocation, Mode, OpenFile};
 use crate::system::root_filesystem;
 use crate::user_program::syscall::Errno;
@@ -60,13 +61,13 @@ pub fn put_file(file: Arc<OpenFile>) -> Result<()> {
 }
 
 /// Reads from `file` at its offset. Takes the root file system lock for a
-/// regular file; a pipe blocks without it.
+/// regular file; a pipe and the console block without it.
 pub fn read(file: &OpenFile, buf: &mut [u8]) -> Result<usize> {
     match file {
         OpenFile::Regular { .. } => root_filesystem().lock().read(file, buf),
         OpenFile::PipeRead(pipe) => pipe.read(buf),
-        OpenFile::Null => Ok(0),
-        OpenFile::StdOut | OpenFile::PipeWrite(_) => Err(Error::BadFd),
+        OpenFile::Console => Ok(terminal::read(buf)),
+        OpenFile::PipeWrite(_) => Err(Error::BadFd),
     }
 }
 
@@ -76,11 +77,10 @@ pub fn write(file: &OpenFile, buf: &[u8]) -> Result<usize> {
     match file {
         OpenFile::Regular { .. } => root_filesystem().lock().write(file, buf),
         OpenFile::PipeWrite(pipe) => pipe.write(buf),
-        OpenFile::StdOut => {
+        OpenFile::Console => {
             kidneyos_shared::print!("{}", String::from_utf8_lossy(buf));
             Ok(buf.len())
         }
-        OpenFile::Null => Ok(buf.len()),
         OpenFile::PipeRead(_) => Err(Error::BadFd),
     }
 }

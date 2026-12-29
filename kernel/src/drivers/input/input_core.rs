@@ -1,4 +1,5 @@
-//! The keyboard input buffer, from the keyboard interrupt handler to the shell.
+//! The keyboard input buffer, from the keyboard interrupt handler to the
+//! [terminal](super::terminal).
 
 use core::fmt::{self, Display};
 

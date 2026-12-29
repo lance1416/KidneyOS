@@ -355,6 +355,13 @@ PROGRAM_TESTS += args
 PROGRAM_TEST_INIT_args := args
 PROGRAM_TEST_EXPECT_args := 'Process 2 exited with code 0'
 
+# A program reads lines from the keyboard. Then the shell gets the keys.
+PROGRAM_TESTS += keyboard
+PROGRAM_TEST_INIT_keyboard := keyboard
+PROGRAM_TEST_KEYS_AFTER_keyboard := Type lines
+PROGRAM_TEST_KEYS_keyboard := shift-h e l x backspace l o spc 1 ret ret t w o ret ctrl-d p w d ret
+PROGRAM_TEST_EXPECT_keyboard := 'line: Hello 1' 'line: two' 'Process 2 exited with code 0' 'kidney:/$$ pwd'
+
 # mount() of file systems on disks. The disks are the slaves of the two
 # channels: hdb has a VSFS, and hdd has a FAT-16.
 VSFS_TEST_DISK := build/vsfs-test.img
@@ -379,6 +386,8 @@ smoke-programs: $(DISK) $(VSFS_TEST_DISK) $(FAT_TEST_DISK) $(RUST_PROGRAMS_DIR)/
 	$(foreach test,$(PROGRAM_TESTS),\
 	  $(MAKE) --no-print-directory KIDNEYOS_INIT=$(PROGRAM_TEST_INIT_$(test)) iso && \
 	  $(if $(PROGRAM_TEST_FATAL_$(test)),SMOKE_FATAL='$(PROGRAM_TEST_FATAL_$(test))') \
+	  $(if $(PROGRAM_TEST_KEYS_$(test)),SMOKE_KEYS='$(PROGRAM_TEST_KEYS_$(test))' \
+	    SMOKE_KEYS_AFTER='$(PROGRAM_TEST_KEYS_AFTER_$(test))') \
 	  build-support/qemu-smoke.bash $(QEMU) $(SMOKE_TIMEOUT) build/smoke-$(test).log \
 	    $(PROGRAM_TEST_EXPECT_$(test)) -- $(QEMU_FLAGS) $(PROGRAM_TEST_QEMU_FLAGS_$(test)) && ) true
 	@# Leave the default kernel built.

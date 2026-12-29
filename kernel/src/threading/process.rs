@@ -41,7 +41,8 @@ pub struct ProcessControlBlock {
 /// kernel threads, and never exits.
 pub struct Process {
     pub pid: Pid,
-    /// The threads that wait in `waitpid`. A child's exit wakes them.
+    /// The threads that wait in `waitpid`. A child's exit wakes them. In the
+    /// kernel process, the shell waits here for the init programs.
     pub child_exited: WaitQueue,
     /// Don't hold it across blocking work (I/O, a sleep lock, a user copy):
     /// copy what you need, or clone the `Arc`s.
@@ -168,7 +169,6 @@ impl<V> IdMap<V> {
         self.entries.iter_mut().map(|(&id, value)| (id, value))
     }
 
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -299,7 +299,6 @@ impl<P> ProcessTree<P> {
     }
 
     /// The number of processes that haven't been reaped.
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.processes.len()
     }

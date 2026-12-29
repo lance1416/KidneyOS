@@ -85,12 +85,12 @@ Take locks in this order. Never take a lock that is above one you hold.
 
 | Order | Lock | Kind |
 | --- | --- | --- |
-| 1 | `root_filesystem` | `SleepMutex` |
+| 1 | `root_filesystem`, or the unread input of the terminal (never both) | `SleepMutex` |
 | 2 | The block manager, and then an ATA channel | `RwLock`, `SleepMutex` |
 | 3 | A process's `ProcessControlBlock` (`Process::pcb`) | `Mutex` |
 | 4 | The waiters of a `WaitQueue`, or the timer's `SLEEPERS` (never both) | `SpinLockIrq` |
 | 5 | `running_thread` | `SpinLockIrq` |
-| 6 | The process tree, the tid allocator, the contents of a pipe | `SpinLockIrq` |
+| 6 | The process tree, the tid allocator, the contents of a pipe, the keyboard input buffer | `SpinLockIrq` |
 | 7 | An `AddressSpace` | `SpinLockIrq` |
 | 8 | `scheduler` | `SpinLockIrq` |
 | 9 | The kernel heap, then `KERNEL_PAGES`, then `FRAMES` | Interrupts masked, `SpinLockIrq` |
