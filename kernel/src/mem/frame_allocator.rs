@@ -1,6 +1,8 @@
 //! The frame allocator. Its core map has one entry for each frame.
 
 pub mod placement_algorithms;
+#[cfg(test)]
+mod placement_test;
 
 use self::placement_algorithms::PlacementAlgorithm;
 

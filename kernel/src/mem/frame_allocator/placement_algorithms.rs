@@ -1,4 +1,9 @@
-//! Frame placement policies.
+//! Frame placement policies. `KernelPlacement` in `mem/kernel_allocator.rs`
+//! chooses the one that the kernel uses.
+#![cfg_attr(
+    not(test),
+    allow(dead_code, reason = "the kernel uses only one of the policies")
+)]
 
 use super::CoreMapEntry;
 use core::alloc::AllocError;
@@ -28,17 +33,10 @@ pub struct NextFit {
 
 /// Takes the first range that fits.
 #[derive(Default)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the tests use this algorithm")
-)]
 pub struct FirstFit;
+
 /// Takes the smallest range that fits.
 #[derive(Default)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "only the tests use this algorithm")
-)]
 pub struct BestFit;
 
 impl PlacementAlgorithm for NextFit {
@@ -163,6 +161,7 @@ impl PlacementAlgorithm for BestFit {
 mod tests {
     use super::*;
     use crate::mem::frame_allocator::CoreMapEntry;
+    use crate::mem::frame_allocator::placement_test::placement_test;
 
     /// Fills the coremap entries in `range` to indicate they are allocated.
     fn fill_coremap_range(core_map: &mut [CoreMapEntry], range: &Range<usize>) {
@@ -170,6 +169,21 @@ mod tests {
             assert!(!core_map[i].allocated());
             core_map[i] = core_map[i].with_next(true).with_allocated(true);
         }
+    }
+
+    #[test]
+    fn next_fit_passes_the_placement_test() {
+        placement_test::<NextFit>();
+    }
+
+    #[test]
+    fn first_fit_passes_the_placement_test() {
+        placement_test::<FirstFit>();
+    }
+
+    #[test]
+    fn best_fit_passes_the_placement_test() {
+        placement_test::<BestFit>();
     }
 
     #[test]

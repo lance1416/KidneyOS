@@ -28,7 +28,7 @@ pub trait PlacementAlgorithm: Default {
 ```
 
 `mem/frame_allocator/placement_algorithms.rs` has `NextFit`, `FirstFit` and
-`BestFit`. The kernel uses `NextFit`; to change it, replace the type in
+`BestFit`. The kernel uses `NextFit`; to change it, set `KernelPlacement` in
 `mem/kernel_allocator.rs`.
 
 ### The kernel's reserve
