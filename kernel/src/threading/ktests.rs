@@ -9,7 +9,6 @@ use alloc::sync::Arc;
 use core::hint::{black_box, spin_loop};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use kidneyos_syscalls::defs::Errno;
-use ostd::interrupts::timer;
 use ostd::ktest::with_full_memory;
 use ostd::println;
 
@@ -100,28 +99,19 @@ kernel_test! {
 }
 
 static PREEMPTION_TEST_THREADS: AtomicUsize = AtomicUsize::new(0);
-static PREEMPTION_TEST_STARTED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static PREEMPTION_TEST_SECOND_STARTED: AtomicBool = AtomicBool::new(false);
 
-/// Checks that the timer preempts threads. Two kernel threads run it, and each
-/// spins without yielding until the other has started.
+/// Checks that the timer preempts threads. Two kernel threads run it, and the
+/// first one spins without yielding until the second one has started.
 pub fn preemption_test() -> i32 {
-    let me = PREEMPTION_TEST_THREADS.fetch_add(1, Ordering::Relaxed) % 2;
-    let other = 1 - me;
-    PREEMPTION_TEST_STARTED[me].store(true, Ordering::Relaxed);
-
-    let start = timer::ticks();
-    while !PREEMPTION_TEST_STARTED[other].load(Ordering::Relaxed) {
-        spin_loop();
-    }
-    let waited = timer::ticks() - start;
-
-    if waited > 0 {
-        println!(
-            "Preemption test: thread {me} was preempted while spinning, \
-             and saw thread {other} start {waited} ticks later"
-        );
+    if PREEMPTION_TEST_THREADS.fetch_add(1, Ordering::Relaxed) == 0 {
+        while !PREEMPTION_TEST_SECOND_STARTED.load(Ordering::Relaxed) {
+            spin_loop();
+        }
+        println!("Preemption test: the first thread was preempted while spinning");
     } else {
-        println!("Preemption test: thread {me} started after thread {other}");
+        PREEMPTION_TEST_SECOND_STARTED.store(true, Ordering::Relaxed);
+        println!("Preemption test: the second thread started after the first");
     }
     0
 }

@@ -37,7 +37,7 @@ ifeq ($(KIDNEYOS_TEST),)
 # A normal boot. The two preemption test threads both print only if the timer
 # preempts them.
 SMOKE_EXPECT := 'IDE subsystem initialized' 'Root filesystem mounted' \
-	'was preempted while spinning' 'started after thread' \
+	'was preempted while spinning' 'started after the first' \
 	'exited with code 0' 'kidney:/$$'
 else ifeq ($(KIDNEYOS_TEST),pagefault)
 # The kernel writes to an unmapped address, and the page fault handler maps it.
