@@ -54,8 +54,9 @@ To mount it from a user program, add its type to `mount` in
 `fs/syscalls.rs`.
 
 Methods return a `vfs::Error`, which the kernel converts to an `Errno`.
-`vfs/read_only_test.rs` has a host test that compares a file system with a
-directory on the host.
+Two files have host tests for any file system: `vfs/read_only_test.rs`
+compares it with a directory on the host, and `vfs/writable_test.rs` changes
+its files and directories.
 
 ## Limits
 

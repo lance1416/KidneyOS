@@ -7,6 +7,8 @@ pub mod path;
 #[cfg(test)]
 pub mod read_only_test;
 pub mod tempfs;
+#[cfg(test)]
+pub mod writable_test;
 
 use crate::block::block_error::BlockError;
 use crate::user_program::syscall::{self, Errno};

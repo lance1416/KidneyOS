@@ -408,6 +408,7 @@ impl SimpleFileSystem for TempFS {
 #[cfg(test)]
 mod tests {
     use super::TempFS;
+    use crate::vfs::writable_test::writable_test;
     use crate::vfs::{
         Error, FileHandle, FileSystem, INodeNum, INodeType, OwnedDirEntry, OwnedPath, Path, Result,
     };
@@ -546,6 +547,11 @@ mod tests {
         }
         Ok(vec)
     }
+    #[test]
+    fn passes_the_writable_test() {
+        writable_test(TempFS::new(), |fs| fs);
+    }
+
     #[test]
     fn simple_write_read() {
         let mut fs = TempFS::new();
