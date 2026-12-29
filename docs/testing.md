@@ -165,8 +165,8 @@ and `build-support/qemu-smoke.bash` reads the exit code:
 
 ## Program tests
 
-A program test boots the kernel with user programs as init, and checks what
-they print through the kernel (their exit codes). To add one:
+A program test boots the kernel with user programs as init, and checks the
+serial output for their exit codes and for what they print. To add one:
 
 1. Write the program:
    - Rust: a new package in `programs/<name>`, a member in

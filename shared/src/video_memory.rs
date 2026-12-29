@@ -5,8 +5,6 @@
 
 use core::fmt;
 
-pub use crate::console::video_memory_writer;
-
 /// The physical address of the VGA text buffer.
 pub const VIDEO_MEMORY_PHYS: usize = 0xb8000;
 /// The address of the VGA text buffer in the direct map.

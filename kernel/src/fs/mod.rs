@@ -9,6 +9,7 @@ use crate::fs::fs_manager::{FsLocation, Mode, OpenFile};
 use crate::system::root_filesystem;
 use crate::user_program::syscall::Errno;
 use crate::vfs::{Error, Path, Result};
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -76,11 +77,7 @@ pub fn write(file: &OpenFile, buf: &[u8]) -> Result<usize> {
         OpenFile::Regular { .. } => root_filesystem().lock().write(file, buf),
         OpenFile::PipeWrite(pipe) => pipe.write(buf),
         OpenFile::StdOut => {
-            use core::fmt::Write;
-            let string = alloc::string::String::from_utf8_lossy(buf);
-            kidneyos_shared::video_memory::video_memory_writer()
-                .write_str(&string)
-                .map_err(|_| Error::Io)?;
+            kidneyos_shared::print!("{}", String::from_utf8_lossy(buf));
             Ok(buf.len())
         }
         OpenFile::Null => Ok(buf.len()),

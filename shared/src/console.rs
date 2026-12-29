@@ -169,28 +169,6 @@ pub unsafe fn emergency_print(args: fmt::Arguments) {
     console.write_fmt_to_both(Some(Attribute::new(Colour::Red, Colour::Black)), args);
 }
 
-/// Exclusive access to the screen (see [`video_memory_writer`]).
-pub struct VideoGuard(ConsoleGuard);
-
-impl Deref for VideoGuard {
-    type Target = VideoMemoryWriter;
-
-    fn deref(&self) -> &VideoMemoryWriter {
-        &self.0.video
-    }
-}
-
-impl DerefMut for VideoGuard {
-    fn deref_mut(&mut self) -> &mut VideoMemoryWriter {
-        &mut self.0.video
-    }
-}
-
-/// Takes the console, and returns its screen. Panics if the console is held.
-pub fn video_memory_writer() -> VideoGuard {
-    VideoGuard(lock())
-}
-
 /// The interrupt flag. A host process can't mask interrupts, so this does nothing
 /// in host tests.
 mod irq {
