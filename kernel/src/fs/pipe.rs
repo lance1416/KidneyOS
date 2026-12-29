@@ -8,13 +8,13 @@
 //! [`PipeBuffer`] holds the state and never blocks. [`Pipe`] adds the lock and
 //! the wait queues.
 
-use crate::interrupts::mutex_irq::SpinLockIrq;
-use crate::mem::frame::can_grow;
-use crate::sync::wait_queue::WaitQueue;
 use crate::vfs::{Error, Result};
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::fmt::{Debug, Formatter};
+use ostd::interrupts::mutex_irq::SpinLockIrq;
+use ostd::mem::frame::can_grow;
+use ostd::sync::wait_queue::WaitQueue;
 
 /// The most bytes that a pipe holds (as on Linux).
 pub const PIPE_CAPACITY: usize = 64 * 1024;

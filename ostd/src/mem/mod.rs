@@ -1,14 +1,23 @@
-//! The layout of physical and virtual memory.
+//! The layout of physical and virtual memory, the kernel allocator, and the
+//! page tables of user address spaces.
 
+mod dummy_allocator;
+pub mod frame;
+pub mod frame_allocator;
 pub mod frames;
+mod kernel_allocator;
 pub mod regions;
+mod subblock_allocator;
+pub mod vm_space;
+
+pub use kernel_allocator::{KernelAllocator, kernel_allocator};
 
 use crate::sizes::{KB, MB};
 
 pub const PAGE_FRAME_SIZE: usize = 4 * KB;
 pub const HUGE_PAGE_SIZE: usize = 2 * MB;
 
-/// The start of the kernel stacks (`kernel/src/threading/kernel_stack.rs`).
+/// The start of the kernel stacks (`task/kernel_stack.rs`).
 pub const KERNEL_STACKS_START: usize = 0xFFFF_FF00_0000_0000;
 
 /// Where the kernel image is linked: physical address `p` of the image is at

@@ -7,14 +7,14 @@
 //! The lock of an address space masks interrupts, so [`AddressSpace::fault`]
 //! releases it while it reads a file.
 
-use super::frame::{Frame, can_grow};
-use super::vm_space::{MapError, VmSpace};
 use super::vma::{FaultError, FileRefs, PagePlan, PageSource, VMA, VMAList};
-use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::system::root_filesystem;
 use crate::threading::current_address_space;
 use core::alloc::AllocError;
 use core::ops::Range;
+use ostd::interrupts::mutex_irq::SpinLockIrq;
+use ostd::mem::frame::{Frame, can_grow};
+use ostd::mem::vm_space::{MapError, VmSpace};
 use ostd::mem::{PAGE_FRAME_SIZE, USER_TOP};
 use ostd::paging::PageFlags;
 

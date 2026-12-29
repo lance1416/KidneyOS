@@ -2,10 +2,10 @@
 
 use super::thread_control_block::{ThreadControlBlock, ThreadStatus};
 use super::thread_functions::clean_up_thread;
-use crate::interrupts::{IntrLevel, intr_get_level};
 use crate::system::threads;
-use crate::task;
 use alloc::boxed::Box;
+use ostd::interrupts::{IntrLevel, intr_get_level};
+use ostd::task;
 
 /// Switches from the running thread to `next`, a ready thread from the
 /// scheduler. Returns when the running thread runs again (never, if it is

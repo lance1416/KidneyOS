@@ -1,9 +1,9 @@
 //! Blocking and waking threads.
 
 use super::scheduling::{scheduler_yield_and_block, thread_queues};
-use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
 use crate::system::threads;
 use crate::threading::process::Tid;
+use ostd::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
 
 /// Blocks the running thread until [`wake_thread`] is called for it. Returns at
 /// once if it was called since the thread last slept, so no wakeup is lost.

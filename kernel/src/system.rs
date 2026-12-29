@@ -3,11 +3,11 @@
 use crate::block::block_core::BlockManager;
 use crate::drivers::input::input_core::InputBuffer;
 use crate::fs::fs_manager::RootFileSystem;
-use crate::interrupts::mutex_irq::SpinLockIrq;
-use crate::sync::rwlock::sleep::RwLock;
 use crate::threading::ThreadState;
 use crate::threading::process::ProcessState;
 use alloc::boxed::Box;
+use ostd::interrupts::mutex_irq::SpinLockIrq;
+use ostd::sync::rwlock::sleep::RwLock;
 
 pub struct SystemState {
     pub threads: ThreadState,

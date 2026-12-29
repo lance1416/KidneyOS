@@ -11,17 +11,17 @@
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::{Cwd, OpenFile};
 use crate::fs::put_file;
-use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::mem::address_space::AddressSpace;
-use crate::sync::mutex::Mutex;
-use crate::sync::wait_queue::WaitQueue;
 use crate::system::{root_filesystem, threads};
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use ostd::interrupts::mutex_irq::SpinLockIrq;
+use ostd::sync::mutex::Mutex;
+use ostd::sync::wait_queue::WaitQueue;
 
 pub type Pid = u16;
-pub use crate::task::Tid;
+pub use ostd::task::Tid;
 
 /// The pid of the kernel process, which is init.
 pub const INIT_PID: Pid = 1;

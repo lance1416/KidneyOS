@@ -5,9 +5,9 @@
     allow(dead_code, reason = "the kernel uses only one of the policies")
 )]
 
-use super::{CoreMapEntry, PlacementAlgorithm};
 use core::alloc::AllocError;
 use core::ops::Range;
+use ostd::mem::frame_allocator::{CoreMapEntry, PlacementAlgorithm};
 
 /// The policy that places the kernel's frames.
 pub type KernelPlacement = NextFit;

@@ -7,13 +7,13 @@ use super::ata_channel::AtaChannel;
 use super::ata_device::{AtaDevice, Identity};
 use crate::block::block_core::BlockType;
 use crate::block::partitions::partition_register::register_partitions;
-use crate::interrupts::{IntrLevel, intr_get_level};
 use crate::rush::rush_core::IS_SYSTEM_FULLY_INITIALIZED;
-use crate::sync::mutex::sleep::SleepMutex;
 use crate::system::block_manager;
 use alloc::boxed::Box;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
+use ostd::interrupts::{IntrLevel, intr_get_level};
+use ostd::sync::mutex::sleep::SleepMutex;
 use ostd::{eprintln, println};
 
 /// The two channels. A thread holds the lock of a channel for a whole command,

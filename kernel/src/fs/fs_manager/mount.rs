@@ -1,10 +1,10 @@
 //! The mount table.
 
 use super::manager::{FileSystemManager, ManagedFileSystem};
-use crate::sync::mutex::sleep::{SleepMutex, SleepMutexGuard};
 use crate::vfs::{Error, FileSystem, INodeNum, Result};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use ostd::sync::mutex::sleep::{SleepMutex, SleepMutexGuard};
 
 /// Identifies a mounted file system.
 pub type FileSystemID = u16;

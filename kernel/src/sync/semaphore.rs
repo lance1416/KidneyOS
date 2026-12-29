@@ -1,9 +1,9 @@
 //! A counting semaphore that blocks, built on [`WaitQueue`].
 
-use crate::sync::held_spinlocks;
-use crate::sync::wait_queue::WaitQueue;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicI32, Ordering};
+use ostd::sync::held_spinlocks;
+use ostd::sync::wait_queue::WaitQueue;
 
 /// A counting semaphore: [`acquire`](Self::acquire) takes one of `value`
 /// permits, sleeping until one is free, and [`post`](Self::post) adds one.
@@ -124,7 +124,7 @@ kernel_test! {
     /// A thread sleeps in `acquire` until another thread posts, or drops a
     /// permit.
     fn acquire_sleeps_until_a_post() {
-        use crate::interrupts::timer;
+        use ostd::interrupts::timer;
         use ktest_state::{SHARED, START, TAKEN};
 
         let permit = SHARED.acquire();

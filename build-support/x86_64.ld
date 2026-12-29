@@ -64,7 +64,7 @@ SECTIONS {
     .data ALIGN(4K) : AT(ADDR(.data) - KERNEL_BASE) {
         kernel_data_start = .;
         *(.data .data.*)
-        /* The kernel tests: an array of `KTest` (kernel/src/ktest). */
+        /* The kernel tests: an array of `KTest` (ostd/src/ktest). */
         . = ALIGN(8);
         ktests_start = .;
         KEEP(*(.ktests))

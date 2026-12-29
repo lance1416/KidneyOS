@@ -18,14 +18,11 @@ use crate::rush::rush_core::rush_loop;
 use crate::system::{processes, root_filesystem, threads};
 use crate::threading::process::{INIT_PID, Process, Tid};
 use crate::threading::process_functions::{load_program, start_user_process};
-use crate::threading::scheduling::Scheduler;
+use crate::threading::scheduling::{Scheduler, create_scheduler};
 use crate::user_program::args::ProgramArgs;
-use crate::{
-    interrupts::{IntrLevel, intr_enable, intr_get_level, mutex_irq::SpinLockIrq},
-    threading::scheduling::create_scheduler,
-};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use ostd::interrupts::{IntrLevel, intr_enable, intr_get_level, mutex_irq::SpinLockIrq};
 use ostd::println;
 use thread_control_block::ThreadControlBlock;
 

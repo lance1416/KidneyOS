@@ -18,7 +18,6 @@
 //! If a page goes away between the check of a range and the copy, the copy
 //! fails with [`Errno::EFAULT`].
 
-use crate::arch;
 use crate::mem::address_space::fault_in_user_page;
 use crate::mem::vma::FaultError;
 use crate::threading::current_address_space;
@@ -26,6 +25,7 @@ use crate::user_program::syscall::Errno;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of};
+use ostd::arch;
 use ostd::mem::{PAGE_FRAME_SIZE, USER_TOP};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
@@ -401,7 +401,7 @@ kernel_test! {
 
         let string = UserCStr::new(PAGE_FRAME_SIZE);
         let max_len = 2 * PAGE_FRAME_SIZE;
-        let result = crate::ktest::with_full_memory(|| {
+        let result = ostd::ktest::with_full_memory(|| {
             read_cstr_in(&EndlessString, string, max_len)
         });
         assert_eq!(result, Err(Errno::ENOMEM));

@@ -1,8 +1,8 @@
 //! Waits for a disk, with a timeout.
 
 use crate::block::block_error::BlockError;
-use crate::interrupts::timer::{TIMER_INTERRUPT_INTERVAL, deadline_after, sleep, ticks};
 use core::time::Duration;
+use ostd::interrupts::timer::{TIMER_INTERRUPT_INTERVAL, deadline_after, sleep, ticks};
 
 /// The number of checks before [`poll`] sleeps. A disk is usually ready in a few
 /// microseconds, and a sleep takes a timer tick.

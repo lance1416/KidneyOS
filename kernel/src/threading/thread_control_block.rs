@@ -2,10 +2,10 @@
 
 use super::thread_functions::{ThreadFunction, run_thread};
 use crate::mem::address_space::AddressSpace;
-use crate::task::{Task, kernel_stack};
 use crate::threading::process::{Process, ProcessState, Tid};
 use alloc::sync::Arc;
 use ostd::mem::{PAGE_FRAME_SIZE, USER_TOP};
+use ostd::task::{Task, kernel_stack};
 
 pub const USER_THREAD_STACK_FRAMES: usize = 4 * 1024;
 pub const USER_THREAD_STACK_SIZE: usize = USER_THREAD_STACK_FRAMES * PAGE_FRAME_SIZE;

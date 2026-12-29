@@ -123,7 +123,7 @@ pub fn execve(path: String, args: ProgramArgs) -> Errno {
     };
     drop(path);
     drop(args);
-    crate::arch::enter_user_mode(entry, stack_pointer)
+    ostd::arch::enter_user_mode(entry, stack_pointer)
 }
 
 /// Replaces the image of the running process with the program at `path`, and

@@ -3,12 +3,10 @@
 use super::context_switch::finish_switch;
 use super::thread_control_block::{Entry, ThreadControlBlock, ThreadStatus};
 use crate::system::{processes, threads};
-use crate::{
-    arch,
-    interrupts::{intr_disable, intr_enable},
-    threading::scheduling::scheduler_yield_and_die,
-};
+use crate::threading::scheduling::scheduler_yield_and_die;
 use alloc::boxed::Box;
+use ostd::arch;
+use ostd::interrupts::{intr_disable, intr_enable};
 
 /// The function of a kernel thread. Nothing uses its result.
 pub type ThreadFunction = fn() -> i32;

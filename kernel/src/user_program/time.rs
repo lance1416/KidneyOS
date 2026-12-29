@@ -1,10 +1,10 @@
 //! The clocks of `clock_gettime`.
 
-use crate::arch::read_tsc;
-use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts, pic};
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use kidneyos_syscalls::Timespec;
+use ostd::arch::read_tsc;
+use ostd::interrupts::{IntrLevel, mutex_irq::hold_interrupts, pic};
 use ostd::{io::IoPort, println};
 
 /// The rate of the time stamp counter (TSC) in Hz.
@@ -207,8 +207,8 @@ fn read_rtc_time() -> Option<u64> {
 #[cfg(target_os = "none")]
 mod ktests {
     use super::monotonic;
-    use crate::interrupts::timer;
     use core::time::Duration;
+    use ostd::interrupts::timer;
 
     /// Waits for tick `tick`, and returns the `CLOCK_MONOTONIC` time.
     fn time_at_tick(tick: u64) -> Duration {

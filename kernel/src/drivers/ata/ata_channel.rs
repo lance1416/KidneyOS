@@ -5,11 +5,11 @@
 use super::ata_timer::poll;
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, BlockSector};
 use crate::block::block_error::BlockError;
-use crate::interrupts::timer::sleep;
-use crate::sync::wait_queue::WaitQueue;
 use core::sync::atomic::{AtomicU8, Ordering};
 use core::time::Duration;
+use ostd::interrupts::timer::sleep;
 use ostd::io::IoPort;
+use ostd::sync::wait_queue::WaitQueue;
 
 // Status register bits.
 

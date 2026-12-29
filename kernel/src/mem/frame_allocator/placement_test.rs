@@ -1,8 +1,7 @@
 //! The checks that every placement policy must pass.
 
-use super::CoreMapEntry;
-use super::PlacementAlgorithm;
 use core::ops::Range;
+use ostd::mem::frame_allocator::{CoreMapEntry, PlacementAlgorithm};
 
 const FRAMES: usize = 64;
 const STEPS: usize = 20_000;

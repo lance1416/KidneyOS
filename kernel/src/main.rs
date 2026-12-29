@@ -5,28 +5,21 @@
     allow(dead_code, reason = "the host test build has no kernel entry point")
 )]
 
-// First, so that the other modules can use `kernel_test!`.
-#[macro_use]
-mod ktest;
-#[macro_use]
-mod kernel;
-
-mod arch;
 mod block;
 mod drivers;
 mod entry;
 pub mod fs;
-mod interrupts;
 pub mod mem;
 mod rush;
 pub mod sync;
 mod system;
-mod task;
 mod threading;
 mod user_program;
 pub mod vfs;
 
 extern crate alloc;
+#[macro_use(kernel_test)]
+extern crate ostd;
 
 use crate::block::block_core::BlockManager;
 use crate::drivers::ata::ata_core::ide_init;
@@ -34,42 +27,18 @@ use crate::drivers::input::input_core::InputBuffer;
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::OpenFile;
 use crate::fs::fs_manager::RootFileSystem;
-use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::mem::address_space::AddressSpace;
-use crate::sync::rwlock::sleep::RwLock;
 use crate::system::SystemState;
 use crate::threading::process::{INIT_PID, Process, ProcessControlBlock, create_process_state};
 use crate::threading::thread_control_block::{Entry, ThreadControlBlock};
 use crate::threading::thread_functions::ThreadFunction;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use mem::KernelAllocator;
+use ostd::interrupts::mutex_irq::SpinLockIrq;
 use ostd::println;
+use ostd::sync::rwlock::sleep::RwLock;
 use threading::{create_thread_state, thread_system_start};
 use vfs::tempfs::TempFS;
-
-#[cfg_attr(not(test), global_allocator)]
-static KERNEL_ALLOCATOR: KernelAllocator = KernelAllocator::new();
-
-/// Returns the global kernel allocator.
-pub fn kernel_allocator() -> &'static KernelAllocator {
-    &KERNEL_ALLOCATOR
-}
-
-#[cfg(not(test))]
-#[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! {
-    arch::disable_interrupts();
-    // SAFETY: Interrupts are disabled and the CPU halts below, so code that
-    // held the console never uses it again.
-    unsafe { ostd::console::emergency_print(format_args!("KidneyOS panic: {info}\n")) };
-    // A test kernel ends QEMU with a failure exit code.
-    #[cfg(target_os = "none")]
-    if ktest::TEST.is_some() {
-        ktest::exit_qemu(ktest::QemuExitCode::Failure);
-    }
-    arch::halt_forever()
-}
 
 /// The name and the ELF file of a program that is built into the kernel.
 pub type InitProgram = (&'static str, &'static [u8]);
@@ -82,7 +51,8 @@ pub const INIT_PROGRAMS: &[InitProgram] = include!(concat!(env!("OUT_DIR"), "/in
 /// depend on `KIDNEYOS_TEST` (see `docs/testing.md`).
 #[cfg(target_os = "none")]
 fn kernel_threads() -> &'static [ThreadFunction] {
-    use interrupts::timer::sleep_test;
+    use ostd::interrupts::timer::sleep_test;
+    use ostd::{arch, ktest, sync::held_spinlocks, sync::mutex::ticket, task::kernel_stack};
     use threading::ktests::{context_switch_partner, preemption_test};
 
     match ktest::TEST {
@@ -93,9 +63,9 @@ fn kernel_threads() -> &'static [ThreadFunction] {
             context_switch_partner,
             sync::semaphore::ktest_partner,
         ],
-        Some("sleeplock") => &[sync::held_spinlocks::sleep_under_lock_test],
-        Some("masklock") => &[sync::mutex::ticket::masked_wait_test],
-        Some("stackoverflow") => &[task::kernel_stack::stack_overflow_test],
+        Some("sleeplock") => &[held_spinlocks::sleep_under_lock_test],
+        Some("masklock") => &[ticket::masked_wait_test],
+        Some("stackoverflow") => &[kernel_stack::stack_overflow_test],
         // The other tests run in the boot code, in the IDE driver's thread, or
         // in user programs.
         None | Some("pagefault" | "ata" | "usergp" | "protfault" | "badsyscall") => {

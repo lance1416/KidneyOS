@@ -1,8 +1,8 @@
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block};
 use crate::fs::fat::{FatType, error};
-use crate::mem::frame::can_grow;
 use crate::vfs::{Error, Result};
 use alloc::{collections::BTreeSet, vec, vec::Vec};
+use ostd::mem::frame::can_grow;
 use zerocopy::IntoBytes;
 
 /// The file allocation table, which links the clusters of each file.

@@ -14,9 +14,9 @@ use alloc::boxed::Box;
 use super::{
     context_switch::switch_threads, thread_control_block::ThreadStatus, thread_sleep::take_wakeup,
 };
-use crate::arch;
-use crate::interrupts::{IntrLevel, intr_get_level, mutex_irq::hold_interrupts};
 use crate::system::threads;
+use ostd::arch;
+use ostd::interrupts::{IntrLevel, intr_get_level, mutex_irq::hold_interrupts};
 
 /// The scheduling policy of the kernel.
 type KernelPolicy = fifo_scheduler::FIFOScheduler;
@@ -67,13 +67,13 @@ fn scheduler_yield(status_for_current_thread: ThreadStatus) {
 
 /// Gives up the CPU. The running thread stays ready.
 pub fn scheduler_yield_and_continue() {
-    crate::sync::held_spinlocks::debug_assert_none_held();
+    ostd::sync::held_spinlocks::debug_assert_none_held();
     scheduler_yield(ThreadStatus::Ready);
 }
 
 /// Gives up the CPU. The running thread dies.
 pub fn scheduler_yield_and_die() -> ! {
-    crate::sync::held_spinlocks::debug_assert_none_held();
+    ostd::sync::held_spinlocks::debug_assert_none_held();
     scheduler_yield(ThreadStatus::Dying);
 
     panic!("A thread was rescheduled after dying.");
@@ -82,6 +82,6 @@ pub fn scheduler_yield_and_die() -> ! {
 /// Gives up the CPU and blocks the running thread, unless it has a pending
 /// wakeup. Call it through [`thread_sleep`](super::thread_sleep::thread_sleep).
 pub fn scheduler_yield_and_block() {
-    crate::sync::held_spinlocks::debug_assert_none_held();
+    ostd::sync::held_spinlocks::debug_assert_none_held();
     scheduler_yield(ThreadStatus::Blocked);
 }

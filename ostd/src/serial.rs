@@ -39,7 +39,7 @@ const ABSENT: u8 = 2;
 /// # Safety
 ///
 /// The write must not make the device break memory safety or a driver's state.
-pub unsafe fn outb(port: u16, byte: u8) {
+pub(crate) unsafe fn outb(port: u16, byte: u8) {
     // SAFETY: Per the caller. Not `nomem`: a port write must stay ordered with
     // memory accesses. For example, a driver sets a flag for its interrupt
     // handler before it starts the device.
@@ -54,7 +54,7 @@ pub unsafe fn outb(port: u16, byte: u8) {
 ///
 /// As for [`outb`]: a read can also change the state of a device (for example,
 /// it removes a byte from a FIFO).
-pub unsafe fn inb(port: u16) -> u8 {
+pub(crate) unsafe fn inb(port: u16) -> u8 {
     let res: u8;
     // SAFETY: Per the caller. Not `nomem`, as in `outb`.
     unsafe {
@@ -68,7 +68,7 @@ pub unsafe fn inb(port: u16) -> u8 {
 /// # Safety
 ///
 /// As for [`inb`]. `buffer` must be valid for writes of `count` words.
-pub unsafe fn insw(port: u16, buffer: *mut u8, count: usize) {
+pub(crate) unsafe fn insw(port: u16, buffer: *mut u8, count: usize) {
     // SAFETY: Per the caller. The direction flag is clear, as the ABI requires.
     unsafe {
         asm!(
@@ -86,7 +86,7 @@ pub unsafe fn insw(port: u16, buffer: *mut u8, count: usize) {
 /// # Safety
 ///
 /// As for [`outb`]. `buffer` must be valid for reads of `count` words.
-pub unsafe fn outsw(port: u16, buffer: *const u8, count: usize) {
+pub(crate) unsafe fn outsw(port: u16, buffer: *const u8, count: usize) {
     // SAFETY: Per the caller. The direction flag is clear, as the ABI requires.
     unsafe {
         asm!(

@@ -5,10 +5,10 @@
 //! Ctrl-D ends the input.
 
 use super::INPUT_WAITERS;
-use crate::sync::mutex::sleep::SleepMutex;
 use crate::system::input_buffer;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
+use ostd::sync::mutex::sleep::SleepMutex;
 use ostd::video_memory::TAB_WIDTH;
 use ostd::{console, print, println};
 

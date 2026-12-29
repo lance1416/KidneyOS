@@ -1,12 +1,12 @@
 //! Block devices and their registration.
 
 use crate::block::block_error::BlockError;
-use crate::interrupts::{IntrLevel, intr_get_level};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::{string::String, vec::Vec};
 use core::fmt;
 use core::sync::atomic::{self, AtomicU32};
+use ostd::interrupts::{IntrLevel, intr_get_level};
 use ostd::println;
 
 /// The size of a sector in bytes.

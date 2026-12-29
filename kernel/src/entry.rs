@@ -1,10 +1,8 @@
 //! What the kernel supplies to the layer below it (see [`Kernel`]).
 
 use crate::drivers::{ata::ata_interrupt, input::keyboard::atkbd};
-use crate::interrupts::mutex_irq::SpinLockIrq;
-use crate::kernel::{Exception, Kernel, PageFault};
 use crate::mem::address_space::fault_in_user_page;
-use crate::mem::frame_allocator::{CoreMapEntry, KernelPlacement, PlacementAlgorithm};
+use crate::mem::frame_allocator::KernelPlacement;
 use crate::mem::vma::FaultError;
 use crate::system::system_initialized;
 use crate::threading::process::{Signal, Tid};
@@ -14,10 +12,13 @@ use crate::threading::{current_tid, thread_sleep};
 use crate::user_program::syscall;
 use core::alloc::AllocError;
 use core::ops::Range;
+use ostd::interrupts::mutex_irq::SpinLockIrq;
+use ostd::kernel::{Exception, Kernel, PageFault};
+use ostd::mem::frame_allocator::{CoreMapEntry, PlacementAlgorithm};
 
 struct KidneyOs;
 
-entry!(KidneyOs);
+ostd::entry!(KidneyOs);
 
 /// The policy that places the kernel's frames. `None` until the first
 /// allocation.

@@ -1,11 +1,9 @@
 //! The system call dispatcher. See `docs/syscalls.md`.
 
-use crate::arch::getrandom;
 use crate::fs::syscalls::{
     self, chdir, close, dup, dup2, dup3, fstat, ftruncate, getcwd, getdents64, link, lseek, mkdir,
     mmap, mount, munmap, open, pipe2, read, rename, rmdir, symlink, sync, umount2, unlink, write,
 };
-use crate::interrupts::timer;
 use crate::mem::user::{Access, UserPtr, UserSlice, copy_to_user};
 use crate::threading::process::{self, Pid, WaitFor};
 use crate::threading::process_functions;
@@ -14,6 +12,8 @@ use crate::user_program::args::ProgramArgs;
 use crate::user_program::time;
 use alloc::vec::Vec;
 pub use kidneyos_syscalls::defs::*;
+use ostd::arch::getrandom;
+use ostd::interrupts::timer;
 
 /// Whether to print each system call and its result. Build with
 /// `make KIDNEYOS_TRACE_SYSCALLS=1` to turn it on.
@@ -198,7 +198,7 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
         Syscall::Pipe2 => pipe2(arg0, arg_i32(arg1)),
         Syscall::Execve => execve(arg0, arg1, arg2),
         Syscall::FramesInUse => {
-            let frames = crate::kernel_allocator().frames_in_use();
+            let frames = ostd::mem::kernel_allocator().frames_in_use();
             // The leak tests compare the counts in the log.
             ostd::println!("Process {} frames in use: {frames}", process::current().pid);
             Ok(frames)
@@ -391,7 +391,7 @@ kernel_test! {
     /// The buffers of `write` and `getrandom` give `ENOMEM` when no frame is
     /// free.
     fn syscall_buffers_without_memory() {
-        use crate::ktest::with_full_memory;
+        use ostd::ktest::with_full_memory;
 
         /// A user address. The calls fail before they use it.
         const BUFFER: usize = 0x40_0000;

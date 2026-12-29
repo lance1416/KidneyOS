@@ -4,13 +4,13 @@ use super::process::{self, INIT_PID, WaitFor};
 use super::process_functions::{parent_pid, wait_for_child};
 use super::scheduling::scheduler_yield_and_continue;
 use super::thread_control_block::{Entry, ThreadControlBlock, ThreadCreateError};
-use crate::interrupts::timer;
-use crate::ktest::with_full_memory;
 use crate::system::{processes, threads};
 use alloc::sync::Arc;
 use core::hint::{black_box, spin_loop};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use kidneyos_syscalls::defs::Errno;
+use ostd::interrupts::timer;
+use ostd::ktest::with_full_memory;
 use ostd::println;
 
 kernel_test! {

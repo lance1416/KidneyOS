@@ -17,13 +17,13 @@ pub use self::open_file::{Create, Cwd, FileAccess, OpenFile, OpenFileId, OpenOpt
 use self::manager::ManagedFileSystem;
 use self::mount::MountTable;
 use self::resolve::{LastName, Walk};
-use crate::sync::rwlock::sleep::RwLock;
 use crate::vfs::path::{FollowLast, MAX_SYMLINKS};
 use crate::vfs::{Error, FileSystem, INodeNum, OwnedPath, Path, Result};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use alloc::{format, vec};
 use core::sync::atomic::AtomicU64;
+use ostd::sync::rwlock::sleep::RwLock;
 
 /// All mounted file systems, as one tree.
 ///

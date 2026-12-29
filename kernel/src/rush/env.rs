@@ -1,7 +1,7 @@
-use crate::sync::rwlock::sleep::RwLock;
 use crate::system::root_filesystem;
 use crate::threading::process;
 use alloc::string::{String, ToString};
+use ostd::sync::rwlock::sleep::RwLock;
 use spin::LazyLock;
 
 pub static HOST_NAME: LazyLock<RwLock<String>> =

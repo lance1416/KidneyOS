@@ -3,13 +3,13 @@ use crate::println;
 #[cfg(test)]
 use std::println;
 
-use crate::mem::frame::can_grow;
 use crate::vfs::{
     DirEntries, Error, FileInfo, INodeNum, INodeType, OwnedPath, Path, Result, SimpleFileSystem,
     check_name,
 };
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::cmp::min;
+use ostd::mem::frame::can_grow;
 
 #[derive(Default)]
 struct TempFile {
