@@ -91,6 +91,8 @@ pub enum Errno {
     ENOENT = 2,
     /// I/O error.
     EIO = 5,
+    /// Argument list too long.
+    E2BIG = 7,
     /// Exec format error.
     ENOEXEC = 8,
     /// Bad file descriptor.
@@ -149,6 +151,7 @@ impl Errno {
             Self::EPERM,
             Self::ENOENT,
             Self::EIO,
+            Self::E2BIG,
             Self::ENOEXEC,
             Self::EBADF,
             Self::ECHILD,
@@ -183,6 +186,7 @@ impl Errno {
             1 => Self::EPERM,
             2 => Self::ENOENT,
             5 => Self::EIO,
+            7 => Self::E2BIG,
             8 => Self::ENOEXEC,
             9 => Self::EBADF,
             10 => Self::ECHILD,

@@ -35,12 +35,10 @@ PROGRAMS_CARGO_INPUTS := $(addprefix $(PROJECT_DIR)/programs/,Cargo.toml Cargo.l
 NATIVE_PROGRAMS_DIR := $(PROGRAMS_TARGET_DIR)/bin
 C_PROGRAMS := example_c basic mmap lazy_copy mount_disk no_rdrand
 ASM_PROGRAMS := exit syscall_abi
-# -mstackrealign: the kernel aligns the stack for an entry point, but `_start` is
-# a C function, which expects a return address on it.
 # --gc-sections: the stub library is linked without `core`, and its unused
 # functions can refer to `core`.
 C_FLAGS := -ffreestanding -fno-stack-protector -nostdlib -nostartfiles -e _start \
-	-static -no-pie -Wl,--gc-sections -mstackrealign -I $(SYSCALL_INCLUDE)
+	-static -no-pie -Wl,--gc-sections -I $(SYSCALL_INCLUDE)
 
 PROGRAMS := $(addprefix $(RUST_PROGRAMS_DIR)/,$(RUST_PROGRAMS)) \
 	$(addprefix $(NATIVE_PROGRAMS_DIR)/,$(C_PROGRAMS) $(ASM_PROGRAMS))
@@ -61,11 +59,17 @@ $(foreach p,$(RUST_PROGRAMS),$(eval $(call rust-program,$(p))))
 # A program that embeds the binary of another program is built after it.
 $(RUST_PROGRAMS_DIR)/execve: $(RUST_PROGRAMS_DIR)/example_rust
 
+# The entry point of the C programs, which calls main().
+CRT0 := $(NATIVE_PROGRAMS_DIR)/crt0.o
+$(CRT0): $(PROJECT_DIR)/programs/crt0.S
+	mkdir -p $(dir $@)
+	$(CROSS_PREFIX)as -o $@ $<
+
 # $(call c-program,NAME,SOURCE)
 define c-program
-$(NATIVE_PROGRAMS_DIR)/$(1): $(PROJECT_DIR)/programs/$(2) $(SYSCALL_LIB)
+$(NATIVE_PROGRAMS_DIR)/$(1): $(PROJECT_DIR)/programs/$(2) $(CRT0) $(SYSCALL_LIB)
 	mkdir -p $$(dir $$@)
-	$$(CROSS_PREFIX)gcc $$< -o $$@ $$(SYSCALL_LIB) $$(C_FLAGS)
+	$$(CROSS_PREFIX)gcc $$(CRT0) $$< -o $$@ $$(SYSCALL_LIB) $$(C_FLAGS)
 endef
 $(eval $(call c-program,example_c,example_c/main.c))
 $(eval $(call c-program,basic,fs/basic.c))
@@ -136,3 +140,12 @@ PROGRAMS += $(RUST_PROGRAMS_DIR)/syscall_insn
 $(eval $(call rust-program,syscall_insn))
 programs: $(RUST_PROGRAMS_DIR)/syscall_insn
 $(RUST_PROGRAMS_DIR)/syscall_insn: $(RUST_PROGRAMS_DIR)/example_rust
+
+# args embeds args_child, a C program.
+C_PROGRAMS += args_child
+RUST_PROGRAMS += args
+PROGRAMS += $(NATIVE_PROGRAMS_DIR)/args_child $(RUST_PROGRAMS_DIR)/args
+$(eval $(call c-program,args_child,args_child/main.c))
+$(eval $(call rust-program,args))
+programs: $(NATIVE_PROGRAMS_DIR)/args_child $(RUST_PROGRAMS_DIR)/args
+$(RUST_PROGRAMS_DIR)/args: $(NATIVE_PROGRAMS_DIR)/args_child

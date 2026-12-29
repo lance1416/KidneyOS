@@ -48,14 +48,14 @@ works as on Linux.
 | `0x01` | `exit(code)` | See [Processes](./process-model.md#ending-exit). |
 | `0x02` | `fork()` | Not implemented: gives `ENOSYS`. Use `spawn`. |
 | `0x07` | `waitpid(pid, stat, options)` | See [Processes](./process-model.md#reaping-waitpid). |
-| `0x0b` | `execve(filename, argv, envp)` | Ignores `argv` and `envp`. |
+| `0x0b` | `execve(filename, argv, envp)` | See [Processes](./process-model.md#starting-a-program-spawn). |
 | `0x14` | `getpid()` | |
 | `0x40` | `getppid()` | |
 | `0x9e` | `scheduler_yield()` | Linux's `sched_yield`. |
 | `0xa2` | `nanosleep(duration, remainder)` | Not implemented: gives `ENOSYS`. |
 | `0x109` | `clock_gettime(clock_id, timespec)` | Supports the realtime (0) and monotonic (1) clocks. |
 | `0x163` | `getrandom(buf, size, flags)` | Fails with `ENOSYS` if the CPU has no RDRAND. |
-| `0x200` | `spawn(path, argv, envp)` | Starts a program as a child process and returns its pid. Ignores `argv` and `envp`. |
+| `0x200` | `spawn(path, argv, envp)` | Starts a program as a child process and returns its pid. See [Processes](./process-model.md#starting-a-program-spawn). |
 | `0x201` | `frames_in_use()` | Returns the number of physical frames in use, for leak tests. |
 
 ### Files

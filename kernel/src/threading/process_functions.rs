@@ -1,11 +1,12 @@
 //! Starting, replacing, ending and reaping processes.
 
 use super::process::{self, INIT_PID, NoSuchChild, Pid, Process, ProcessControlBlock, WaitFor};
-use super::thread_control_block::{ThreadControlBlock, ThreadCreateError, USER_STACK_TOP_VIRT};
+use super::thread_control_block::{ThreadControlBlock, ThreadCreateError};
 use super::thread_functions;
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::{Cwd, OpenFile};
 use crate::system::{processes, root_filesystem, threads};
+use crate::user_program::args::ProgramArgs;
 use crate::user_program::elf::Elf;
 use crate::user_program::loader::{self, ProgramImage};
 use alloc::boxed::Box;
@@ -25,10 +26,11 @@ impl From<ThreadCreateError> for Errno {
     }
 }
 
-/// Loads the program in `data` into a new address space.
-pub fn load_program(data: &[u8]) -> Result<ProgramImage, Errno> {
+/// Loads the program in `data` into a new address space, with `args` on its
+/// stack.
+pub fn load_program(data: &[u8], args: &ProgramArgs) -> Result<ProgramImage, Errno> {
     let elf = Elf::parse_bytes(data).map_err(|_| Errno::ENOEXEC)?;
-    Ok(loader::load_program(&elf)?)
+    Ok(loader::load_program(&elf, args)?)
 }
 
 /// Starts `image` as a new process, a child of `parent`, with the working
@@ -68,6 +70,7 @@ pub fn start_user_process(
 
     let thread = match ThreadControlBlock::new_user(
         image.entry,
+        image.stack_pointer,
         process.clone(),
         address_space,
         processes(),
@@ -88,13 +91,13 @@ fn release_unused(mut pcb: ProcessControlBlock) {
     pcb.take_resources().release();
 }
 
-/// Starts the program at `path` as a child of the running process, with the same
-/// files and working directory. Returns the child's pid.
-pub fn spawn(path: &str) -> Result<Pid, Errno> {
+/// Starts the program at `path` with `args` as a child of the running process,
+/// with the same files and working directory. Returns the child's pid.
+pub fn spawn(path: &str, args: &ProgramArgs) -> Result<Pid, Errno> {
     let me = process::current();
     let cwd = me.pcb.lock().cwd.clone();
     let data = crate::fs::read_file(cwd.dir, path)?;
-    let image = load_program(&data)?;
+    let image = load_program(&data, args)?;
     drop(data);
     // `cwd` is still current: the process's only thread runs this.
     let fds = me.pcb.lock().fds.duplicate();
@@ -102,32 +105,29 @@ pub fn spawn(path: &str) -> Result<Pid, Errno> {
     start_user_process(image, me.pid, cwd, fds)
 }
 
-/// Replaces the program of the running process with the one at `path`. The
-/// process keeps its pid, files and working directory. Returns only on failure.
-pub fn execve(path: String) -> Errno {
-    let entry = match replace_image(&path) {
-        Ok(entry) => entry,
+/// Replaces the program of the running process with the one at `path`, which
+/// gets `args`. The process keeps its pid, files and working directory. Returns
+/// only on failure.
+pub fn execve(path: String, args: ProgramArgs) -> Errno {
+    let (entry, stack_pointer) = match replace_image(&path, &args) {
+        Ok(start) => start,
         Err(errno) => return errno,
     };
     drop(path);
+    drop(args);
     // SAFETY: `replace_image` loaded the address space, where `entry` is the
-    // program's entry point and USER_STACK_TOP_VIRT the top of its stack VMA.
-    // Nothing on this stack needs to be dropped.
-    unsafe {
-        crate::arch::enter_user_mode(
-            entry,
-            NonNull::new(USER_STACK_TOP_VIRT as *mut u8).expect("not null"),
-        )
-    }
+    // program's entry point and `stack_pointer` is in its stack VMA. Nothing on
+    // this stack needs to be dropped.
+    unsafe { crate::arch::enter_user_mode(entry, stack_pointer) }
 }
 
 /// Replaces the image of the running process with the program at `path`, and
-/// returns its entry point.
-fn replace_image(path: &str) -> Result<NonNull<u8>, Errno> {
+/// returns its entry point and initial stack pointer.
+fn replace_image(path: &str, args: &ProgramArgs) -> Result<(NonNull<u8>, NonNull<u8>), Errno> {
     let me = process::current();
     let cwd = me.pcb.lock().cwd.dir;
     let data = crate::fs::read_file(cwd, path)?;
-    let image = load_program(&data)?;
+    let image = load_program(&data, args)?;
     drop(data);
 
     let space = Arc::new(image.space);
@@ -148,7 +148,7 @@ fn replace_image(path: &str) -> Result<NonNull<u8>, Errno> {
             .lock()
             .update_file_refs(old_space.unmap_all());
     }
-    Ok(image.entry)
+    Ok((image.entry, image.stack_pointer))
 }
 
 /// Ends the running process with `exit_code`: releases its resources, and

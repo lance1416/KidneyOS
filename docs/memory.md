@@ -105,7 +105,7 @@ access, according to the VMA that covers them:
 
 | VMA | Contents of a new page |
 | --- | --- |
-| `Stack` | Zeroes. The stack is 16 MiB and ends at `USER_STACK_TOP_VIRT`. |
+| `Stack` | The [arguments](./process-model.md#arguments-and-environment) at the top, and zeroes. The stack is 16 MiB and ends at `USER_STACK_TOP_VIRT`. |
 | `Guard` | None: an access is an error. One guard page is below the stack. |
 | `Anonymous` | Zeroes. `mmap` with `MAP_ANONYMOUS` adds it. |
 | `Program` | None: the loader maps all of its pages. |

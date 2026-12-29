@@ -21,20 +21,20 @@ static void check_page(const volatile uint8_t *addr, uintptr_t number, int code)
     }
 }
 
-void _start() {
+int main(void) {
     int fd = open("/mmap", O_CREATE);
-    if (fd < 0) exit(1);
+    if (fd < 0) return 1;
     for (uintptr_t number = 0; number < PAGES; number++) {
         for (uintptr_t i = 0; i < PAGE_SIZE; i++) page[i] = expected(number, i);
-        if (write(fd, page, PAGE_SIZE) != PAGE_SIZE) exit(2);
+        if (write(fd, page, PAGE_SIZE) != PAGE_SIZE) return 2;
     }
-    if (close(fd) != 0) exit(3);
+    if (close(fd) != 0) return 3;
 
     fd = open("/mmap", 0);
-    if (fd < 0) exit(4);
+    if (fd < 0) return 4;
     uint8_t *addr = (uint8_t *)0x12345000;
     uint8_t *result = mmap(addr, PAGES * PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
-    if (result != addr) exit(5);
+    if (result != addr) return 5;
     for (uintptr_t number = 0; number < PAGES; number++) {
         check_page(result + number * PAGE_SIZE, number, 10 + (int)number);
     }
@@ -42,10 +42,10 @@ void _start() {
     // The same file from its second page.
     uint8_t *second = (uint8_t *)0x22345000;
     result = mmap(second, (PAGES - 1) * PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, PAGE_SIZE);
-    if (result != second) exit(6);
+    if (result != second) return 6;
     for (uintptr_t number = 1; number < PAGES; number++) {
         check_page(result + (number - 1) * PAGE_SIZE, number, 20 + (int)number);
     }
 
-    exit(0);
+    return 0;
 }

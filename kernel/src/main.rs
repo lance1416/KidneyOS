@@ -68,9 +68,12 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     arch::halt_forever()
 }
 
+/// The name and the ELF file of a program that is built into the kernel.
+pub type InitProgram = (&'static str, &'static [u8]);
+
 /// The user programs that the kernel starts at boot, each as its own process.
 /// `make KIDNEYOS_INIT=name,...` chooses them (see build.rs).
-pub const INIT_PROGRAMS: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/init_programs.rs"));
+pub const INIT_PROGRAMS: &[InitProgram] = include!(concat!(env!("OUT_DIR"), "/init_programs.rs"));
 
 /// Boots the architecture-independent part of the kernel: starts the kernel
 /// threads and a process for each program in `init`, and continues as the
@@ -81,7 +84,7 @@ pub const INIT_PROGRAMS: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/init_pro
 /// `kernel_threads` start in addition to the IDE driver's thread.
 pub fn start_kernel(
     kernel_space: AddressSpace,
-    init: &[&[u8]],
+    init: &[InitProgram],
     kernel_threads: &[ThreadFunction],
 ) -> ! {
     println!("Initializing Thread System...");

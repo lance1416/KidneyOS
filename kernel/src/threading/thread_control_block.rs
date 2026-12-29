@@ -16,10 +16,9 @@ pub const USER_THREAD_STACK_FRAMES: usize = 4 * 1024;
 pub const USER_THREAD_STACK_SIZE: usize = USER_THREAD_STACK_FRAMES * PAGE_FRAME_SIZE;
 /// The user stack ends one page below the non-canonical hole.
 pub const USER_STACK_BOTTOM_VIRT: usize = 0x7FFF_FFFF_F000 - USER_THREAD_STACK_SIZE;
-/// The initial user stack pointer. The System V ABI requires 16-byte alignment
-/// at the entry point.
+/// The end of the user stack. The program's arguments are below it.
 pub const USER_STACK_TOP_VIRT: usize = USER_STACK_BOTTOM_VIRT + USER_THREAD_STACK_SIZE;
-const _: () = assert!(USER_STACK_TOP_VIRT.is_multiple_of(16));
+const _: () = assert!(USER_STACK_TOP_VIRT.is_multiple_of(PAGE_FRAME_SIZE));
 
 /// The state of a thread.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -85,16 +84,18 @@ impl From<kernel_stack::OutOfMemory> for ThreadCreateError {
 }
 
 impl ThreadControlBlock {
-    /// Creates a user thread of `process` that starts at `entry`.
+    /// Creates a user thread of `process` that starts at `entry`, with the
+    /// stack pointer `stack_pointer`.
     pub fn new_user(
         entry: NonNull<u8>,
+        stack_pointer: NonNull<u8>,
         process: Arc<Process>,
         address_space: Arc<AddressSpace>,
         state: &ProcessState,
     ) -> Result<Self, ThreadCreateError> {
         let entry = Entry::User {
             ip: entry,
-            sp: NonNull::new(USER_STACK_TOP_VIRT as *mut u8).expect("not null"),
+            sp: stack_pointer,
         };
         let mut new_thread = Self::new(entry, process, address_space, state)?;
 

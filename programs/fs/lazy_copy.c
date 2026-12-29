@@ -14,55 +14,55 @@ static uint8_t expected(uintptr_t index) {
     return (uint8_t)(index * 7 + 3);
 }
 
-void _start() {
+int main(void) {
     int fd = open("/lazy", O_CREATE);
-    if (fd < 0) exit(__LINE__);
+    if (fd < 0) return __LINE__;
     for (uintptr_t i = 0; i < PAGE_SIZE; i++) page[i] = expected(i);
     for (int copy = 0; copy < PAGES; copy++) {
-        if (write(fd, page, PAGE_SIZE) != PAGE_SIZE) exit(__LINE__);
+        if (write(fd, page, PAGE_SIZE) != PAGE_SIZE) return __LINE__;
     }
-    if (close(fd) != 0) exit(__LINE__);
+    if (close(fd) != 0) return __LINE__;
 
     fd = open("/lazy", 0);
-    if (fd < 0) exit(__LINE__);
+    if (fd < 0) return __LINE__;
     uint8_t *addr = (uint8_t *)0x13579000;
     uint8_t *map = mmap(addr, PAGES * PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
-    if (map != addr) exit(__LINE__);
+    if (map != addr) return __LINE__;
 
     // write() from the first page, which is not mapped yet.
     int out = open("/lazy_out", O_CREATE);
-    if (out < 0) exit(__LINE__);
-    if (write(out, map, PAGE_SIZE) != PAGE_SIZE) exit(__LINE__);
+    if (out < 0) return __LINE__;
+    if (write(out, map, PAGE_SIZE) != PAGE_SIZE) return __LINE__;
 
     // read() into the second page, which is not mapped yet.
-    if (lseek(fd, 0, SEEK_SET) != 0) exit(__LINE__);
-    if (read(fd, map + PAGE_SIZE, PAGE_SIZE) != PAGE_SIZE) exit(__LINE__);
+    if (lseek(fd, 0, SEEK_SET) != 0) return __LINE__;
+    if (read(fd, map + PAGE_SIZE, PAGE_SIZE) != PAGE_SIZE) return __LINE__;
     for (uintptr_t i = 0; i < PAGE_SIZE; i++) {
-        if (map[PAGE_SIZE + i] != expected(i)) exit(__LINE__);
+        if (map[PAGE_SIZE + i] != expected(i)) return __LINE__;
     }
 
     // read() into a buffer that starts in the third page, which the access here
     // maps, and ends in the fourth, which is not mapped yet.
-    if (((volatile uint8_t *)map)[2 * PAGE_SIZE] != expected(0)) exit(__LINE__);
+    if (((volatile uint8_t *)map)[2 * PAGE_SIZE] != expected(0)) return __LINE__;
     uint8_t *across = map + 3 * PAGE_SIZE - 100;
-    if (lseek(fd, 0, SEEK_SET) != 0) exit(__LINE__);
-    if (read(fd, across, 200) != 200) exit(__LINE__);
+    if (lseek(fd, 0, SEEK_SET) != 0) return __LINE__;
+    if (read(fd, across, 200) != 200) return __LINE__;
     for (uintptr_t i = 0; i < 200; i++) {
-        if (across[i] != expected(i)) exit(__LINE__);
+        if (across[i] != expected(i)) return __LINE__;
     }
 
     // The data that write() took from the first page.
-    if (close(out) != 0) exit(__LINE__);
+    if (close(out) != 0) return __LINE__;
     out = open("/lazy_out", 0);
-    if (out < 0) exit(__LINE__);
-    if (read(out, page, PAGE_SIZE) != PAGE_SIZE) exit(__LINE__);
+    if (out < 0) return __LINE__;
+    if (read(out, page, PAGE_SIZE) != PAGE_SIZE) return __LINE__;
     for (uintptr_t i = 0; i < PAGE_SIZE; i++) {
-        if (page[i] != expected(i)) exit(__LINE__);
+        if (page[i] != expected(i)) return __LINE__;
     }
 
     // A page outside every mapping gives EFAULT.
-    if (read(fd, (uint8_t *)0x23579000, 1) != -EFAULT) exit(__LINE__);
-    if (write(out, (const uint8_t *)0x23579000, 1) != -EFAULT) exit(__LINE__);
+    if (read(fd, (uint8_t *)0x23579000, 1) != -EFAULT) return __LINE__;
+    if (write(out, (const uint8_t *)0x23579000, 1) != -EFAULT) return __LINE__;
 
-    exit(0);
+    return 0;
 }

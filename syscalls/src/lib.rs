@@ -9,8 +9,10 @@ pub type Pid = u16;
 pub mod defs;
 pub use defs::*;
 
-/// Defines a Rust program's entry point, `_start`, which calls `$main` (an
-/// `extern "C" fn() -> !`).
+/// Defines a Rust program's entry point, `_start`, which calls `$main`: an
+/// `extern "C"` function that never returns, with the parameters `argc: usize`,
+/// `argv: *const *const c_char` and `envp: *const *const c_char`. It can leave
+/// out the last ones, or all of them.
 ///
 /// The kernel starts a program with the stack pointer aligned to 16 bytes, but
 /// a function expects a return address below that. The call of `$main` from
@@ -23,6 +25,9 @@ macro_rules! entry_point {
         pub unsafe extern "C" fn _start() -> ! {
             ::core::arch::naked_asm!(
                 "xor ebp, ebp", // the end of the frame pointer chain
+                "mov rdi, [rsp]", // argc
+                "lea rsi, [rsp + 8]", // argv
+                "lea rdx, [rsi + 8 * rdi + 8]", // envp, after argv and its null
                 "call {main}",
                 "ud2", // $main doesn't return.
                 main = sym $main,
@@ -361,7 +366,7 @@ mod stubs {
     }
 
     /// Starts the program at `path` as a child process, and returns its pid.
-    /// `argv` and `envp` are ignored.
+    /// `argv` and `envp` are arrays of strings that end with a null pointer.
     #[unsafe(no_mangle)]
     pub extern "C" fn spawn(
         path: *const c_char,
@@ -402,7 +407,7 @@ mod stubs {
     }
 
     /// Replaces the program of the process. Returns only if it fails. `argv` and
-    /// `envp` are ignored.
+    /// `envp` are arrays of strings that end with a null pointer.
     #[unsafe(no_mangle)]
     pub extern "C" fn execve(
         filename: *const c_char,

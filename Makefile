@@ -350,6 +350,11 @@ PROGRAM_TEST_INIT_no_rdrand := no_rdrand
 PROGRAM_TEST_EXPECT_no_rdrand := 'exited with code 0'
 PROGRAM_TEST_QEMU_FLAGS_no_rdrand := -cpu Haswell,-rdrand,+smap
 
+# The arguments and environment of a program.
+PROGRAM_TESTS += args
+PROGRAM_TEST_INIT_args := args
+PROGRAM_TEST_EXPECT_args := 'Process 2 exited with code 0'
+
 # mount() of file systems on disks. The disks are the slaves of the two
 # channels: hdb has a VSFS, and hdd has a FAT-16.
 VSFS_TEST_DISK := build/vsfs-test.img

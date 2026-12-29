@@ -3,7 +3,7 @@
 
 #include <kidneyos.h>
 
-void _start() {
+int main(void) {
     int8_t buf[4];
-    exit(getrandom(buf, sizeof(buf), 0) == -ENOSYS ? 0 : 1);
+    return getrandom(buf, sizeof(buf), 0) == -ENOSYS ? 0 : 1;
 }

@@ -39,38 +39,38 @@ static int file_contains(const char *path, const char *expected) {
     return close(fd) == 0 && size >= 0 && equal(data, size, expected);
 }
 
-void _start() {
+int main(void) {
     const char *text = "Congratulations - you read a file!\n";
 
-    if (mkdir("/vsfs") != 0 || mkdir("/fat") != 0) exit(__LINE__);
-    if (mount_when_ready("hdd", "/fat", "fat") != 0) exit(__LINE__);
-    if (mount_when_ready("hdb", "/vsfs", "vsfs") != 0) exit(__LINE__);
+    if (mkdir("/vsfs") != 0 || mkdir("/fat") != 0) return __LINE__;
+    if (mount_when_ready("hdd", "/fat", "fat") != 0) return __LINE__;
+    if (mount_when_ready("hdb", "/vsfs", "vsfs") != 0) return __LINE__;
 
-    if (!file_contains("/fat/a", "file a\n")) exit(__LINE__);
-    if (!file_contains("/fat/d/f", "inner file\n")) exit(__LINE__);
-    if (!file_contains("/vsfs/onefile.txt", text)) exit(__LINE__);
+    if (!file_contains("/fat/a", "file a\n")) return __LINE__;
+    if (!file_contains("/fat/d/f", "inner file\n")) return __LINE__;
+    if (!file_contains("/vsfs/onefile.txt", text)) return __LINE__;
 
     // A page fault reads the file from the disk.
     int fd = open("/vsfs/onefile.txt", 0);
-    if (fd < 0) exit(__LINE__);
+    if (fd < 0) return __LINE__;
     char *map = mmap(0, PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
-    if ((intptr_t)map < 0) exit(__LINE__);
-    if (!equal(map, 35, text)) exit(__LINE__);
-    if (munmap(map, PAGE_SIZE) != 0 || close(fd) != 0) exit(__LINE__);
+    if ((intptr_t)map < 0) return __LINE__;
+    if (!equal(map, 35, text)) return __LINE__;
+    if (munmap(map, PAGE_SIZE) != 0 || close(fd) != 0) return __LINE__;
 
     // FAT is read only.
-    if (open("/fat/new", O_CREATE) != -EROFS) exit(__LINE__);
+    if (open("/fat/new", O_CREATE) != -EROFS) return __LINE__;
 
-    if (unmount("/fat") != 0 || unmount("/vsfs") != 0) exit(__LINE__);
-    if (open("/fat/a", 0) != -ENOENT) exit(__LINE__);
+    if (unmount("/fat") != 0 || unmount("/vsfs") != 0) return __LINE__;
+    if (open("/fat/a", 0) != -ENOENT) return __LINE__;
 
-    if (mount("hdz", "/fat", "fat") != -ENODEV) exit(__LINE__);
-    if (mount("hdb", "/fat", "ext2") != -ENODEV) exit(__LINE__);
+    if (mount("hdz", "/fat", "fat") != -ENODEV) return __LINE__;
+    if (mount("hdb", "/fat", "ext2") != -ENODEV) return __LINE__;
     // The disk has a different file system.
-    if (mount("hdd", "/vsfs", "vsfs") != -EIO) exit(__LINE__);
+    if (mount("hdd", "/vsfs", "vsfs") != -EIO) return __LINE__;
     // The disk can be mounted again.
-    if (mount("hdb", "/vsfs", "vsfs") != 0) exit(__LINE__);
-    if (!file_contains("/vsfs/onefile.txt", text)) exit(__LINE__);
+    if (mount("hdb", "/vsfs", "vsfs") != 0) return __LINE__;
+    if (!file_contains("/vsfs/onefile.txt", text)) return __LINE__;
 
-    exit(0);
+    return 0;
 }

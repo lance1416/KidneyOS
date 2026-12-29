@@ -260,8 +260,13 @@ mod ktests {
                 let _interrupts = hold_interrupts(IntrLevel::IntrOff);
                 let runs = take_stack_sized_runs();
                 let stack = KernelStack::new();
-                let thread =
-                    ThreadControlBlock::new_user(NonNull::dangling(), process, space, processes());
+                let thread = ThreadControlBlock::new_user(
+                    NonNull::dangling(),
+                    NonNull::dangling(),
+                    process,
+                    space,
+                    processes(),
+                );
                 free_runs(runs);
                 (stack, thread)
             };

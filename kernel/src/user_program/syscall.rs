@@ -8,6 +8,7 @@ use crate::mem::user::{UserPtr, UserSlice, copy_to_user};
 use crate::threading::process::{self, Pid, WaitFor};
 use crate::threading::process_functions;
 use crate::threading::scheduling::scheduler_yield_and_continue;
+use crate::user_program::args::ProgramArgs;
 use crate::user_program::random::getrandom;
 use crate::user_program::time::{get_rtc, get_tsc};
 use alloc::vec::Vec;
@@ -185,12 +186,13 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
         Syscall::Waitpid => waitpid(arg_i32(arg0), arg1),
         Syscall::Spawn => {
             let path = syscalls::read_path(arg0, Errno::ENOENT)?;
-            Ok(pid_result(process_functions::spawn(&path)?))
+            let args = ProgramArgs::from_user(arg1, arg2)?;
+            Ok(pid_result(process_functions::spawn(&path, &args)?))
         }
         Syscall::Dup => dup(arg0),
         Syscall::Pipe => pipe(arg0),
         Syscall::Dup2 => dup2(arg0, arg1),
-        Syscall::Execve => execve(arg0),
+        Syscall::Execve => execve(arg0, arg1, arg2),
         Syscall::FramesInUse => {
             let frames = crate::kernel_allocator().frames_in_use();
             // The leak tests compare the counts in the log.
@@ -256,9 +258,10 @@ fn waitpid(pid: i32, status: usize) -> Result<usize, Errno> {
 }
 
 /// Replaces the program of the running process. Returns only on failure.
-fn execve(path: usize) -> Result<usize, Errno> {
+fn execve(path: usize, argv: usize, envp: usize) -> Result<usize, Errno> {
     let path = syscalls::read_path(path, Errno::ENOENT)?;
-    Err(process_functions::execve(path))
+    let args = ProgramArgs::from_user(argv, envp)?;
+    Err(process_functions::execve(path, args))
 }
 
 /// Writes the time on `clock` to `time`.

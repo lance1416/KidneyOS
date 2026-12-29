@@ -157,6 +157,10 @@ enum Errno
    */
   EIO = 5,
   /**
+   * Argument list too long.
+   */
+  E2BIG = 7,
+  /**
    * Exec format error.
    */
   ENOEXEC = 8,
@@ -382,7 +386,7 @@ int32_t waitpid(int32_t pid, int32_t *stat, int32_t options);
 
 /**
  * Starts the program at `path` as a child process, and returns its pid.
- * `argv` and `envp` are ignored.
+ * `argv` and `envp` are arrays of strings that end with a null pointer.
  */
 int32_t spawn(const char *path, const char *const *argv, const char *const *envp);
 
@@ -407,7 +411,7 @@ int32_t pipe(int32_t *fds);
 
 /**
  * Replaces the program of the process. Returns only if it fails. `argv` and
- * `envp` are ignored.
+ * `envp` are arrays of strings that end with a null pointer.
  */
 int32_t execve(const char *filename, const char *const *argv, const char *const *envp);
 

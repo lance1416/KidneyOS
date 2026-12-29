@@ -36,7 +36,7 @@ fn write_init_programs() {
                 };
                 println!("cargo:rerun-if-changed={}", path.display());
                 format!(
-                    "include_bytes!({:?}).as_slice(),\n",
+                    "({name:?}, include_bytes!({:?}).as_slice()),\n",
                     path.display().to_string()
                 )
             })

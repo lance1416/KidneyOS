@@ -2,6 +2,6 @@
 
 #include <kidneyos.h>
 
-void _start() {
-    exit(1);
+int main(void) {
+    return 1;
 }

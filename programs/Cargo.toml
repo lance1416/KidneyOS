@@ -2,6 +2,7 @@
 # root.
 [workspace]
 members = [
+    "args",
     "bad_syscalls",
     "bss",
     "example_rust",

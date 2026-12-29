@@ -11,16 +11,16 @@ pub mod thread_control_block;
 pub mod thread_functions;
 pub mod thread_sleep;
 
+use crate::InitProgram;
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::OpenFile;
 use crate::mem::address_space::AddressSpace;
 use crate::rush::rush_core::rush_loop;
 use crate::system::{processes, root_filesystem, threads};
 use crate::threading::process::{INIT_PID, Process, Tid};
-use crate::threading::process_functions::start_user_process;
+use crate::threading::process_functions::{load_program, start_user_process};
 use crate::threading::scheduling::Scheduler;
-use crate::user_program::elf::Elf;
-use crate::user_program::loader::load_program;
+use crate::user_program::args::ProgramArgs;
 use crate::{
     interrupts::{IntrLevel, intr_enable, intr_get_level, mutex_irq::SpinLockIrq},
     threading::scheduling::create_scheduler,
@@ -70,11 +70,11 @@ pub fn current_address_space() -> Arc<AddressSpace> {
 /// Starts the thread system. The running code becomes the first thread of the
 /// kernel process (`kernel`), in its address space, and runs the kernel shell.
 ///
-/// Each program in `init_elfs` starts as a child of the kernel process.
+/// Each program in `init` starts as a child of the kernel process.
 pub fn thread_system_start(
     kernel: Arc<Process>,
     kernel_space: Arc<AddressSpace>,
-    init_elfs: &[&[u8]],
+    init: &[InitProgram],
 ) -> ! {
     assert_eq!(intr_get_level(), IntrLevel::IntrOff);
     // The running code keeps its stack, the boot stack.
@@ -82,9 +82,9 @@ pub fn thread_system_start(
 
     *threads().running_thread.lock() = Some(Box::new(kernel_tcb));
 
-    for init_elf in init_elfs {
-        let elf = Elf::parse_bytes(init_elf).expect("failed to parse provided elf file");
-        let image = load_program(&elf).expect("Failed to parse Elf for initial program.");
+    for (name, elf) in init {
+        let image = load_program(elf, &ProgramArgs::from_name(name))
+            .expect("Failed to load the initial program.");
         let cwd = root_filesystem()
             .lock()
             .root_cwd()
@@ -96,7 +96,7 @@ pub fn thread_system_start(
         start_user_process(image, INIT_PID, cwd, fds)
             .expect("Failed to start the initial program.");
     }
-    if init_elfs.is_empty() {
+    if init.is_empty() {
         println!("No init program to run");
     }
 

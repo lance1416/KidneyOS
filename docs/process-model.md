@@ -15,8 +15,8 @@ process: the kernel threads belong to it, and it has no program of its own.
 At boot, the kernel starts the init programs as children of pid 1, with pids
 2, 3 and so on. They are built into the kernel, and the
 [build option `KIDNEYOS_INIT`](./building.md#build-options) chooses them.
-Their standard input is empty, and their standard output and error go to the
-console.
+Each one gets its name as `argv[0]`, and an empty environment. Their standard
+input is empty, and their standard output and error go to the console.
 
 ## Starting a program: `spawn`
 
@@ -30,13 +30,40 @@ There is no `fork`. A process starts a program with `spawn(path, argv, envp)`:
   file, `-ENOEXEC` if it is not a program that KidneyOS can load, `-ENOMEM` if
   there is no memory for the program or the child's kernel stack, and
   `-EAGAIN` if there is no free pid or tid.
-- The kernel doesn't pass `argv` and `envp` to the program.
+- The child gets a copy of the strings in `argv` and `envp` (see
+  [Arguments and environment](#arguments-and-environment)).
 
 `execve(path, argv, envp)` replaces the program of the running process with
 the one at `path`. The process keeps its pid, its open files and its working
 directory. It loads the new program into a new address space, and replaces
 the old one only when the load succeeds. So it returns, on failure, to the old
 program with its memory unchanged.
+
+## Arguments and environment
+
+`argv` and `envp` are arrays of pointers to strings, and each array ends with a
+null pointer. A null array is an empty one. The strings with their NUL bytes,
+and 8 bytes for each pointer, can take 128 KiB. More gives `-E2BIG`, and a bad
+pointer gives `-EFAULT`.
+
+The kernel copies them to the top of the new stack (`user_program/args.rs`),
+as the System V ABI defines it. From the initial stack pointer up:
+
+| Contents | Size |
+| --- | --- |
+| `argc` | 8 bytes |
+| `argv[0]` to `argv[argc - 1]`, and a null pointer | 8 bytes each |
+| The pointers of `envp`, and a null pointer | 8 bytes each |
+| An empty auxiliary vector | 16 bytes of zeroes |
+| Padding, and the strings | |
+
+The initial stack pointer is a multiple of 16. The entry point passes the
+arguments to the program's main function:
+
+- C programs define `int main(int argc, char **argv, char **envp)`. The entry
+  point is in `programs/crt0.S`, and exits with the result of `main`.
+- Rust programs use `kidneyos_syscalls::entry_point!(main)`, where `main` has
+  the same parameters and never returns.
 
 ## Ending: `exit`
 
@@ -86,5 +113,5 @@ change to the user copies (`kernel/src/mem/user.rs`).
 
 ## Tests
 
-The `process_model`, `waitpid` and `execve`
+The `process_model`, `waitpid`, `execve` and `args`
 [program tests](./testing.md#program-tests) check the rules on this page.

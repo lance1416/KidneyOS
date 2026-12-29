@@ -3,7 +3,10 @@
 use crate::mem::address_space::{AddressSpace, MapError};
 use crate::mem::frame::Frame;
 use crate::mem::vma::{VMA, VMAInfo};
-use crate::threading::thread_control_block::{USER_STACK_BOTTOM_VIRT, USER_THREAD_STACK_SIZE};
+use crate::threading::thread_control_block::{
+    USER_STACK_BOTTOM_VIRT, USER_STACK_TOP_VIRT, USER_THREAD_STACK_SIZE,
+};
+use crate::user_program::args::{InitialStack, ProgramArgs};
 use crate::user_program::elf::{
     Elf, ElfArchitecture, ElfClass, ElfProgramHeader, ElfProgramType, ElfUsage,
 };
@@ -18,6 +21,7 @@ use kidneyos_syscalls::defs::Errno;
 /// A program in a new address space.
 pub struct ProgramImage {
     pub entry: NonNull<u8>,
+    pub stack_pointer: NonNull<u8>,
     pub space: AddressSpace,
 }
 
@@ -47,8 +51,9 @@ struct LoadedPage {
     flags: PageFlags,
 }
 
-/// Loads the program `elf` into a new address space, with a stack.
-pub fn load_program(elf: &Elf) -> Result<ProgramImage, LoadError> {
+/// Loads the program `elf` into a new address space, with a stack that holds
+/// `args`.
+pub fn load_program(elf: &Elf, args: &ProgramArgs) -> Result<ProgramImage, LoadError> {
     // Position-independent executables have the type `Shared`.
     if !matches!(elf.header.usage, ElfUsage::Executable | ElfUsage::Shared) {
         return Err(LoadError::NotExecutable);
@@ -76,18 +81,27 @@ pub fn load_program(elf: &Elf) -> Result<ProgramImage, LoadError> {
             return Err(LoadError::InvalidSegment);
         }
     }
-    add_stack(&space)?;
-    for (page, LoadedPage { frame, flags }) in pages {
-        space
-            .map_frame(page, frame, flags)
-            .map_err(|error| match error {
-                MapError::OutOfMemory => LoadError::OutOfMemory,
-                MapError::Mapped | MapError::NotUser | MapError::NoVma => {
-                    unreachable!("a program VMA covers each page")
-                }
-            })?;
+    let stack_pointer = add_stack(&space, args)?;
+    for (page, loaded) in pages {
+        map_page(&space, page, loaded)?;
     }
-    Ok(ProgramImage { entry, space })
+    Ok(ProgramImage {
+        entry,
+        stack_pointer,
+        space,
+    })
+}
+
+/// Maps a page that a VMA of `space` covers.
+fn map_page(space: &AddressSpace, page: usize, loaded: LoadedPage) -> Result<(), LoadError> {
+    space
+        .map_frame(page, loaded.frame, loaded.flags)
+        .map_err(|error| match error {
+            MapError::OutOfMemory => LoadError::OutOfMemory,
+            MapError::Mapped | MapError::NotUser | MapError::NoVma => {
+                unreachable!("a VMA covers each page, which is mapped once")
+            }
+        })
 }
 
 /// Returns the VMAs that cover `pages`: one for each run of adjacent pages
@@ -106,19 +120,31 @@ fn program_vmas(pages: &BTreeMap<usize, LoadedPage>) -> Vec<(usize, VMA)> {
     vmas
 }
 
-/// Adds the stack and its guard page.
-fn add_stack(space: &AddressSpace) -> Result<(), LoadError> {
+/// Adds the stack, which holds `args`, and its guard page. Returns the initial
+/// stack pointer.
+fn add_stack(space: &AddressSpace, args: &ProgramArgs) -> Result<NonNull<u8>, LoadError> {
     // TODO: Use the stack segment of the ELF file.
     let stack = VMA::new(VMAInfo::Stack, USER_THREAD_STACK_SIZE, true);
     // A stack overflow faults on the guard page, which kills the process.
     let guard = VMA::new(VMAInfo::Guard, PAGE_FRAME_SIZE, false);
-    if space.add_vma(USER_STACK_BOTTOM_VIRT, stack)
-        && space.add_vma(USER_STACK_BOTTOM_VIRT - PAGE_FRAME_SIZE, guard)
+    if !space.add_vma(USER_STACK_BOTTOM_VIRT, stack)
+        || !space.add_vma(USER_STACK_BOTTOM_VIRT - PAGE_FRAME_SIZE, guard)
     {
-        Ok(())
-    } else {
-        Err(LoadError::InvalidSegment)
+        return Err(LoadError::InvalidSegment);
     }
+
+    let InitialStack { pointer, data } = args
+        .initial_stack(USER_STACK_TOP_VIRT)
+        .map_err(|_| LoadError::OutOfMemory)?;
+    // The data ends at a page boundary, the top of the stack.
+    for (index, bytes) in data.rchunks(PAGE_FRAME_SIZE).enumerate() {
+        let mut frame = Frame::new_zeroed().map_err(|_| LoadError::OutOfMemory)?;
+        frame.bytes_mut()[PAGE_FRAME_SIZE - bytes.len()..].copy_from_slice(bytes);
+        let flags = PageFlags::w_xor_x(true, true);
+        let page = USER_STACK_TOP_VIRT - (index + 1) * PAGE_FRAME_SIZE;
+        map_page(space, page, LoadedPage { frame, flags })?;
+    }
+    Ok(NonNull::new(pointer as *mut u8).expect("not null"))
 }
 
 /// Fills the pages of a loadable segment, and adds its pages to `segments`.
