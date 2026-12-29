@@ -1,7 +1,8 @@
 # Kernel Locking
 
 This page explains which lock to use, where you can take it, and in which
-order.
+order. The paths in the tables are relative to `ostd/src/`; `Semaphore` is in
+`kernel/src/sync/`.
 
 KidneyOS runs on one CPU. A thread can be preempted by another thread, or
 interrupted by an interrupt handler. Each lock guards against one or both.
@@ -102,7 +103,7 @@ While you hold a lock of rows 6 to 8, take only the locks of rows 9 and 10.
 
 ## File systems
 
-`RootFileSystem` (`fs/fs_manager/`) has a lock for the mount table and one for
+`RootFileSystem` (`kernel/src/fs/fs_manager/`) has a lock for the mount table and one for
 each mounted file system. A thread that waits for one disk doesn't stop work on
 the other file systems.
 
@@ -133,7 +134,7 @@ the other file systems.
 
 ## Page faults in user memory
 
-`AddressSpace::fault` (`mem/address_space.rs`) maps a missing page:
+`AddressSpace::fault` (`kernel/src/mem/address_space.rs`) maps a missing page:
 
 1. It locks the address space, copies what it needs to know about the page,
    and releases the lock.

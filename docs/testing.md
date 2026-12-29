@@ -68,7 +68,7 @@ that only make sense on the hardware are built with
 ## Kernel tests
 
 A kernel test is a function that `kernel_test!` registers, in any module of
-the kernel crate:
+the kernel crate or of `ostd`:
 
 ```rust,ignore
 kernel_test! {
@@ -81,7 +81,7 @@ kernel_test! {
 }
 ```
 
-- No import is needed: the `ktest` module is declared first in `main.rs`, with
+- No import is needed: `main.rs` and `ostd/src/lib.rs` import the macro with
   `#[macro_use]`.
 - Host builds leave the test out, so it can use kernel-only items. It is built
   into every kernel for the x86_64 target, so clippy checks it, but only a
@@ -93,16 +93,17 @@ kernel_test! {
   code, so the first failure ends the run. The log shows the name of the test
   that was running (`ktest: <name> ...`).
 - `make KIDNEYOS_TEST=ktest KIDNEYOS_KTEST_FILTER=<text> smoke-test` runs only
-  the tests whose name (`kidneyos::module::path::name`) contains `<text>`. A
+  the tests whose name (`kidneyos::module::path::name` or
+  `ostd::module::path::name`) contains `<text>`. A
   filter that matches no test fails the run.
 - Each test must leave the kernel usable for the tests after it: release what
   it takes, and use addresses and names that no other test uses.
 - A test that needs a second thread can have one started with the runner: add
   it to the `ktest` arm of the kernel thread list in
-  `kernel/src/arch/x86_64/kmain.rs`. See `context_switch_ping_pong` and
-  `context_switch_partner` in `kernel/src/arch/x86_64/ktests.rs`.
+  `kernel/src/main.rs`. See `context_switch_ping_pong` and
+  `context_switch_partner` in `kernel/src/threading/ktests.rs`.
 
-The runner and the macro are in `kernel/src/ktest/mod.rs`. The linker script
+The runner and the macro are in `ostd/src/ktest/mod.rs`. The linker script
 (`build-support/x86_64.ld`) collects the registered tests into one array.
 
 ## Boot-time tests
@@ -141,9 +142,9 @@ To add one:
    - `SMOKE_QEMU_FLAGS`: QEMU flags that only this test needs.
    - `override KIDNEYOS_INIT := ...`: the init programs, if the default
      (`pipes`) doesn't suit the test.
-2. Add one arm for it to the `match TEST` in `kmain`
-   (`kernel/src/arch/x86_64/kmain.rs`), and if it needs kernel threads, to the
-   kernel thread list there.
+2. Add it to `kernel_threads` (`kernel/src/main.rs`). A test that runs before the
+   kernel starts goes in the `match TEST` in `kmain`
+   (`ostd/src/arch/x86_64/kmain.rs`).
 3. Add it to the table in this section and to the `smoke` job in
    `.github/workflows/ci.yaml`.
 
@@ -154,7 +155,7 @@ when it panics.
 
 QEMU has an `isa-debug-exit` device at I/O port `0xF4` (see `QEMU_FLAGS` in
 the `Makefile`). A test ends QEMU with
-`crate::ktest::exit_qemu(QemuExitCode::Success)` or `QemuExitCode::Failure`,
+`ostd::ktest::exit_qemu(QemuExitCode::Success)` or `QemuExitCode::Failure`,
 and `build-support/qemu-smoke.bash` reads the exit code:
 
 | Exit code | Meaning |

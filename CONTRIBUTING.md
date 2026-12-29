@@ -76,7 +76,8 @@ all of it.
 ## Repository layout
 
 - `kernel/`, `ostd/`, `syscalls/`: the kernel's cargo workspace (root
-  `Cargo.toml`); the kernel is built for `x86_64-unknown-none`.
+  `Cargo.toml`); the kernel is built for `x86_64-unknown-none`. Only `ostd` may
+  have unsafe code.
 - `programs/`: user programs. The Rust ones are a separate cargo workspace
   (`programs/Cargo.toml`) built for `x86_64-unknown-linux-gnu`; the C and
   assembly ones are built by `programs.mk`. Everything ends up in

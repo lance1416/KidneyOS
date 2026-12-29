@@ -27,7 +27,7 @@ MiB, because they run with paging off. It links the rest of the kernel at
 
 ## The boot stub
 
-The entry point, `_start`, is in `kernel/src/arch/x86_64/boot.s`. It:
+The entry point, `_start`, is in `ostd/src/arch/x86_64/boot.s`. It:
 
 1. checks the magic value, and that the CPU supports long mode and the NX bit.
    If not, it prints an error and halts.
@@ -40,7 +40,7 @@ The entry point, `_start`, is in `kernel/src/arch/x86_64/boot.s`. It:
 
 ## `kmain`
 
-`kmain` (`kernel/src/arch/x86_64/kmain.rs`) is the first Rust function. It
+`kmain` (`ostd/src/arch/x86_64/kmain.rs`) is the first Rust function. It
 sets up, in this order:
 
 1. the console (the serial port and the screen)
@@ -55,7 +55,8 @@ sets up, in this order:
    memory
 8. the interrupt controller (PIC) and the timer (PIT)
 
-Then it calls `start_kernel`.
+Then it calls `Kernel::main` (`kernel/src/entry.rs`), which calls
+`start_kernel`.
 
 ## `start_kernel`
 

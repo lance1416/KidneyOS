@@ -143,8 +143,8 @@ The kernel copies from and to user memory only with the functions in
 A failed check gives `EFAULT`. If the kernel can't map a page, the call gives
 `ENOMEM` (no free memory) or `EIO` (the mapped file can't be read).
 
-Only the thread of a process changes its mappings, and a process has one
-thread. So no page goes away between the check and the copy.
+A page can go away between the check and the copy. The copy then faults, and the
+call gives `EFAULT`.
 
 A call transfers at most 128 KiB. `read`, `getdents64` and `getrandom` check the
 whole buffer, up to that size, before they transfer anything. So a `count`

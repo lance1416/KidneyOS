@@ -1,7 +1,7 @@
 # Unsafe Code
 
-This page gives the rules for `unsafe` code. Lints check most of them, and
-`make clippy` fails when one is broken.
+This page gives the rules for `unsafe` code, which only the `ostd` crate may
+have. Lints check most of them, and `make clippy` fails when one is broken.
 
 ## The rules
 
@@ -24,13 +24,10 @@ This page gives the rules for `unsafe` code. Lints check most of them, and
    with its own `SAFETY` comment.
 5. **One unsafe operation per block** where practical, so that each comment is
    about one thing.
-6. **Keep `unsafe` in small, named places**: the architecture code
-   (`kernel/src/arch/`), raw paging (`ostd/src/paging.rs`,
-   `kernel/src/arch/x86_64/paging.rs`), the allocators (`kernel/src/mem/`),
-   the user-copy functions (`kernel/src/mem/user.rs`), the kernel stacks
-   (`kernel/src/threading/kernel_stack.rs`), the context switch, the locks
-   (`kernel/src/sync/`) and the device drivers. The rest of the kernel uses
-   their safe interfaces.
+6. **Unsafe code is only in `ostd`.** The kernel crate has
+   `#![forbid(unsafe_code)]`. If the kernel needs something unsafe, add a safe
+   interface to `ostd`: no use of it by safe code may break memory safety. See
+   [the two layers](./architecture.md#the-two-layers).
 7. **Never make a Rust reference into user memory.** Use the
    [user-copy functions](./syscalls.md#pointers-to-user-memory).
 

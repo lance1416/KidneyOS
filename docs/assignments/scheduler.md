@@ -96,7 +96,7 @@ mod tests {
 ```
 
 This kernel test checks that the running thread keeps the CPU. Add it to
-`kernel/src/arch/x86_64/ktests.rs`.
+`kernel/src/threading/ktests.rs`.
 
 ```rust,ignore
 kernel_test! {

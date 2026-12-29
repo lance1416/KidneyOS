@@ -152,10 +152,7 @@ zombies.
 
 ## One thread for each process
 
-Each process has one thread. The user copies rely on this: they check that
-each page of a range is mapped, and then copy. A second thread could unmap a
-page between the check and the copy, so support for user threads needs a
-change to the user copies (`kernel/src/mem/user.rs`).
+Each process has one thread. There is no system call to start another.
 
 ## Tests
 

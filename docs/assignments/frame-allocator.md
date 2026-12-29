@@ -24,8 +24,7 @@ later.
 1. Add the policy `WorstFit` to `placement_algorithms.rs`. It allocates the
    first frames of the largest free range. If two ranges have the same size,
    it uses the one with the lower frame numbers.
-2. Use it in the kernel: set `KernelPlacement` in
-   `kernel/src/mem/kernel_allocator.rs`.
+2. Use it in the kernel: set `KernelPlacement` in the same file.
 3. Write a host test that gives the same sequence of allocations and frees to
    each of the four policies. After each step, compare the number of free
    frames with the length of the longest free range. Explain which policy

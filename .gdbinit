@@ -9,7 +9,7 @@ target remote localhost:1234
 
 # A hardware breakpoint, because GRUB loads the kernel over a software one.
 #
-# To debug the 32-bit boot stub (kernel/src/arch/x86_64/boot.s), use `hbreak
+# To debug the 32-bit boot stub (ostd/src/arch/x86_64/boot.s), use `hbreak
 # _start` and `set architecture i386`. At `long_mode_entry`, change back to
 # `set architecture i386:x86-64`.
 hbreak kmain

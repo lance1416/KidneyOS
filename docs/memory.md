@@ -1,8 +1,9 @@
 # Memory
 
 This page describes how the kernel manages physical memory, its heap, and the
-memory of processes. The code is in `kernel/src/mem/`. For what is at which
-address, see the [memory map](./architecture.md#memory-map).
+memory of processes. The code is in `ostd/src/` and, for processes and the
+placement of frames, in `kernel/src/mem/`. For what is at which address, see the
+[memory map](./architecture.md#memory-map).
 
 ## Physical memory
 
@@ -29,9 +30,10 @@ pub trait PlacementAlgorithm: Default {
 }
 ```
 
-`mem/frame_allocator/placement_algorithms.rs` has `NextFit`, `FirstFit` and
-`BestFit`. The kernel uses `NextFit`; to change it, set `KernelPlacement` in
-`mem/kernel_allocator.rs`.
+`kernel/src/mem/frame_allocator/placement_algorithms.rs` has `NextFit`,
+`FirstFit` and `BestFit`. The kernel uses `NextFit`; to change it, set
+`KernelPlacement` there. The allocator checks that the frames that a policy
+returns are free.
 
 ### The kernel's reserve
 
@@ -61,14 +63,14 @@ The allocator masks interrupts while it works, so any context can allocate.
 ## Kernel stacks
 
 Each thread, except the first kernel thread, has a kernel stack of 32 KiB
-(`KernelStack`, in `threading/kernel_stack.rs`). Its frames come from
+(`KernelStack`, in `task/kernel_stack.rs`). Its frames come from
 `KernelAllocator`, and don't have to be adjacent. It is mapped in its own slot
 from `KERNEL_STACKS_START`, with an unmapped guard page below it. A new stack
 uses the lowest free slot, so the page tables of the slots grow only with the
 number of threads that exist at the same time. Every address space shares the
 kernel half, so the stack is mapped in all of them.
 
-The TCB owns the `KernelStack`, which unmaps the stack and frees its frames when
+The `Task` of the thread owns the `KernelStack`, which unmaps the stack and frees its frames when
 it is dropped.
 
 A stack overflow faults on the guard page. The CPU can't push the page fault's
@@ -82,14 +84,16 @@ are in the kernel image, and each has a guard page below it too.
 
 ## Process memory
 
-Each process has an `AddressSpace` (`mem/address_space.rs`). It owns the page
-tables of the process and its virtual memory areas (VMAs, in `mem/vma.rs`),
-and changes them together under one lock:
+Each process has an `AddressSpace` (`kernel/src/mem/address_space.rs`). It owns
+the page tables of the process (a `VmSpace`, in `ostd/src/mem/vm_space.rs`) and
+its virtual memory areas (VMAs, in `kernel/src/mem/vma.rs`), and changes them
+together under one lock:
 
 - `new` makes page tables that share the kernel half of the kernel's page
   tables, so any address space can be loaded.
-- `map_frame` maps a `Frame` (`mem/frame.rs`), which owns a zeroed physical
-  frame until the page owns it. The page frees the frame when it is unmapped.
+- `map_frame` maps a `Frame` (`ostd/src/mem/frame.rs`), which owns a zeroed
+  physical frame until the page owns it. The page frees the frame when it is
+  unmapped.
 - `mmap` adds a VMA at a free address, or with `MAP_FIXED` in place of the
   mappings that were there.
 - `fault` maps the page of an address from the VMA that covers it.
