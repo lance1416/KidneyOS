@@ -2,8 +2,9 @@
 //! Each [`FileSystemManager`] has its own.
 //!
 //! Each entry gets an id, and ids only grow. The entries `.` and `..` have the
-//! first two. The offset of an open directory is the id of the next entry to read, so `getdents` does not skip or repeat
-//! entries when others are added or removed.
+//! first two. The offset of an open directory is the id of the next entry to
+//! read, so `getdents` does not skip or repeat entries when others are added or
+//! removed.
 //!
 //! [`FileSystemManager`]: super::manager::FileSystemManager
 

@@ -368,7 +368,8 @@ impl UserCStr {
 /// Copies the string `src` from user memory, without its NUL. Fails with
 /// [`Errno::EFAULT`] if a byte up to its NUL can't be read, with
 /// [`Errno::ENAMETOOLONG`] if it is longer than `max_len` bytes (not counting
-/// the NUL), and with [`Errno::ENOMEM`] if there is no memory for it. It reads at most `max_len + 1` bytes, and no page after the NUL's.
+/// the NUL), and with [`Errno::ENOMEM`] if there is no memory for it. It reads
+/// at most `max_len + 1` bytes, and no page after the NUL's.
 pub fn read_cstr(src: UserCStr, max_len: usize) -> Result<Vec<u8>, Errno> {
     read_cstr_in(&CurrentUserMemory, src, max_len)
 }

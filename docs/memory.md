@@ -16,7 +16,8 @@ Physical memory is divided into frames of 4 KiB. Two allocators hand them out:
 `KernelAllocator` gets its frames from `FrameAllocatorSolution`
 (`mem/frame_allocator.rs`), which keeps a core map with one entry for each
 frame from the lowest free region to the highest. The frames between the
-regions, which aren't free memory, are always marked as allocated. A `PlacementAlgorithm` chooses which free frames to use:
+regions, which aren't free memory, are always marked as allocated. A
+`PlacementAlgorithm` chooses which free frames to use:
 
 ```rust,ignore
 pub trait PlacementAlgorithm: Default {
@@ -61,11 +62,12 @@ The allocator masks interrupts while it works, so any context can allocate.
 
 Each thread, except the first kernel thread, has a kernel stack of 32 KiB
 (`KernelStack`, in `threading/kernel_stack.rs`). Its frames come from
-`KernelAllocator`, and don't have to be adjacent. It is mapped in its own slot from `KERNEL_STACKS_START`,
-with an unmapped guard page below it. A new stack uses the lowest free slot,
-so the page tables of the slots grow only with the number of threads that
-exist at the same time. Every address space shares the kernel half, so the
-stack is mapped in all of them.
+`KernelAllocator`, and don't have to be adjacent. It is mapped in its own slot
+from `KERNEL_STACKS_START`, with an unmapped guard page below it. A new stack
+uses the lowest free slot, so the page tables of the slots grow only with the
+number of threads that exist at the same time. Every address space shares the
+kernel half, so the stack is mapped in all of them.
+
 The TCB owns the `KernelStack`, which unmaps the stack and frees its frames when
 it is dropped.
 

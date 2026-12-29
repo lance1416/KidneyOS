@@ -192,8 +192,8 @@ fn program_vmas(pages: &BTreeMap<usize, LoadedPage>) -> Vec<(usize, VMA)> {
     vmas
 }
 
-/// Adds the stack, which holds `args` and `info`, and its guard page. Returns the initial
-/// stack pointer.
+/// Adds the stack, which holds `args` and `info`, and its guard page. Returns the
+/// initial stack pointer.
 fn add_stack(
     space: &AddressSpace,
     args: &ProgramArgs,
