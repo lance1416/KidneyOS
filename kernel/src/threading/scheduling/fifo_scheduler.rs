@@ -1,3 +1,8 @@
+#![cfg_attr(
+    not(test),
+    allow(dead_code, reason = "the kernel can use another policy")
+)]
+
 use super::super::ThreadControlBlock;
 use super::scheduler::Scheduler;
 use crate::threading::process::Tid;
@@ -33,5 +38,16 @@ impl Scheduler for FIFOScheduler {
             .iter_mut()
             .find(|tcb| tcb.tid() == tid)
             .map(|tcb| &mut **tcb)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::threading::scheduling::policy_test::policy_test;
+
+    #[test]
+    fn fifo_passes_the_policy_test() {
+        policy_test::<FIFOScheduler>();
     }
 }

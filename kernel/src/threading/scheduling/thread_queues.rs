@@ -41,6 +41,10 @@ impl<P: Scheduler> Scheduler for ThreadQueues<P> {
         self.ready.pop()
     }
 
+    fn should_switch(&mut self, running: &ThreadControlBlock) -> bool {
+        self.ready.should_switch(running)
+    }
+
     fn remove(&mut self, tid: Tid) -> Option<Box<ThreadControlBlock>> {
         self.blocked.remove(&tid).or_else(|| self.ready.remove(tid))
     }
@@ -90,7 +94,7 @@ pub fn take_pending_wakeup(thread: &mut ThreadControlBlock) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::threading::scheduling::FIFOScheduler;
+    use crate::threading::scheduling::fifo_scheduler::FIFOScheduler;
     use alloc::vec::Vec;
 
     fn thread(tid: Tid, status: ThreadStatus) -> Box<ThreadControlBlock> {
@@ -169,6 +173,35 @@ mod tests {
         assert!(!wake(Some(&mut running), &mut queues, 3));
         assert!(!running.wake_pending);
         assert_eq!(drain(&mut queues), [2]);
+    }
+
+    /// Never takes the CPU from a running thread.
+    struct Cooperative;
+
+    impl Scheduler for Cooperative {
+        fn new() -> Self {
+            Self
+        }
+        fn push(&mut self, _: Box<ThreadControlBlock>) {}
+        fn pop(&mut self) -> Option<Box<ThreadControlBlock>> {
+            None
+        }
+        fn should_switch(&mut self, _: &ThreadControlBlock) -> bool {
+            false
+        }
+        fn remove(&mut self, _: Tid) -> Option<Box<ThreadControlBlock>> {
+            None
+        }
+        fn get_mut(&mut self, _: Tid) -> Option<&mut ThreadControlBlock> {
+            None
+        }
+    }
+
+    #[test]
+    fn the_policy_decides_whether_to_switch() {
+        let running = ThreadControlBlock::new_for_test(1, Running);
+        assert!(queues(&[(2, Ready)]).should_switch(&running));
+        assert!(!ThreadQueues::<Cooperative>::new().should_switch(&running));
     }
 
     #[test]

@@ -59,14 +59,16 @@ pub trait Scheduler {
         Self: Sized;
     fn push(&mut self, thread: Box<ThreadControlBlock>);
     fn pop(&mut self) -> Option<Box<ThreadControlBlock>>;
+    fn should_switch(&mut self, running: &ThreadControlBlock) -> bool;
     fn remove(&mut self, tid: Tid) -> Option<Box<ThreadControlBlock>>;
     fn get_mut(&mut self, tid: Tid) -> Option<&mut ThreadControlBlock>;
 }
 ```
 
 A policy holds only ready threads. `ThreadQueues` wraps it and keeps the
-blocked threads. The kernel uses `ThreadQueues<FIFOScheduler>`; to change the
-policy, replace the type in `create_scheduler` (`scheduling/mod.rs`).
+blocked threads. `should_switch` has a default, which always lets the next
+thread run. The kernel uses `FIFOScheduler`; to change the policy, set
+`KernelPolicy` in `scheduling/mod.rs`.
 
 A thread gives up the CPU when it blocks, when it ends, or when a timer,
 keyboard or disk interrupt preempts it.
