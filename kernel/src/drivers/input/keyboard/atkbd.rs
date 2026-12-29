@@ -5,30 +5,40 @@
 use crate::drivers::input::INPUT_WAITERS;
 use crate::system::input_buffer;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
-use core::sync::atomic::{AtomicBool, AtomicUsize};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
 use kidneyos_shared::{println, serial::inb};
 
-/// Whether the interrupt handler prints each scancode, for
+/// Whether the interrupt handler prints each byte of the scancodes, for
 /// `KIDNEYOS_TEST=printstorm`.
 static PRINT_SCANCODES: AtomicBool = AtomicBool::new(false);
-/// The number of scancodes that the interrupt handler printed.
+/// The number of bytes that the interrupt handler printed.
 static PRINTED_SCANCODES: AtomicUsize = AtomicUsize::new(0);
 
-/// Sets whether the interrupt handler prints each scancode.
+/// Sets whether the interrupt handler prints each byte of the scancodes.
 pub fn print_scancodes(enable: bool) {
     PRINT_SCANCODES.store(enable, Relaxed);
 }
 
-/// The number of scancodes that the interrupt handler printed.
+/// The number of bytes that the interrupt handler printed.
 pub fn printed_scancodes() -> usize {
     PRINTED_SCANCODES.load(Relaxed)
 }
 
-static DATA_PORT: u16 = 0x60;
-/// For reads.
-static _STATUS_REGISTER: u16 = 0x64;
-/// For writes.
-static _COMMAND_REGISTER: u16 = 0x64;
+const DATA_PORT: u16 = 0x60;
+const STATUS_PORT: u16 = 0x64;
+/// Status bit: the controller has a byte for the CPU.
+const STATUS_OUTPUT_FULL: u8 = 1 << 0;
+
+/// The place in a scancode, from one interrupt to the next: the start, or one of
+/// the values below.
+static POSITION: AtomicU8 = AtomicU8::new(START);
+const START: u8 = 0;
+/// After the prefix 0xE0.
+const EXTENDED: u8 = 1;
+/// In the scancode of Pause, with two bytes left.
+const PAUSE_2: u8 = 2;
+/// In the scancode of Pause, with one byte left.
+const PAUSE_1: u8 = 3;
 
 // The state of the modifier keys.
 static L_SHIFT: AtomicBool = AtomicBool::new(false);
@@ -74,15 +84,15 @@ static INVARIANT_KEYMAP: &[Keymap] = &[
     Keymap {
         first_scancode: 0x37,
         chars: "*",
-    },
+    }, // Keypad *
     Keymap {
         first_scancode: 0x39,
         chars: " ",
     }, // Space
     Keymap {
-        first_scancode: 0x53,
-        chars: "\x7F",
-    }, // Delete
+        first_scancode: 0x47,
+        chars: "789-456+1230.",
+    }, // The rest of the keypad, as if Num Lock were always on
     Keymap {
         first_scancode: 0,
         chars: "",
@@ -161,24 +171,49 @@ static EXTENDED_KEYMAP: &[Keymap] = &[
     }, // Delete
 ];
 
+/// Takes the next byte of a scancode at `position`. Returns the new position, and
+/// the scancode if it is complete (with its 0xE0 prefix, if any).
+fn decode(position: u8, byte: u8) -> (u8, Option<u16>) {
+    match (byte, position) {
+        (0xE0, _) => (EXTENDED, None),
+        // Pause has a scancode of 0xE1 and two bytes, which look like Ctrl and Num
+        // Lock.
+        (0xE1, _) => (PAUSE_2, None),
+        (_, PAUSE_2) => (PAUSE_1, None),
+        (_, PAUSE_1) => (START, None),
+        (_, EXTENDED) => (START, Some(0xE000 | u16::from(byte))),
+        _ => (START, Some(u16::from(byte))),
+    }
+}
+
+/// Handles IRQ 1, which the controller raises for each byte.
 pub fn on_keyboard_interrupt() {
+    // SAFETY: A read of the status changes nothing.
+    if unsafe { inb(STATUS_PORT) } & STATUS_OUTPUT_FULL == 0 {
+        return;
+    }
+    // SAFETY: Takes the byte that the controller has.
+    let byte = unsafe { inb(DATA_PORT) };
+
+    if PRINT_SCANCODES.load(Relaxed) {
+        let n = PRINTED_SCANCODES.fetch_add(1, Relaxed);
+        println!("keyboard interrupt {n}: scancode {byte:#04X}");
+    }
+
+    // Only this handler uses the position, and it does not interrupt itself.
+    let (position, code) = decode(POSITION.load(Relaxed), byte);
+    POSITION.store(position, Relaxed);
+    if let Some(code) = code {
+        on_scancode(code);
+    }
+}
+
+/// Handles the press or release of a key.
+fn on_scancode(mut code: u16) {
     let shift: bool = L_SHIFT.load(Relaxed) || R_SHIFT.load(Relaxed);
     let ctrl: bool = L_CTRL.load(Relaxed) || R_CTRL.load(Relaxed);
     // TODO: Handle Alt.
     let _alt: bool = L_ALT.load(Relaxed) || R_ALT.load(Relaxed);
-
-    // SAFETY: The controller raised the interrupt because it has a byte, which
-    // this read takes.
-    let mut code = u16::from(unsafe { inb(DATA_PORT) });
-    if code == 0xe0 {
-        // SAFETY: As above, for the second byte of the scancode.
-        code = code << 8 | u16::from(unsafe { inb(DATA_PORT) });
-    }
-
-    if PRINT_SCANCODES.load(Relaxed) {
-        let n = PRINTED_SCANCODES.fetch_add(1, Relaxed);
-        println!("keyboard interrupt {n}: scancode {code:#04X}");
-    }
 
     // Bit 7 marks the release of a key.
     let release: bool = code & 0x80 != 0;
@@ -250,7 +285,57 @@ fn map_key(k: &[Keymap], scancode: u16) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{key_byte, modify_letter};
+    use super::{START, decode, key_byte, modify_letter};
+    use alloc::vec::Vec;
+
+    /// The scancodes in `bytes`, which arrive one at a time.
+    fn scancodes(bytes: &[u8]) -> Vec<u16> {
+        let mut position = START;
+        bytes
+            .iter()
+            .filter_map(|&byte| {
+                let code;
+                (position, code) = decode(position, byte);
+                code
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scancodes_with_a_prefix() {
+        // Delete, A, and right Ctrl.
+        assert_eq!(
+            scancodes(&[0xE0, 0x53, 0xE0, 0xD3, 0x1E, 0x9E, 0xE0, 0x1D]),
+            [0xE053, 0xE0D3, 0x1E, 0x9E, 0xE01D]
+        );
+        // A prefix without its second byte.
+        assert_eq!(scancodes(&[0xE0, 0xE0, 0x1C, 0x1C]), [0xE01C, 0x1C]);
+    }
+
+    #[test]
+    fn pause_gives_no_scancode() {
+        // Pause, and then A.
+        assert_eq!(
+            scancodes(&[0xE1, 0x1D, 0x45, 0xE1, 0x9D, 0xC5, 0x1E]),
+            [0x1E]
+        );
+    }
+
+    #[test]
+    fn keypad() {
+        for (code, byte) in [
+            (0x37, b'*'),
+            (0x47, b'7'),
+            (0x4A, b'-'),
+            (0x4E, b'+'),
+            (0x52, b'0'),
+            (0x53, b'.'),
+        ] {
+            assert_eq!(key_byte(code, false), Some(byte));
+        }
+        // The arrow keys have the same codes with a prefix.
+        assert_eq!(key_byte(0xE048, false), None);
+    }
 
     #[test]
     fn extended_keys() {
