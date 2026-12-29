@@ -9,7 +9,7 @@
 //! See <https://wiki.osdev.org/Interrupt_Descriptor_Table#Structure_on_x86-64>
 //! and <https://wiki.osdev.org/Exceptions>.
 
-use super::gdt::{DOUBLE_FAULT_IST, KERNEL_CODE_SELECTOR, NMI_IST};
+use super::gdt::{DOUBLE_FAULT_IST, KERNEL_CODE_SELECTOR, MACHINE_CHECK_IST, NMI_IST};
 use crate::{
     drivers::{ata::ata_interrupt, input::keyboard},
     interrupts::{handlers, intr_disable, intr_enable, pic, timer},
@@ -33,6 +33,7 @@ pub const BREAKPOINT: u8 = 3;
 pub const DOUBLE_FAULT: u8 = 8;
 pub const GENERAL_PROTECTION: u8 = 13;
 pub const PAGE_FAULT: u8 = 14;
+pub const MACHINE_CHECK: u8 = 18;
 /// The first vector of the PICs' IRQs.
 pub const IRQ_BASE: u8 = pic::PIC1_OFFSET;
 const IRQ_COUNT: u8 = 16;
@@ -229,11 +230,12 @@ pub unsafe fn init() {
             } else {
                 0
             };
-            // Double faults and NMIs can come with a broken stack, so each
-            // has its own stack.
+            // Double faults, NMIs and machine checks can come with a broken
+            // stack, so each has its own stack.
             let ist = match vector {
                 DOUBLE_FAULT => DOUBLE_FAULT_IST,
                 NMI => NMI_IST,
+                MACHINE_CHECK => MACHINE_CHECK_IST,
                 _ => 0,
             };
             let handler = stubs + u64::from(vector) * STUB_SIZE as u64;
@@ -286,6 +288,8 @@ extern "C" fn interrupt_dispatch(frame: &mut TrapFrame) {
         PAGE_FAULT => page_fault(frame),
         DOUBLE_FAULT => double_fault(frame),
         NMI => eprintln!("non-maskable interrupt at rip {:#X}, ignored", frame.rip),
+        // A hardware error, also if it comes in user mode.
+        MACHINE_CHECK => fatal(frame, exception_name(vector)),
         // An exception in user mode kills the process. The error code of a
         // general protection fault is a selector, or an IDT vector << 3 with
         // bit 1 set.
@@ -480,7 +484,7 @@ fn exception_name(vector: u8) -> &'static str {
         GENERAL_PROTECTION => "general protection fault",
         16 => "x87 floating-point exception",
         17 => "alignment check",
-        18 => "machine check",
+        MACHINE_CHECK => "machine check",
         19 => "SIMD floating-point exception",
         20 => "virtualization exception",
         21 => "control protection exception",

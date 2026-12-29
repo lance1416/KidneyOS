@@ -104,6 +104,15 @@ kernel_test! {
 }
 
 kernel_test! {
+    /// The CPU of the tests has these features, and the kernel turns them on.
+    fn cpu_features_are_on() {
+        for bit in [cpu::CR4_MCE, cpu::CR4_UMIP, cpu::CR4_SMEP, cpu::CR4_SMAP] {
+            assert_ne!(cpu::cr4() & bit, 0, "CR4 bit {bit:#X} is off");
+        }
+    }
+}
+
+kernel_test! {
     /// CR4.PGE is on, kernel pages are global and user pages aren't.
     fn kernel_pages_are_global() {
         assert_ne!(cpu::cr4() & cpu::CR4_PGE, 0, "CR4.PGE is set");

@@ -20,6 +20,8 @@ pub const TSS_SELECTOR: u16 = 0x28;
 pub const DOUBLE_FAULT_IST: u8 = 1;
 /// The IST entry for NMIs.
 pub const NMI_IST: u8 = 2;
+/// The IST entry for machine checks.
+pub const MACHINE_CHECK_IST: u8 = 3;
 
 /// Bits of a segment descriptor's access byte.
 mod access {
@@ -154,6 +156,7 @@ static GDT: CpuOwned<[u64; GDT_LEN]> =
 static TSS: CpuOwned<TaskStateSegment> = CpuOwned::new(TaskStateSegment::new());
 static DOUBLE_FAULT_STACK: IstStack = IstStack::new();
 static NMI_STACK: IstStack = IstStack::new();
+static MACHINE_CHECK_STACK: IstStack = IstStack::new();
 /// Whether `init` has run.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
@@ -190,6 +193,7 @@ pub unsafe fn init() {
         (*tss).rsp[0] = &raw const kernel_stack_top as u64;
         (*tss).ist[usize::from(DOUBLE_FAULT_IST - 1)] = DOUBLE_FAULT_STACK.top();
         (*tss).ist[usize::from(NMI_IST - 1)] = NMI_STACK.top();
+        (*tss).ist[usize::from(MACHINE_CHECK_IST - 1)] = MACHINE_CHECK_STACK.top();
     }
 
     let gdt = GDT.get();

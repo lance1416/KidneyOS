@@ -64,6 +64,8 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         syscall_entry::init();
     }
     println!("GDT, TSS, IDT and syscall loaded");
+    // SAFETY: They are loaded.
+    unsafe { cpu::enable_machine_checks() };
 
     // SAFETY: The kernel uses no x87 or SSE instructions.
     unsafe { enable_sse() };

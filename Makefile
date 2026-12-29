@@ -44,8 +44,8 @@ else ifeq ($(KIDNEYOS_TEST),pagefault)
 SMOKE_EXPECT := 'page fault: cr2=0x00000BADBEEF0128' 'KIDNEYOS_TEST=pagefault: passed'
 else ifeq ($(KIDNEYOS_TEST),usergp)
 # Processes that cause exceptions are killed, and another process still runs.
-override KIDNEYOS_INIT := user_gp,user_gp,user_gp,user_gp,bss
-SMOKE_EXPECT := '3*killed: general protection fault' 'killed: breakpoint' \
+override KIDNEYOS_INIT := user_gp,user_gp,user_gp,user_gp,user_gp,bss
+SMOKE_EXPECT := '4*killed: general protection fault' 'killed: breakpoint' \
 	'exited with code 0'
 SMOKE_FATAL := $(SMOKE_FATAL_USER)
 else ifeq ($(KIDNEYOS_TEST),protfault)
@@ -228,7 +228,7 @@ QEMU_FLAGS := -no-reboot -m 4G -cdrom $(ISO) \
 	-device isa-debug-exit,iobase=0xf4,iosize=0x04 \
 	-drive format=raw,file=$(DISK),if=ide \
 	-boot d \
-	-cpu Haswell,+rdrand,+smap \
+	-cpu Haswell,+rdrand,+smap,+umip \
 	$(if $(QEMU_DEBUG),-d $(QEMU_DEBUG))
 # For the run-qemu targets: QEMU stays open after a shutdown or a triple fault.
 # Expanded when used, because QEMU_FLAGS can still change below.
@@ -349,7 +349,7 @@ PROGRAM_TEST_EXPECT_syscall_insn := 'Process 2 exited with code 0'
 PROGRAM_TESTS += no_rdrand
 PROGRAM_TEST_INIT_no_rdrand := no_rdrand
 PROGRAM_TEST_EXPECT_no_rdrand := 'exited with code 0'
-PROGRAM_TEST_QEMU_FLAGS_no_rdrand := -cpu Haswell,-rdrand,+smap
+PROGRAM_TEST_QEMU_FLAGS_no_rdrand := -cpu Haswell,-rdrand,+smap,+umip
 
 # The arguments and environment of a program.
 PROGRAM_TESTS += args

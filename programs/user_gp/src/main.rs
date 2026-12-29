@@ -19,10 +19,12 @@ kidneyos_syscalls::entry_point!(main);
 extern "C" fn main() -> ! {
     // SAFETY: Each of these faults.
     unsafe {
-        match getpid() % 4 {
+        match getpid() % 5 {
             0 => asm!("cli"),
             1 => asm!("hlt"),
             2 => asm!("int3"),
+            // UMIP forbids it.
+            3 => asm!("str {0:x}", out(reg) _),
             _ => {
                 read_volatile(NON_CANONICAL as *const u8);
             }

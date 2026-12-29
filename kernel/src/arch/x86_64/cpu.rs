@@ -1,8 +1,14 @@
 //! CPU feature detection, and the CPU features that the kernel turns on.
 
-use core::arch::{asm, x86_64::__cpuid_count};
+use core::arch::{
+    asm,
+    x86_64::{__cpuid_count, CpuidResult},
+};
 use core::sync::atomic::Ordering;
 use kidneyos_shared::println;
+
+/// CPUID leaf 1, EDX bit 7: machine-check exceptions (MCE).
+const CPUID_1_EDX_MCE: u32 = 1 << 7;
 
 /// CPUID leaf 1, EDX bit 13: global pages (PGE).
 const CPUID_1_EDX_PGE: u32 = 1 << 13;
@@ -13,9 +19,21 @@ const CPUID_7_EBX_SMEP: u32 = 1 << 7;
 /// CPUID leaf 7, subleaf 0, EBX bit 20: SMAP.
 const CPUID_7_EBX_SMAP: u32 = 1 << 20;
 
+/// CPUID leaf 7, subleaf 0, ECX bit 2: UMIP.
+const CPUID_7_ECX_UMIP: u32 = 1 << 2;
+
+/// CR4 bit 6: Machine-Check Enable. A hardware error raises a machine-check
+/// exception. Without it, the error resets the machine.
+pub const CR4_MCE: u64 = 1 << 6;
+
 /// CR4 bit 7: Page Global Enable. A CR3 load doesn't flush global pages from
 /// the TLB.
 pub const CR4_PGE: u64 = 1 << 7;
+
+/// CR4 bit 11: User-Mode Instruction Prevention. The instructions that store the
+/// addresses of kernel tables (`sgdt`, `sidt`, `sldt`, `str` and `smsw`) raise
+/// #GP in user mode.
+pub const CR4_UMIP: u64 = 1 << 11;
 
 /// CR4 bit 20: Supervisor Mode Execution Prevention. An instruction fetch from
 /// a user page in ring 0 is a page fault.
@@ -26,12 +44,17 @@ pub const CR4_SMEP: u64 = 1 << 20;
 /// [`super::allow_user_access`]).
 pub const CR4_SMAP: u64 = 1 << 21;
 
-/// EBX of CPUID leaf 7, subleaf 0, or 0 if the CPU doesn't have the leaf.
-fn extended_features() -> u32 {
+/// CPUID leaf 7, subleaf 0, or zeroes if the CPU doesn't have the leaf.
+fn extended_features() -> CpuidResult {
     if __cpuid_count(0, 0).eax >= 7 {
-        __cpuid_count(7, 0).ebx
+        __cpuid_count(7, 0)
     } else {
-        0
+        CpuidResult {
+            eax: 0,
+            ebx: 0,
+            ecx: 0,
+            edx: 0,
+        }
     }
 }
 
@@ -63,6 +86,18 @@ unsafe fn set_cr4_bits(bits: u64) {
     }
 }
 
+/// Turns on machine-check exceptions ([`CR4_MCE`]) if the CPU has them.
+///
+/// # Safety
+///
+/// The GDT, the TSS and the IDT must be loaded.
+pub unsafe fn enable_machine_checks() {
+    if __cpuid_count(1, 0).edx & CPUID_1_EDX_MCE != 0 {
+        // SAFETY: The CPU has them. Per the caller, there is a handler.
+        unsafe { set_cr4_bits(CR4_MCE) };
+    }
+}
+
 /// Turns on global pages ([`CR4_PGE`]) if the CPU has them, and logs it.
 ///
 /// # Safety
@@ -88,8 +123,8 @@ fn state(on: bool) -> &'static str {
     }
 }
 
-/// Turns on SMEP ([`CR4_SMEP`]) and SMAP ([`CR4_SMAP`]) if the CPU has them,
-/// and logs it.
+/// Turns on SMEP ([`CR4_SMEP`]), SMAP ([`CR4_SMAP`]) and UMIP ([`CR4_UMIP`]) if
+/// the CPU has them, and logs it.
 ///
 /// # Safety
 ///
@@ -98,16 +133,20 @@ fn state(on: bool) -> &'static str {
 /// through the user copies (`mem::user`).
 pub unsafe fn enable_protections() {
     let features = extended_features();
-    let smep = features & CPUID_7_EBX_SMEP != 0;
-    let smap = features & CPUID_7_EBX_SMAP != 0;
-    let bits = if smep { CR4_SMEP } else { 0 } | if smap { CR4_SMAP } else { 0 };
+    let smep = features.ebx & CPUID_7_EBX_SMEP != 0;
+    let smap = features.ebx & CPUID_7_EBX_SMAP != 0;
+    let umip = features.ecx & CPUID_7_ECX_UMIP != 0;
+    let bits = if smep { CR4_SMEP } else { 0 }
+        | if smap { CR4_SMAP } else { 0 }
+        | if umip { CR4_UMIP } else { 0 };
     // SAFETY: The CPU has these features. Per the caller, the kernel follows
     // their rules. AC is clear: the boot code never sets it.
     unsafe { set_cr4_bits(bits) };
     super::SMAP_ON.store(smap, Ordering::Relaxed);
     println!(
-        "CPU protections: SMEP {}, SMAP {}",
+        "CPU protections: SMEP {}, SMAP {}, UMIP {}",
         state(smep),
-        state(smap)
+        state(smap),
+        state(umip)
     );
 }
