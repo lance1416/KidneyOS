@@ -65,11 +65,11 @@ $(CRT0): $(PROJECT_DIR)/programs/crt0.S
 	mkdir -p $(dir $@)
 	$(CROSS_PREFIX)as -o $@ $<
 
-# $(call c-program,NAME,SOURCE)
+# $(call c-program,NAME,SOURCE[,FLAGS]): FLAGS replace C_FLAGS.
 define c-program
 $(NATIVE_PROGRAMS_DIR)/$(1): $(PROJECT_DIR)/programs/$(2) $(CRT0) $(SYSCALL_LIB)
 	mkdir -p $$(dir $$@)
-	$$(CROSS_PREFIX)gcc $$(CRT0) $$< -o $$@ $$(SYSCALL_LIB) $$(C_FLAGS)
+	$$(CROSS_PREFIX)gcc $$(CRT0) $$< -o $$@ $$(SYSCALL_LIB) $(or $(3),$(C_FLAGS))
 endef
 $(eval $(call c-program,example_c,example_c/main.c))
 $(eval $(call c-program,basic,fs/basic.c))
@@ -150,3 +150,9 @@ $(eval $(call c-program,args_child,args_child/main.c))
 $(eval $(call rust-program,args))
 programs: $(NATIVE_PROGRAMS_DIR)/args_child $(RUST_PROGRAMS_DIR)/args
 $(RUST_PROGRAMS_DIR)/args: $(NATIVE_PROGRAMS_DIR)/args_child
+
+# pie is a static position-independent executable.
+C_PROGRAMS += pie
+PROGRAMS += $(NATIVE_PROGRAMS_DIR)/pie
+$(eval $(call c-program,pie,pie/main.c,$(filter-out -static -no-pie,$(C_FLAGS)) -fPIE -static-pie))
+programs: $(NATIVE_PROGRAMS_DIR)/pie

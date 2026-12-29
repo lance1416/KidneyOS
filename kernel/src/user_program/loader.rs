@@ -2,13 +2,13 @@
 
 use crate::mem::address_space::{AddressSpace, MapError};
 use crate::mem::frame::Frame;
-use crate::mem::vma::{VMA, VMAInfo};
+use crate::mem::vma::{MMAP_MIN_ADDR, VMA, VMAInfo};
 use crate::threading::thread_control_block::{
     USER_STACK_BOTTOM_VIRT, USER_STACK_TOP_VIRT, USER_THREAD_STACK_SIZE,
 };
 use crate::user_program::args::{InitialStack, ProgramArgs};
 use crate::user_program::elf::{
-    Elf, ElfArchitecture, ElfClass, ElfProgramHeader, ElfProgramType, ElfUsage,
+    Elf, ElfArchitecture, ElfClass, ElfEndianness, ElfProgramHeader, ElfProgramType, ElfUsage,
 };
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -25,12 +25,16 @@ pub struct ProgramImage {
     pub space: AddressSpace,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum LoadError {
-    UnsupportedArchitecture,
+    /// The class, architecture, byte order or ELF version isn't supported.
+    UnsupportedFormat,
     NotExecutable,
+    /// The program needs an interpreter, such as a dynamic linker.
+    NeedsInterpreter,
     InvalidEntryPoint,
-    /// A loadable segment isn't in the user half, or overlaps another one.
+    /// A loadable segment is below [`MMAP_MIN_ADDR`], isn't in the user half, or
+    /// overlaps another one.
     InvalidSegment,
     /// There is no memory for the program.
     OutOfMemory,
@@ -51,30 +55,21 @@ struct LoadedPage {
     flags: PageFlags,
 }
 
+/// Where a position-independent executable (PIE) is loaded: its addresses start
+/// at 0. The address is a multiple of 1 GiB, so it suits any alignment that a
+/// segment asks for up to that.
+const PIE_BASE: usize = 0x5555_4000_0000;
+
+/// The segments of a program, before they are in an address space.
+struct Segments {
+    entry: NonNull<u8>,
+    pages: BTreeMap<usize, LoadedPage>,
+}
+
 /// Loads the program `elf` into a new address space, with a stack that holds
 /// `args`.
 pub fn load_program(elf: &Elf, args: &ProgramArgs) -> Result<ProgramImage, LoadError> {
-    // Position-independent executables have the type `Shared`.
-    if !matches!(elf.header.usage, ElfUsage::Executable | ElfUsage::Shared) {
-        return Err(LoadError::NotExecutable);
-    }
-    if (elf.header.class, elf.header.architecture) != (ElfClass::Elf64, ElfArchitecture::X8664) {
-        return Err(LoadError::UnsupportedArchitecture);
-    }
-    let entry = usize::try_from(elf.header.program_entry)
-        .ok()
-        .filter(|&entry| entry < USER_TOP)
-        .and_then(|entry| NonNull::new(entry as *mut u8))
-        .ok_or(LoadError::InvalidEntryPoint)?;
-
-    let mut pages = BTreeMap::new();
-    let mut segments = Vec::new();
-    for program_header in &elf.program_headers {
-        if program_header.program_type == ElfProgramType::Load {
-            load_segment(program_header, &mut pages, &mut segments)?;
-        }
-    }
-
+    let Segments { entry, pages } = load_segments(elf)?;
     let space = AddressSpace::new().map_err(|_| LoadError::OutOfMemory)?;
     for (addr, vma) in program_vmas(&pages) {
         if !space.add_vma(addr, vma) {
@@ -90,6 +85,50 @@ pub fn load_program(elf: &Elf, args: &ProgramArgs) -> Result<ProgramImage, LoadE
         stack_pointer,
         space,
     })
+}
+
+/// Checks that the kernel can run `elf`, and fills the pages of its segments.
+fn load_segments(elf: &Elf) -> Result<Segments, LoadError> {
+    let header = &elf.header;
+    if (header.class, header.architecture, header.endianness)
+        != (
+            ElfClass::Elf64,
+            ElfArchitecture::X8664,
+            ElfEndianness::Little,
+        )
+        || (header.header_version, header.elf_version) != (1, 1)
+    {
+        return Err(LoadError::UnsupportedFormat);
+    }
+    // The kernel doesn't relocate a PIE: a static one does it itself.
+    let base = match header.usage {
+        ElfUsage::Executable => 0,
+        ElfUsage::Shared => PIE_BASE,
+        ElfUsage::Relocatable | ElfUsage::Core => return Err(LoadError::NotExecutable),
+    };
+    if elf
+        .program_headers
+        .iter()
+        .any(|header| header.program_type == ElfProgramType::Interpret)
+    {
+        return Err(LoadError::NeedsInterpreter);
+    }
+    let entry = usize::try_from(header.program_entry)
+        .ok()
+        .filter(|&entry| entry != 0)
+        .and_then(|entry| entry.checked_add(base))
+        .filter(|&entry| entry < USER_TOP)
+        .and_then(|entry| NonNull::new(entry as *mut u8))
+        .ok_or(LoadError::InvalidEntryPoint)?;
+
+    let mut pages = BTreeMap::new();
+    let mut ranges = Vec::new();
+    for program_header in &elf.program_headers {
+        if program_header.program_type == ElfProgramType::Load {
+            load_segment(program_header, base, &mut pages, &mut ranges)?;
+        }
+    }
+    Ok(Segments { entry, pages })
 }
 
 /// Maps a page that a VMA of `space` covers.
@@ -123,7 +162,8 @@ fn program_vmas(pages: &BTreeMap<usize, LoadedPage>) -> Vec<(usize, VMA)> {
 /// Adds the stack, which holds `args`, and its guard page. Returns the initial
 /// stack pointer.
 fn add_stack(space: &AddressSpace, args: &ProgramArgs) -> Result<NonNull<u8>, LoadError> {
-    // TODO: Use the stack segment of the ELF file.
+    // The size of the stack is fixed, and it is never executable. So the
+    // PT_GNU_STACK header doesn't matter.
     let stack = VMA::new(
         VMAInfo::Stack,
         USER_THREAD_STACK_SIZE,
@@ -151,16 +191,20 @@ fn add_stack(space: &AddressSpace, args: &ProgramArgs) -> Result<NonNull<u8>, Lo
     Ok(NonNull::new(pointer as *mut u8).expect("not null"))
 }
 
-/// Fills the pages of a loadable segment, and adds its pages to `segments`.
+/// Fills the pages of a loadable segment, whose addresses are relative to
+/// `base`, and adds its pages to `segments`.
 /// Two segments can share a page. It then has the flags of both, but can't be
 /// both writable and executable.
 fn load_segment(
     program_header: &ElfProgramHeader,
+    base: usize,
     pages: &mut BTreeMap<usize, LoadedPage>,
     segments: &mut Vec<Range<usize>>,
 ) -> Result<(), LoadError> {
-    let start =
-        usize::try_from(program_header.virtual_address).map_err(|_| LoadError::InvalidSegment)?;
+    let start = usize::try_from(program_header.virtual_address)
+        .ok()
+        .and_then(|address| address.checked_add(base))
+        .ok_or(LoadError::InvalidSegment)?;
     let memory_size =
         usize::try_from(program_header.memory_size).map_err(|_| LoadError::InvalidSegment)?;
     if memory_size == 0 {
@@ -177,7 +221,7 @@ fn load_segment(
         ..end
             .checked_next_multiple_of(PAGE_FRAME_SIZE)
             .ok_or(LoadError::InvalidSegment)?;
-    if segment_pages.end > USER_TOP {
+    if segment_pages.start < MMAP_MIN_ADDR || segment_pages.end > USER_TOP {
         return Err(LoadError::InvalidSegment);
     }
     // W^X: a writable segment is never executable.
@@ -277,5 +321,98 @@ mod tests {
         );
         assert!(vmas.iter().all(|(_, vma)| *vma.info() == VMAInfo::Program));
         assert!(program_vmas(&BTreeMap::new()).is_empty());
+    }
+
+    const LOAD: u32 = 1;
+    const INTERPRET: u32 = 3;
+    const ENTRY: usize = 0x40_1000;
+
+    /// An ELF file with the program headers `headers` (type, address), each for
+    /// one executable page that starts with the bytes of the file.
+    fn elf(headers: &[(u32, usize)]) -> Vec<u8> {
+        let mut bytes = alloc::vec![0; 64 + 56 * headers.len()];
+        bytes[..8].copy_from_slice(b"\x7FELF\x02\x01\x01\x00");
+        bytes[16..20].copy_from_slice(&[2, 0, 0x3E, 0]);
+        bytes[20] = 1;
+        bytes[24..32].copy_from_slice(&ENTRY.to_le_bytes());
+        bytes[32] = 64;
+        bytes[52] = 64;
+        bytes[54] = 56;
+        bytes[56] = u8::try_from(headers.len()).unwrap();
+        let size = bytes.len();
+        for (index, &(program_type, address)) in headers.iter().enumerate() {
+            let header = &mut bytes[64 + 56 * index..][..56];
+            header[..4].copy_from_slice(&program_type.to_le_bytes());
+            header[4] = 5;
+            header[16..24].copy_from_slice(&address.to_le_bytes());
+            header[32..40].copy_from_slice(&size.to_le_bytes());
+            header[40..48].copy_from_slice(&PAGE.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// The entry point and the addresses of the pages of `file`.
+    fn load(file: &[u8]) -> Result<(usize, Vec<usize>), LoadError> {
+        let segments = load_segments(&Elf::parse_bytes(file).expect("an ELF file"))?;
+        let pages = segments.pages.keys().copied().collect();
+        Ok((segments.entry.addr().get(), pages))
+    }
+
+    #[test]
+    fn an_executable_is_loaded_at_its_addresses() {
+        let file = elf(&[(LOAD, 0x40_0000), (LOAD, ENTRY)]);
+        assert_eq!(load(&file), Ok((ENTRY, alloc::vec![0x40_0000, ENTRY])));
+    }
+
+    #[test]
+    fn a_pie_is_loaded_at_its_base() {
+        let mut file = elf(&[(LOAD, 0), (LOAD, ENTRY)]);
+        file[16] = 3;
+        assert_eq!(
+            load(&file),
+            Ok((PIE_BASE + ENTRY, alloc::vec![PIE_BASE, PIE_BASE + ENTRY]))
+        );
+        // The addresses wrap around.
+        let mut file = elf(&[(LOAD, usize::MAX - PAGE + 1)]);
+        file[16] = 3;
+        assert_eq!(load(&file), Err(LoadError::InvalidSegment));
+    }
+
+    #[test]
+    fn segments_are_in_the_user_half() {
+        for address in [0, MMAP_MIN_ADDR - PAGE, USER_TOP] {
+            let file = elf(&[(LOAD, address)]);
+            assert_eq!(load(&file), Err(LoadError::InvalidSegment));
+        }
+        assert!(load(&elf(&[(LOAD, MMAP_MIN_ADDR)])).is_ok());
+    }
+
+    #[test]
+    fn other_formats_are_refused() {
+        let dynamic = elf(&[(INTERPRET, 0), (LOAD, 0x40_0000)]);
+        assert_eq!(load(&dynamic), Err(LoadError::NeedsInterpreter));
+        // The version in the identification, the file version, the
+        // architecture, and the type of an object file.
+        let file = elf(&[(LOAD, 0x40_0000)]);
+        for (index, value, error) in [
+            (6, 2, LoadError::UnsupportedFormat),
+            (20, 2, LoadError::UnsupportedFormat),
+            (18, 0xB7, LoadError::UnsupportedFormat),
+            (16, 1, LoadError::NotExecutable),
+        ] {
+            let mut file = file.clone();
+            file[index] = value;
+            assert_eq!(load(&file), Err(error), "byte {index}");
+        }
+        // Big-endian: swap the bytes of each field that is parsed.
+        let mut file = elf(&[]);
+        file[5] = 2;
+        file[16..18].reverse();
+        file[18..20].reverse();
+        file[20..24].reverse();
+        file[24..32].reverse();
+        file[32..40].reverse();
+        file[54..56].reverse();
+        assert_eq!(load(&file), Err(LoadError::UnsupportedFormat));
     }
 }

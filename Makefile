@@ -356,6 +356,11 @@ PROGRAM_TESTS += args
 PROGRAM_TEST_INIT_args := args
 PROGRAM_TEST_EXPECT_args := 'Process 2 exited with code 0'
 
+# A static position-independent executable.
+PROGRAM_TESTS += pie
+PROGRAM_TEST_INIT_pie := pie
+PROGRAM_TEST_EXPECT_pie := 'exited with code 0'
+
 # A program writes a raw byte and reads lines from the keyboard. Then the shell
 # gets the keys.
 # "2*meow" is the command and its output.

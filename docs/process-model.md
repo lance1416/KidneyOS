@@ -43,6 +43,16 @@ get their initial values. `execve` loads the new program into a new address
 space, and replaces the old one only when the load succeeds. So it returns, on
 failure, to the old program with its memory unchanged.
 
+The ELF loader (`user_program/loader.rs`) runs static x86-64 programs:
+
+- An executable (`ET_EXEC`) is loaded at the addresses that it is linked at.
+- A static position-independent executable (`ET_DYN`) is loaded at `PIE_BASE`.
+  The kernel doesn't relocate it: its entry point must do that, as `static-pie`
+  start files do.
+- A program that asks for an interpreter (`PT_INTERP`), such as a dynamically
+  linked one, gives `-ENOEXEC`. So does a segment below `MMAP_MIN_ADDR`
+  (`0x10000`).
+
 ## Arguments and environment
 
 `argv` and `envp` are arrays of pointers to strings, and each array ends with a

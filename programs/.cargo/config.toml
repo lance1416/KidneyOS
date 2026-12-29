@@ -5,8 +5,8 @@ target = "x86_64-unknown-linux-gnu"
 # Relative to programs/. The CARGO_TARGET_DIR environment variable overrides it.
 target-dir = "../build/programs"
 
-# KidneyOS loads a program at the address that it is linked at, so it must not be
-# a PIE.
+# The kernel doesn't relocate a program. A PIE has to relocate itself, which the
+# entry point of these programs doesn't do.
 [target.x86_64-unknown-linux-gnu]
 rustflags = [
   "-C", "relocation-model=static",
