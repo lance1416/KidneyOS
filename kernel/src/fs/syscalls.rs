@@ -26,14 +26,15 @@ use crate::system::{block_manager, root_filesystem};
 use crate::threading::{current_address_space, process};
 use crate::user_program::syscall::{
     Dirent64, Errno, MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, O_ACCMODE, O_APPEND, O_CLOEXEC,
-    O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, PROT_EXEC, PROT_READ,
-    PROT_WRITE, S_IFCHR, S_IFIFO, SEEK_CUR, SEEK_END, SEEK_SET, Stat, zeroed_buffer,
+    O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, PROT_EXEC, PROT_NONE,
+    PROT_READ, PROT_WRITE, S_IFCHR, S_IFIFO, SEEK_CUR, SEEK_END, SEEK_SET, Stat, zeroed_buffer,
 };
 use crate::vfs::tempfs::TempFS;
 use alloc::string::String;
 use alloc::sync::Arc;
 use core::ops::Range;
 use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
+use kidneyos_shared::paging::PageFlags;
 
 /// The size of the longest path, with its NUL byte (as on Linux).
 pub const PATH_MAX: usize = 4096;
@@ -444,6 +445,31 @@ impl MmapFlags {
     }
 }
 
+/// The flags of the pages of a mapping with the protection `prot`, or `None`
+/// for `PROT_NONE`. x86 has no pages that can be written or executed but not
+/// read, so `PROT_WRITE` and `PROT_EXEC` include `PROT_READ`.
+fn page_flags(prot: i32) -> Result<Option<PageFlags>, Errno> {
+    if prot & !(PROT_READ | PROT_WRITE | PROT_EXEC) != 0 {
+        return Err(Errno::EINVAL);
+    }
+    match (prot & PROT_WRITE != 0, prot & PROT_EXEC != 0) {
+        (true, true) => Err(Errno::EACCES),
+        (true, false) => Ok(Some(PageFlags::USER_WRITE)),
+        (false, true) => Ok(Some(PageFlags::USER_EXEC)),
+        (false, false) if prot == PROT_NONE => Ok(None),
+        (false, false) => Ok(Some(PageFlags::USER_READ)),
+    }
+}
+
+/// The VMA of a mapping of `length` bytes that contains `info`. Without
+/// `flags`, nothing can access it, so it doesn't need `info`.
+fn mapping_vma(info: VMAInfo, length: usize, flags: Option<PageFlags>) -> VMA {
+    match flags {
+        Some(flags) => VMA::new(info, length, flags),
+        None => VMA::new(VMAInfo::Guard, length, PageFlags::USER_READ),
+    }
+}
+
 /// Where `mmap` places `length` bytes (a whole number of pages) for `addr`.
 fn placement(addr: usize, length: usize, flags: MmapFlags) -> Result<Placement, Errno> {
     if !flags.fixed {
@@ -473,13 +499,7 @@ pub fn mmap(
     offset: i64,
 ) -> Result<usize, Errno> {
     let flags = MmapFlags::parse(flags)?;
-    if (prot & PROT_READ) == 0 {
-        // Every mapped page is readable on x86.
-        return Err(Errno::EINVAL);
-    }
-    if (prot & !(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0 {
-        return Err(Errno::EINVAL);
-    }
+    let page_flags = page_flags(prot)?;
     if length == 0 {
         return Err(Errno::EINVAL);
     }
@@ -494,9 +514,8 @@ pub fn mmap(
         .ok_or(Errno::EINVAL)?;
     let placement = placement(addr, length, flags)?;
     let space = current_address_space();
-    let writeable = (prot & PROT_WRITE) != 0;
     if flags.anonymous {
-        let vma = VMA::new(VMAInfo::Anonymous, length, writeable);
+        let vma = mapping_vma(VMAInfo::Anonymous, length, page_flags);
         // MAP_FIXED can replace a file mapping. Lock order: root file
         // system, then address space.
         let mut root = root_filesystem().lock();
@@ -510,7 +529,7 @@ pub fn mmap(
         let mut root = root_filesystem().lock();
         let info = root.file_mapping(file, offset)?;
         let (addr, refs) = space
-            .mmap(placement, VMA::new(info, length, writeable))
+            .mmap(placement, mapping_vma(info, length, page_flags))
             .ok_or(Errno::ENOMEM)?;
         root.update_file_refs(refs);
         Ok(addr)
@@ -594,6 +613,20 @@ mod tests {
         ] {
             assert_eq!(MmapFlags::parse(flags), Err(Errno::EINVAL), "{flags:#X}");
         }
+    }
+
+    #[test]
+    fn a_page_is_writable_or_executable() {
+        const WRITE: PageFlags = PageFlags::USER_WRITE;
+        const EXEC: PageFlags = PageFlags::USER_EXEC;
+        assert_eq!(page_flags(PROT_NONE), Ok(None));
+        assert_eq!(page_flags(PROT_READ), Ok(Some(PageFlags::USER_READ)));
+        assert_eq!(page_flags(PROT_WRITE), Ok(Some(WRITE)));
+        assert_eq!(page_flags(PROT_READ | PROT_WRITE), Ok(Some(WRITE)));
+        assert_eq!(page_flags(PROT_EXEC), Ok(Some(EXEC)));
+        assert_eq!(page_flags(PROT_READ | PROT_EXEC), Ok(Some(EXEC)));
+        assert_eq!(page_flags(PROT_WRITE | PROT_EXEC), Err(Errno::EACCES));
+        assert_eq!(page_flags(8), Err(Errno::EINVAL));
     }
 
     #[test]

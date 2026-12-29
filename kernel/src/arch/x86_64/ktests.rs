@@ -117,7 +117,7 @@ kernel_test! {
         assert!(global(usize::try_from(GLOBAL_PAGE_ADDRESS).expect("64-bit")));
 
         let user_page = 0x40_0000;
-        assert!(space.add_vma(user_page, VMA::new(VMAInfo::Anonymous, 0x1000, true)));
+        assert!(space.add_vma(user_page, VMA::new(VMAInfo::Anonymous, 0x1000, kidneyos_shared::paging::PageFlags::USER_WRITE)));
         assert_eq!(space.fault(user_page), Ok(()));
         assert!(!global(user_page));
     }

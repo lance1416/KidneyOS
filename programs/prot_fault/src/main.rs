@@ -12,7 +12,7 @@ use core::hint::black_box;
 use core::mem::transmute;
 use core::ptr::{read_volatile, write_volatile};
 use kidneyos_syscalls::defs::{MAP_PRIVATE, O_CREAT, O_RDONLY, O_RDWR, PROT_READ};
-use kidneyos_syscalls::{close, exit, ftruncate, getpid, mmap, open};
+use kidneyos_syscalls::{close, exit, ftruncate, getpid, mmap, open, write};
 
 const MAPPING: *mut u8 = 0x1234_5000 as *mut u8;
 const RET: u8 = 0xC3;
@@ -51,11 +51,31 @@ fn write_read_only_mapping() {
     }
 }
 
+/// Jumps to code in a file mapping without `PROT_EXEC`.
+fn execute_mapping() {
+    let fd = open(c"/prot_fault_code".as_ptr(), O_CREAT | O_RDWR, 0o666);
+    if fd < 0 || write(fd, [RET].as_ptr(), 1) != 1 {
+        exit(4);
+    }
+    let address = MAPPING.cast::<c_void>();
+    let mapping = mmap(address, 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+    if mapping != address {
+        exit(5);
+    }
+    // SAFETY: The page is mapped for reading, and the jump faults.
+    unsafe {
+        read_volatile(MAPPING);
+        let function: extern "C" fn() = transmute(MAPPING);
+        function();
+    }
+}
+
 kidneyos_syscalls::entry_point!(main);
 
 extern "C" fn main() -> ! {
-    match getpid() % 2 {
+    match getpid() % 3 {
         0 => execute_stack(),
+        1 => execute_mapping(),
         _ => write_read_only_mapping(),
     }
 

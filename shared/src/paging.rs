@@ -79,6 +79,23 @@ pub struct PageFlags {
 }
 
 impl PageFlags {
+    /// A user page that can only be read.
+    pub const USER_READ: Self = Self {
+        write: false,
+        user: true,
+        exec: false,
+    };
+    /// A user page that can be read and written.
+    pub const USER_WRITE: Self = Self {
+        write: true,
+        ..Self::USER_READ
+    };
+    /// A user page that can be read and executed.
+    pub const USER_EXEC: Self = Self {
+        exec: true,
+        ..Self::USER_READ
+    };
+
     /// Executable if not writable.
     pub const fn w_xor_x(write: bool, user: bool) -> Self {
         Self {

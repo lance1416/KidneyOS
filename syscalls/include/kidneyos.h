@@ -205,10 +205,21 @@
 
 #define GRND_INSECURE 4
 
+/**
+ * Nothing can access the mapping.
+ */
+#define PROT_NONE 0
+
 #define PROT_READ 1
 
+/**
+ * Includes `PROT_READ`.
+ */
 #define PROT_WRITE 2
 
+/**
+ * Includes `PROT_READ`. `mmap` fails with `EACCES` for `PROT_WRITE | PROT_EXEC`.
+ */
 #define PROT_EXEC 4
 
 /**

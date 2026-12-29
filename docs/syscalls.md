@@ -66,7 +66,7 @@ works as on Linux. An unknown flag gives `EINVAL`.
 | 3 | `close(fd)` | |
 | 5 | `fstat(fd, statbuf)` | The owner and the times are zero. |
 | 8 | `lseek(fd, offset, whence)` | |
-| 9 | `mmap(addr, length, prot, flags, fd, offset)` | `flags` must include `MAP_PRIVATE`, and can include `MAP_FIXED` and `MAP_ANONYMOUS`. `prot` must include `PROT_READ`. See [`mmap`](#mmap). |
+| 9 | `mmap(addr, length, prot, flags, fd, offset)` | `flags` must include `MAP_PRIVATE`, and can include `MAP_FIXED` and `MAP_ANONYMOUS`. See [`mmap`](#mmap). |
 | 11 | `munmap(addr, length)` | `addr` must be page-aligned, and `length` not zero. Succeeds if nothing is mapped in the range. |
 | 22 | `pipe(fds)` | |
 | 32 | `dup(fd)` | |
@@ -109,6 +109,16 @@ With `MAP_ANONYMOUS`, the mapping contains zeroes, and `mmap` ignores `fd`.
 Without it, the mapping contains the file `fd` from `offset` on, which must be
 a multiple of the page size. Each mapping is private: writes change only the
 copy of this process.
+
+`prot` sets what the process can do with the pages:
+
+| `prot` | Access |
+| --- | --- |
+| `PROT_NONE` | None: an access faults, and a system call that uses the range gives `EFAULT`. |
+| `PROT_READ` | Read |
+| `PROT_WRITE`, with or without `PROT_READ` | Read and write |
+| `PROT_EXEC`, with or without `PROT_READ` | Read and execute |
+| `PROT_WRITE` and `PROT_EXEC` | `mmap` gives `EACCES`: a page is never both writable and executable. |
 
 `munmap` removes the mappings in a range, also the pages of the program and
 of the stack. The pages leave the TLB before the call returns. A later access

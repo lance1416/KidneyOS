@@ -9,7 +9,8 @@
 use core::ffi::c_void;
 use core::ptr::{null_mut, read_volatile, write_volatile};
 use kidneyos_syscalls::defs::{
-    Errno, MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, O_CREAT, O_RDWR, PROT_READ, PROT_WRITE,
+    Errno, MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, O_CREAT, O_RDWR, PROT_EXEC, PROT_NONE, PROT_READ,
+    PROT_WRITE,
 };
 use kidneyos_syscalls::{close, exit, frames_in_use, mmap, munmap, open, write};
 
@@ -86,8 +87,8 @@ extern "C" fn main() -> ! {
     check(5, munmap(page(1).cast::<c_void>(), PAGE_SIZE) == 0);
     let fd = open(c"/mmap_anon".as_ptr(), O_CREAT | O_RDWR, 0o666);
     check(6, fd >= 0);
-    let result = write(fd, page(1), 1);
-    check(7, result as isize == Errno::EFAULT.to_result());
+    let efault = Errno::EFAULT.to_result();
+    check(7, write(fd, page(1), 1) == efault);
     check(8, write(fd, page(0), 1) == 1);
     check(9, page_has_pattern(base, 0) && page_has_pattern(base, 2));
 
@@ -140,6 +141,17 @@ extern "C" fn main() -> ! {
         munmap(counted.cast::<c_void>(), COUNTED_PAGES * PAGE_SIZE) == 0,
     );
     check(23, frames_in_use() <= frames_mapped - COUNTED_FRAMES);
+
+    // PROT_NONE: neither the process nor a system call can use the page.
+    let anonymous = MAP_PRIVATE | MAP_ANONYMOUS;
+    let none = mmap(null_mut(), PAGE_SIZE, PROT_NONE, anonymous, -1, 0);
+    check(24, (none as usize).is_multiple_of(PAGE_SIZE));
+    check(25, write(fd, none.cast::<u8>(), 1) as isize == efault);
+
+    // No page is both writable and executable.
+    let prot = PROT_READ | PROT_WRITE | PROT_EXEC;
+    let result = mmap(null_mut(), PAGE_SIZE, prot, anonymous, -1, 0);
+    check(26, result as isize == Errno::EACCES.to_result());
 
     check(22, close(fd) == 0);
     exit(0);

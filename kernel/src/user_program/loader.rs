@@ -105,16 +105,16 @@ fn map_page(space: &AddressSpace, page: usize, loaded: LoadedPage) -> Result<(),
 }
 
 /// Returns the VMAs that cover `pages`: one for each run of adjacent pages
-/// that are all writable or all read-only.
+/// with the same flags.
 fn program_vmas(pages: &BTreeMap<usize, LoadedPage>) -> Vec<(usize, VMA)> {
     let mut vmas: Vec<(usize, VMA)> = Vec::new();
     for (&page, loaded) in pages {
-        let writeable = loaded.flags.write;
+        let flags = loaded.flags;
         match vmas.last_mut() {
-            Some((start, vma)) if *start + vma.size() == page && vma.writeable() == writeable => {
-                *vma = VMA::new(VMAInfo::Program, vma.size() + PAGE_FRAME_SIZE, writeable);
+            Some((start, vma)) if *start + vma.size() == page && vma.flags() == flags => {
+                *vma = VMA::new(VMAInfo::Program, vma.size() + PAGE_FRAME_SIZE, flags);
             }
-            _ => vmas.push((page, VMA::new(VMAInfo::Program, PAGE_FRAME_SIZE, writeable))),
+            _ => vmas.push((page, VMA::new(VMAInfo::Program, PAGE_FRAME_SIZE, flags))),
         }
     }
     vmas
@@ -124,9 +124,13 @@ fn program_vmas(pages: &BTreeMap<usize, LoadedPage>) -> Vec<(usize, VMA)> {
 /// stack pointer.
 fn add_stack(space: &AddressSpace, args: &ProgramArgs) -> Result<NonNull<u8>, LoadError> {
     // TODO: Use the stack segment of the ELF file.
-    let stack = VMA::new(VMAInfo::Stack, USER_THREAD_STACK_SIZE, true);
+    let stack = VMA::new(
+        VMAInfo::Stack,
+        USER_THREAD_STACK_SIZE,
+        PageFlags::USER_WRITE,
+    );
     // A stack overflow faults on the guard page, which kills the process.
-    let guard = VMA::new(VMAInfo::Guard, PAGE_FRAME_SIZE, false);
+    let guard = VMA::new(VMAInfo::Guard, PAGE_FRAME_SIZE, PageFlags::USER_READ);
     if !space.add_vma(USER_STACK_BOTTOM_VIRT, stack)
         || !space.add_vma(USER_STACK_BOTTOM_VIRT - PAGE_FRAME_SIZE, guard)
     {
@@ -140,7 +144,7 @@ fn add_stack(space: &AddressSpace, args: &ProgramArgs) -> Result<NonNull<u8>, Lo
     for (index, bytes) in data.rchunks(PAGE_FRAME_SIZE).enumerate() {
         let mut frame = Frame::new_zeroed().map_err(|_| LoadError::OutOfMemory)?;
         frame.bytes_mut()[PAGE_FRAME_SIZE - bytes.len()..].copy_from_slice(bytes);
-        let flags = PageFlags::w_xor_x(true, true);
+        let flags = PageFlags::USER_WRITE;
         let page = USER_STACK_TOP_VIRT - (index + 1) * PAGE_FRAME_SIZE;
         map_page(space, page, LoadedPage { frame, flags })?;
     }
@@ -234,37 +238,41 @@ mod tests {
 
     const PAGE: usize = PAGE_FRAME_SIZE;
 
-    fn pages(list: &[(usize, bool)]) -> BTreeMap<usize, LoadedPage> {
+    fn pages(list: &[(usize, PageFlags)]) -> BTreeMap<usize, LoadedPage> {
         list.iter()
-            .map(|&(page, write)| {
+            .map(|&(page, flags)| {
                 let frame = Frame::new_zeroed().expect("memory");
-                let flags = PageFlags::w_xor_x(write, true);
                 (page, LoadedPage { frame, flags })
             })
             .collect()
     }
 
-    fn layout(vmas: &[(usize, VMA)]) -> Vec<(usize, usize, bool)> {
+    fn layout(vmas: &[(usize, VMA)]) -> Vec<(usize, usize, PageFlags)> {
         vmas.iter()
-            .map(|(addr, vma)| (*addr, vma.size(), vma.writeable()))
+            .map(|(addr, vma)| (*addr, vma.size(), vma.flags()))
             .collect()
     }
 
     #[test]
     fn each_run_of_pages_is_a_vma() {
+        const READ: PageFlags = PageFlags::USER_READ;
+        const WRITE: PageFlags = PageFlags::USER_WRITE;
+        const EXEC: PageFlags = PageFlags::USER_EXEC;
         let vmas = program_vmas(&pages(&[
-            (0x40_0000, false),
-            (0x40_1000, false),
-            (0x40_2000, true),
-            (0x40_3000, true),
-            (0x50_0000, true),
+            (0x3F_F000, READ),
+            (0x40_0000, EXEC),
+            (0x40_1000, EXEC),
+            (0x40_2000, WRITE),
+            (0x40_3000, WRITE),
+            (0x50_0000, WRITE),
         ]));
         assert_eq!(
             layout(&vmas),
             [
-                (0x40_0000, 2 * PAGE, false),
-                (0x40_2000, 2 * PAGE, true),
-                (0x50_0000, PAGE, true),
+                (0x3F_F000, PAGE, READ),
+                (0x40_0000, 2 * PAGE, EXEC),
+                (0x40_2000, 2 * PAGE, WRITE),
+                (0x50_0000, PAGE, WRITE),
             ]
         );
         assert!(vmas.iter().all(|(_, vma)| *vma.info() == VMAInfo::Program));

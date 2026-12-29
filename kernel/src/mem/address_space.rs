@@ -315,7 +315,7 @@ mod tests {
     const PAGE: usize = PAGE_FRAME_SIZE;
 
     fn anonymous(pages: usize) -> VMA {
-        VMA::new(VMAInfo::Anonymous, pages * PAGE, true)
+        VMA::new(VMAInfo::Anonymous, pages * PAGE, PageFlags::USER_WRITE)
     }
 
     impl Mappings {
@@ -400,7 +400,7 @@ mod tests {
                 offset: 0,
             },
             PAGE,
-            false,
+            PageFlags::USER_READ,
         );
         let (addr, refs) = space
             .mmap(Placement::Fixed(0x40_1000), file.clone(), false)
@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn map_frame_needs_a_free_page_in_a_vma() {
         let mut space = Mappings::new().expect("memory");
-        let flags = PageFlags::w_xor_x(true, true);
+        let flags = PageFlags::USER_WRITE;
         let frame = || Frame::new_zeroed().expect("memory");
         assert_eq!(
             space.map_frame(0x40_0000, frame(), flags),

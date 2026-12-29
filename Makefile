@@ -50,8 +50,8 @@ SMOKE_EXPECT := '3*killed: general protection fault' 'killed: breakpoint' \
 SMOKE_FATAL := $(SMOKE_FATAL_USER)
 else ifeq ($(KIDNEYOS_TEST),protfault)
 # The same for page faults that are protection violations.
-override KIDNEYOS_INIT := prot_fault,prot_fault,bss
-SMOKE_EXPECT := '2*killed: page fault' 'exited with code 0'
+override KIDNEYOS_INIT := prot_fault,prot_fault,prot_fault,bss
+SMOKE_EXPECT := '3*killed: page fault' 'exited with code 0'
 SMOKE_FATAL := $(SMOKE_FATAL_USER)
 else ifeq ($(KIDNEYOS_TEST),badsyscall)
 # System calls with bad arguments return errors, and another process still runs.

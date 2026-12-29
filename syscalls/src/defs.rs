@@ -342,8 +342,12 @@ pub const GRND_NONBLOCK: u32 = 1;
 pub const GRND_RANDOM: u32 = 2;
 pub const GRND_INSECURE: u32 = 4;
 
+/// Nothing can access the mapping.
+pub const PROT_NONE: i32 = 0;
 pub const PROT_READ: i32 = 1;
+/// Includes `PROT_READ`.
 pub const PROT_WRITE: i32 = 2;
+/// Includes `PROT_READ`. `mmap` fails with `EACCES` for `PROT_WRITE | PROT_EXEC`.
 pub const PROT_EXEC: i32 = 4;
 
 /// Not supported: `mmap` fails with `EINVAL`.
