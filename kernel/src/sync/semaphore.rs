@@ -95,3 +95,83 @@ impl Drop for SemaphorePermit {
         }
     }
 }
+
+/// The semaphores of `acquire_sleeps_until_a_post` and its partner thread.
+#[cfg(target_os = "none")]
+mod ktest_state {
+    use super::Semaphore;
+    use spin::LazyLock;
+
+    /// Posted when the partner can start.
+    pub static START: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(0));
+    /// Has one permit, which the test and the partner both take.
+    pub static SHARED: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(1));
+    /// Posted when the partner has the permit of `SHARED`.
+    pub static TAKEN: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(0));
+}
+
+/// The partner thread of `acquire_sleeps_until_a_post`, which kmain.rs starts.
+#[cfg(target_os = "none")]
+pub fn ktest_partner() -> i32 {
+    ktest_state::START.acquire().forget();
+    let permit = ktest_state::SHARED.acquire();
+    ktest_state::TAKEN.post();
+    drop(permit);
+    0
+}
+
+kernel_test! {
+    /// A thread sleeps in `acquire` until another thread posts, or drops a
+    /// permit.
+    fn acquire_sleeps_until_a_post() {
+        use crate::interrupts::timer;
+        use ktest_state::{SHARED, START, TAKEN};
+
+        let permit = SHARED.acquire();
+        START.post();
+        // The partner runs now, and sleeps until the permit is dropped.
+        timer::sleep(timer::TIMER_INTERRUPT_INTERVAL * 3);
+        assert!(START.try_acquire().is_none(), "the partner took the permit");
+        assert!(TAKEN.try_acquire().is_none(), "the partner still waits");
+        drop(permit);
+        // This thread sleeps until the partner posts.
+        TAKEN.acquire().forget();
+        assert!(TAKEN.try_acquire().is_none(), "there was one post");
+        drop(SHARED.acquire());
+    }
+}
+
+kernel_test! {
+    fn a_dropped_permit_goes_back() {
+        let semaphore = Semaphore::new(2);
+        let first = semaphore.try_acquire().expect("two permits are free");
+        let second = semaphore.acquire();
+        assert!(semaphore.try_acquire().is_none());
+        drop(first);
+        let third = semaphore.try_acquire().expect("one permit is free");
+        assert!(semaphore.try_acquire().is_none());
+        drop((second, third));
+    }
+}
+
+kernel_test! {
+    fn a_forgotten_permit_does_not_go_back() {
+        let semaphore = Semaphore::new(1);
+        semaphore.acquire().forget();
+        assert!(semaphore.try_acquire().is_none());
+        semaphore.post();
+        assert!(semaphore.try_acquire().is_some());
+    }
+}
+
+kernel_test! {
+    fn posts_add_up() {
+        let semaphore = Semaphore::new(0);
+        assert!(semaphore.try_acquire().is_none());
+        semaphore.post();
+        semaphore.post();
+        semaphore.acquire().forget();
+        semaphore.acquire().forget();
+        assert!(semaphore.try_acquire().is_none());
+    }
+}

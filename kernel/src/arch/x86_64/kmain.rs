@@ -141,7 +141,11 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     let kernel_threads: &[ThreadFunction] = match TEST {
         Some("sleep") => &[timer::sleep_test::long, timer::sleep_test::short],
         Some("printstorm") => &[preemption_test, preemption_test, printstorm_test],
-        Some("ktest") => &[ktest::run, super::ktests::context_switch_partner],
+        Some("ktest") => &[
+            ktest::run,
+            super::ktests::context_switch_partner,
+            crate::sync::semaphore::ktest_partner,
+        ],
         Some("sleeplock") => &[crate::sync::held_spinlocks::sleep_under_lock_test],
         Some("masklock") => &[crate::sync::mutex::ticket::masked_wait_test],
         Some("stackoverflow") => &[crate::threading::kernel_stack::stack_overflow_test],
