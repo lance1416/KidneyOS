@@ -82,6 +82,10 @@ pub fn add_partition(
         })
         .expect("an empty table with a signature parses")
     });
+    if !table.has_valid_boot_bytes() {
+        // The sector has other data, such as the superblock of a file system.
+        return Err(BlockError::Unsupported);
+    }
     let free = table
         .entries
         .iter_mut()
@@ -118,6 +122,16 @@ mod tests {
         let disk = Image::new(10).block();
         add_partition(&disk, BlockType::Swap, 1, 9).unwrap();
         assert_eq!(scan(&disk).unwrap().partitions.len(), 1);
+    }
+
+    #[test]
+    fn keeps_a_boot_sector_without_a_table() {
+        let mut image = Image::new(10).table(0, &[]);
+        image.0[446] = 1;
+        assert_eq!(
+            add_partition(&image.block(), BlockType::Swap, 1, 1),
+            Err(BlockError::Unsupported)
+        );
     }
 
     #[test]

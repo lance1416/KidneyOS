@@ -17,6 +17,11 @@ const ENTRY_SIZE: usize = 16;
 const SIGNATURE: u16 = 0xAA55;
 /// The most partition tables that [`scan`] reads, because they can form a loop.
 const MAX_TABLES: usize = 64;
+/// The type of the entry that protects a GPT from programs that know only MBRs.
+const GPT_PROTECTIVE: u8 = 0xEE;
+/// The number of the first partition in an extended partition. 1 to 4 are the
+/// entries of the MBR.
+const FIRST_LOGICAL: u32 = 5;
 
 /// A partition table entry in the MBR.
 ///
@@ -126,6 +131,14 @@ impl PartitionTable {
         })
     }
 
+    /// Whether each boot byte has a valid value. The boot sector of a file
+    /// system has the same signature as an MBR, but has code in this place.
+    pub(crate) fn has_valid_boot_bytes(&self) -> bool {
+        self.entries
+            .iter()
+            .all(|entry| matches!(entry.bootable, 0 | 0x80))
+    }
+
     /// The sector with the entries.
     pub(crate) fn serialize(&self) -> [u8; BLOCK_SECTOR_SIZE] {
         let mut sector = self.sector;
@@ -141,7 +154,8 @@ impl PartitionTable {
 /// A partition that [`scan`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FoundPartition {
-    /// The partition number, from 1, in the order found.
+    /// The partition number, as on Linux: 1 to 4 for the entries of the MBR, and
+    /// from 5 for the partitions in extended partitions.
     pub number: u32,
     pub partition_type: u8,
     /// The first sector on the disk.
@@ -176,6 +190,8 @@ pub enum PartitionProblem {
     },
     /// A partition does not fit on the disk.
     PartitionOutOfRange { start: u64, size: u32 },
+    /// The disk has a GPT, which the kernel does not support.
+    Gpt,
     /// The disk has more than [`MAX_TABLES`] partition tables.
     TooManyTables,
 }
@@ -196,6 +212,7 @@ impl fmt::Display for PartitionProblem {
                 f,
                 "partition of {size} sectors at sector {start} past end of device"
             ),
+            Self::Gpt => write!(f, "GUID partition tables are not supported"),
             Self::TooManyTables => write!(f, "more than {MAX_TABLES} partition tables"),
         }
     }
@@ -206,7 +223,7 @@ impl fmt::Display for PartitionProblem {
 pub enum ScanError {
     /// The MBR could not be read.
     Read(BlockError),
-    /// Sector 0 has no MBR signature.
+    /// Sector 0 is not an MBR.
     NoPartitionTable,
 }
 
@@ -237,15 +254,29 @@ pub struct PartitionScan {
 pub fn scan(block: &Block) -> Result<PartitionScan, ScanError> {
     let mut buf = [0; BLOCK_SECTOR_SIZE];
     block.read(0, &mut buf).map_err(ScanError::Read)?;
-    let mbr = PartitionTable::parse(&buf).ok_or(ScanError::NoPartitionTable)?;
+    let mbr = PartitionTable::parse(&buf)
+        .filter(PartitionTable::has_valid_boot_bytes)
+        .ok_or(ScanError::NoPartitionTable)?;
 
     let mut result = PartitionScan::default();
     let mut tables_read = 1;
-    for entry in mbr.entries.iter().filter(|entry| !entry.is_empty()) {
+    let mut next_logical = FIRST_LOGICAL;
+    for (number, entry) in (1..).zip(&mbr.entries) {
+        if entry.is_empty() {
+            continue;
+        }
         if entry.is_extended() {
-            scan_extended(block, entry.offset, &mut tables_read, &mut result);
+            scan_extended(
+                block,
+                entry.offset,
+                &mut tables_read,
+                &mut next_logical,
+                &mut result,
+            );
+        } else if entry.partition_type == GPT_PROTECTIVE {
+            result.problems.push(PartitionProblem::Gpt);
         } else {
-            add_partition(block, 0, entry, &mut result);
+            add_partition(block, number, 0, entry, &mut result);
         }
     }
     Ok(result)
@@ -257,6 +288,7 @@ fn scan_extended(
     block: &Block,
     extended_start: BlockSector,
     tables_read: &mut usize,
+    next_logical: &mut u32,
     result: &mut PartitionScan,
 ) {
     let mut next = Some(u64::from(extended_start));
@@ -296,16 +328,18 @@ fn scan_extended(
                     next = Some(u64::from(extended_start) + u64::from(entry.offset));
                 }
             } else {
-                add_partition(block, sector, entry, result);
+                add_partition(block, *next_logical, sector, entry, result);
+                *next_logical += 1;
             }
         }
     }
 }
 
-/// Adds the partition of `entry` in the table at `table_sector` to `result`, or
-/// a problem if the partition does not fit on the disk.
+/// Adds partition `number`, of `entry` in the table at `table_sector`, to
+/// `result`, or a problem if the partition does not fit on the disk.
 fn add_partition(
     block: &Block,
+    number: u32,
     table_sector: BlockSector,
     entry: &PartitionTableEntry,
     result: &mut PartitionScan,
@@ -314,8 +348,6 @@ fn add_partition(
     let end = start + u64::from(entry.size);
     match BlockSector::try_from(start) {
         Ok(start) if end <= u64::from(block.get_size()) => {
-            let number = u32::try_from(result.partitions.len() + 1)
-                .expect("at most 4 partitions in each of MAX_TABLES tables");
             result.partitions.push(FoundPartition {
                 number,
                 partition_type: entry.partition_type,
@@ -515,7 +547,7 @@ pub(crate) mod tests {
         let scan = scan(&block).unwrap();
         assert_eq!(
             scan.partitions,
-            [found(1, 0x21, 1, 49), found(2, 0x83, 50, 50)]
+            [found(1, 0x21, 1, 49), found(3, 0x83, 50, 50)]
         );
         assert!(scan.problems.is_empty());
         assert_eq!(scan.partitions[0].block_type(), BlockType::FileSystem);
@@ -535,8 +567,8 @@ pub(crate) mod tests {
             scan.partitions,
             [
                 found(1, 0x83, 1, 9),
-                found(2, 0x83, 11, 20),
-                found(3, 0x82, 52, 30)
+                found(5, 0x83, 11, 20),
+                found(6, 0x82, 52, 30)
             ]
         );
         assert!(scan.problems.is_empty());
@@ -546,6 +578,25 @@ pub(crate) mod tests {
     fn a_disk_without_a_partition_table() {
         let block = Image::new(10).block();
         assert_eq!(scan(&block), Err(ScanError::NoPartitionTable));
+    }
+
+    #[test]
+    fn a_boot_sector_is_not_a_partition_table() {
+        for (boot_byte, valid) in [(0, true), (0x80, true), (b'k', false)] {
+            let mut image = Image::new(10).table(0, &[(0x83, 1, 9)]);
+            image.0[ENTRIES_OFFSET + ENTRY_SIZE] = boot_byte;
+            assert_eq!(scan(&image.block()).is_ok(), valid);
+        }
+    }
+
+    #[test]
+    fn the_protective_entry_of_a_gpt_is_skipped() {
+        let block = Image::new(100)
+            .table(0, &[(GPT_PROTECTIVE, 1, 99), (0x83, 40, 10)])
+            .block();
+        let scan = scan(&block).unwrap();
+        assert_eq!(scan.partitions, [found(2, 0x83, 40, 10)]);
+        assert_eq!(scan.problems, [PartitionProblem::Gpt]);
     }
 
     #[test]
@@ -571,7 +622,7 @@ pub(crate) mod tests {
             )
             .block();
         let scan = scan(&block).unwrap();
-        assert_eq!(scan.partitions, [found(1, 0x83, 1, 9)]);
+        assert_eq!(scan.partitions, [found(4, 0x83, 1, 9)]);
         assert_eq!(
             scan.problems,
             [

@@ -30,8 +30,10 @@ record without a signature, a chain that loops). Host tests run it on disk
 images in memory (`block_from_file`).
 
 `register_partitions` registers each partition that `scan` found as a block
-named after the disk and the partition number (`hda1`, `hda2`, ...). Its
-driver, `Partition`, reads and writes the disk's sectors from the partition's
+named after the disk and the partition number. The numbers are those of Linux:
+1 to 4 are the entries of the MBR, and the partitions in extended partitions
+start at 5 (`hda1`, `hda5`, ...). GPTs are not supported. The driver of these
+blocks, `Partition`, reads and writes the disk's sectors from the partition's
 start.
 
 `mount` can use a disk or a partition that has a
