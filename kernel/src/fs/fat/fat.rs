@@ -76,6 +76,9 @@ impl Fat {
         }
         Ok(fat)
     }
+    pub fn r#type(&self) -> FatType {
+        self.r#type
+    }
     /// The clusters of the file that starts at `first_cluster`, in order. An
     /// empty file starts at cluster 0.
     pub fn clusters_for_file(&self, first_cluster: u32) -> Result<Vec<u32>> {
