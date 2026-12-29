@@ -25,7 +25,7 @@ use core::{
     mem::offset_of,
     sync::atomic::{AtomicU64, Ordering},
 };
-use kidneyos_shared::mem::USER_TOP;
+use ostd::mem::USER_TOP;
 
 /// The per-CPU area of the entry stub (see the GS rule).
 #[cfg(target_os = "none")]

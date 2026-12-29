@@ -9,8 +9,8 @@ use crate::sync::mutex::sleep::SleepMutex;
 use crate::system::input_buffer;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use kidneyos_shared::video_memory::TAB_WIDTH;
-use kidneyos_shared::{console, print, println};
+use ostd::video_memory::TAB_WIDTH;
+use ostd::{console, print, println};
 
 /// The most bytes in a line, with its newline (as on Linux). More bytes are
 /// dropped.

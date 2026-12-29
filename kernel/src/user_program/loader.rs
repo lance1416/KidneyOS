@@ -14,9 +14,9 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::ops::Range;
 use core::ptr::NonNull;
-use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
-use kidneyos_shared::paging::PageFlags;
 use kidneyos_syscalls::defs::Errno;
+use ostd::mem::{PAGE_FRAME_SIZE, USER_TOP};
+use ostd::paging::PageFlags;
 
 /// A program in a new address space.
 pub struct ProgramImage {

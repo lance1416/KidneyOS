@@ -14,7 +14,7 @@ use crate::system::block_manager;
 use alloc::boxed::Box;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
-use kidneyos_shared::{eprintln, println};
+use ostd::{eprintln, println};
 
 /// The two channels. A thread holds the lock of a channel for a whole command,
 /// also while it waits for the interrupt.
@@ -119,7 +119,7 @@ mod ata_test {
     use alloc::string::String;
     use alloc::sync::Arc;
     use core::time::Duration;
-    use kidneyos_shared::println;
+    use ostd::println;
 
     /// The text at the start of sector `sector` of the test disk.
     fn marker(sector: u32) -> String {

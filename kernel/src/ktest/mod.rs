@@ -73,7 +73,7 @@ const ISA_DEBUG_EXIT_PORT: u16 = 0xF4;
 #[cfg(target_os = "none")]
 pub fn exit_qemu(code: QemuExitCode) -> ! {
     // SAFETY: Only the isa-debug-exit device uses this port.
-    unsafe { kidneyos_shared::serial::outb(ISA_DEBUG_EXIT_PORT, code as u8) };
+    unsafe { ostd::serial::outb(ISA_DEBUG_EXIT_PORT, code as u8) };
     crate::arch::halt_forever()
 }
 
@@ -121,7 +121,7 @@ mod runner {
     use super::{KTest, QemuExitCode, exit_qemu};
     use alloc::vec::Vec;
     use core::{mem, slice};
-    use kidneyos_shared::println;
+    use ostd::println;
 
     const _: () = assert!(
         mem::size_of::<KTest>().is_multiple_of(mem::align_of::<KTest>()),

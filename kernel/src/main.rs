@@ -39,8 +39,8 @@ use crate::threading::thread_control_block::ThreadControlBlock;
 use crate::threading::thread_functions::ThreadFunction;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use kidneyos_shared::println;
 use mem::KernelAllocator;
+use ostd::println;
 use threading::{create_thread_state, thread_system_start};
 use vfs::tempfs::TempFS;
 
@@ -58,7 +58,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     arch::disable_interrupts();
     // SAFETY: Interrupts are disabled and the CPU halts below, so code that
     // held the console never uses it again.
-    unsafe { kidneyos_shared::console::emergency_print(format_args!("KidneyOS panic: {info}\n")) };
+    unsafe { ostd::console::emergency_print(format_args!("KidneyOS panic: {info}\n")) };
     // A test kernel ends QEMU with a failure exit code.
     #[cfg(target_os = "none")]
     if ktest::TEST.is_some() {

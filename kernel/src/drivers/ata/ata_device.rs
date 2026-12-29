@@ -5,7 +5,7 @@ use super::ata_core::CHANNELS;
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, BlockDevice, BlockSector};
 use crate::block::block_error::BlockError;
 use alloc::string::String;
-use kidneyos_shared::eprintln;
+use ostd::eprintln;
 
 /// An ATA disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

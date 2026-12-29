@@ -5,11 +5,11 @@ use crate::mem::user::{UserCStr, UserPtr, read_cstr};
 use crate::user_program::random::getrandom;
 use alloc::vec::Vec;
 use core::arch::x86_64::_rdtsc;
-use kidneyos_shared::mem::PAGE_FRAME_SIZE;
 use kidneyos_syscalls::defs::{
     AT_EGID, AT_ENTRY, AT_EUID, AT_EXECFN, AT_GID, AT_NULL, AT_PAGESZ, AT_PHDR, AT_PHENT, AT_PHNUM,
     AT_RANDOM, AT_SECURE, AT_UID, Errno,
 };
+use ostd::mem::PAGE_FRAME_SIZE;
 
 /// The most bytes of `argv` and `envp`: the strings with their NULs, and a
 /// pointer for each. It fits in the stack, and in one kernel buffer.

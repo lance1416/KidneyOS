@@ -4,11 +4,11 @@ use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts, pic};
 use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
-use kidneyos_shared::{
+use kidneyos_syscalls::Timespec;
+use ostd::{
     println,
     serial::{inb, outb},
 };
-use kidneyos_syscalls::Timespec;
 
 /// The rate of the time stamp counter (TSC) in Hz.
 static TSC_RATE: AtomicU64 = AtomicU64::new(0);

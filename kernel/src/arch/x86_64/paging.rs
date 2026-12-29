@@ -10,7 +10,7 @@
 //! - the kernel stacks, which [`map_kernel_frames`] maps;
 //! - the pages that [`map_fresh_frame`] maps at run time.
 //!
-//! These pages are global (see `kidneyos_shared::paging`), so a CR3 load
+//! These pages are global (see `ostd::paging`), so a CR3 load
 //! doesn't flush them from the TLB. Every change to a mapping after boot must
 //! flush the page with `invlpg`, as the functions in this module do.
 
@@ -21,7 +21,7 @@ use core::{
     ptr::NonNull,
     sync::atomic::{AtomicU64, Ordering},
 };
-use kidneyos_shared::{
+use ostd::{
     mem::{
         KERNEL_BASE, PAGE_FRAME_SIZE, PHYS_MAP_OFFSET,
         frames::RegionFrameAllocator,

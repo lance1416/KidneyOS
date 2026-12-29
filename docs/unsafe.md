@@ -25,7 +25,7 @@ This page gives the rules for `unsafe` code. Lints check most of them, and
 5. **One unsafe operation per block** where practical, so that each comment is
    about one thing.
 6. **Keep `unsafe` in small, named places**: the architecture code
-   (`kernel/src/arch/`), raw paging (`shared/src/paging.rs`,
+   (`kernel/src/arch/`), raw paging (`ostd/src/paging.rs`,
    `kernel/src/arch/x86_64/paging.rs`), the allocators (`kernel/src/mem/`),
    the user-copy functions (`kernel/src/mem/user.rs`), the kernel stacks
    (`kernel/src/threading/kernel_stack.rs`), the context switch, the locks
@@ -37,7 +37,7 @@ This page gives the rules for `unsafe` code. Lints check most of them, and
 ## The lints
 
 The root `Cargo.toml` sets the lints for the kernel workspace (`kernel`,
-`shared` and `syscalls`), and `programs/Cargo.toml` sets the same lints for
+`ostd` and `syscalls`), and `programs/Cargo.toml` sets the same lints for
 the user programs. Each crate opts in with `[lints] workspace = true`.
 
 | Lint | What it checks |
@@ -56,7 +56,7 @@ so that stale exceptions do not stay in the code.
 Use `#[allow(lint, reason = "...")]` only where `#[expect]` cannot work: in
 code that a macro makes, where some uses of the macro trigger the lint and
 others do not (for example the accessors that `bitfield!` makes in
-`shared/src/bit_array.rs`). Say in a comment why it is not `#[expect]`.
+`ostd/src/bit_array.rs`). Say in a comment why it is not `#[expect]`.
 
 Do not turn off `undocumented_unsafe_blocks`, `missing_safety_doc` or
 `unsafe_op_in_unsafe_fn` for a file or a module. Write the comments.

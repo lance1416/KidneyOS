@@ -6,7 +6,7 @@ use crate::drivers::input::INPUT_WAITERS;
 use crate::system::input_buffer;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
-use kidneyos_shared::{println, serial::inb};
+use ostd::{println, serial::inb};
 
 /// Whether the interrupt handler prints each byte of the scancodes, for
 /// `KIDNEYOS_TEST=printstorm`.

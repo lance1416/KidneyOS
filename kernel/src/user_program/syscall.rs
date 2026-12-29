@@ -152,11 +152,11 @@ pub fn encode(result: Result<usize, Errno>) -> isize {
 pub fn handler(call: &SyscallArgs) -> isize {
     if TRACE {
         let name = Syscall::try_from(call.number);
-        kidneyos_shared::println!("syscall {:#x} {name:?} {:x?}", call.number, call.args);
+        ostd::println!("syscall {:#x} {name:?} {:x?}", call.number, call.args);
     }
     let result = dispatch(call);
     if TRACE {
-        kidneyos_shared::println!("syscall {:#x} -> {result:?}", call.number);
+        ostd::println!("syscall {:#x} -> {result:?}", call.number);
     }
     encode(result)
 }
@@ -200,7 +200,7 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
         Syscall::FramesInUse => {
             let frames = crate::kernel_allocator().frames_in_use();
             // The leak tests compare the counts in the log.
-            kidneyos_shared::println!("Process {} frames in use: {frames}", process::current().pid);
+            ostd::println!("Process {} frames in use: {frames}", process::current().pid);
             Ok(frames)
         }
         Syscall::Getpid => Ok(pid_result(process::current().pid)),

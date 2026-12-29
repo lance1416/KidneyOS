@@ -13,7 +13,7 @@ use core::{
     ptr::NonNull,
     sync::atomic::{AtomicUsize, Ordering},
 };
-use kidneyos_shared::mem::{
+use ostd::mem::{
     PAGE_FRAME_SIZE, PHYS_MAP_OFFSET,
     regions::{PhysRegion, largest_region},
 };

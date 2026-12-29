@@ -17,8 +17,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use core::fmt::Arguments;
 use core::ptr::NonNull;
-use kidneyos_shared::{eprintln, println};
 use kidneyos_syscalls::defs::Errno;
+use ostd::{eprintln, println};
 
 impl From<ThreadCreateError> for Errno {
     fn from(error: ThreadCreateError) -> Self {

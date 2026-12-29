@@ -2,7 +2,7 @@
 
 use core::alloc::AllocError;
 use core::ptr::NonNull;
-use kidneyos_shared::mem::PAGE_FRAME_SIZE;
+use ostd::mem::PAGE_FRAME_SIZE;
 
 /// Hands out frames from `start_address` on, and never frees them.
 pub struct DummyAllocatorSolution {

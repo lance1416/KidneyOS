@@ -1,5 +1,5 @@
 [package]
-name = "kidneyos-shared"
+name = "kidneyos-ostd"
 version.workspace = true
 edition.workspace = true
 
@@ -8,3 +8,6 @@ pastey = "0.2.3"
 
 [lints]
 workspace = true
+
+[lib]
+name = "ostd"

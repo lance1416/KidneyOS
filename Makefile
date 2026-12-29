@@ -524,7 +524,7 @@ check-actionlint: ## Lint the GitHub Actions workflows
 # The kernel is linted for its own target, where its hardware code is built. The
 # rest of the workspace and the tests are linted for the host.
 clippy: $(PROGRAMS) ## Run clippy on all Rust code, denying warnings
-	cargo clippy --target $(KERNEL_TARGET) --package kidneyos --package kidneyos-shared -- -D warnings
+	cargo clippy --target $(KERNEL_TARGET) --package kidneyos --package kidneyos-ostd -- -D warnings
 	cargo clippy --target x86_64-unknown-linux-gnu --workspace --exclude kidneyos -- -D warnings
 	cargo clippy --target x86_64-unknown-linux-gnu --workspace --exclude kidneyos-syscalls --tests -- -D warnings
 	$(PROGRAMS_CARGO) clippy --workspace --all-targets -- -D warnings

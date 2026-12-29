@@ -10,7 +10,7 @@ use core::{
     mem::{offset_of, size_of},
     ptr::NonNull,
 };
-use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
+use ostd::mem::{PAGE_FRAME_SIZE, USER_TOP};
 
 pub const USER_THREAD_STACK_FRAMES: usize = 4 * 1024;
 pub const USER_THREAD_STACK_SIZE: usize = USER_THREAD_STACK_FRAMES * PAGE_FRAME_SIZE;

@@ -9,7 +9,7 @@ use crate::interrupts::timer::sleep;
 use crate::sync::wait_queue::WaitQueue;
 use core::sync::atomic::{AtomicU8, Ordering};
 use core::time::Duration;
-use kidneyos_shared::serial::{inb, insw, outb, outsw};
+use ostd::serial::{inb, insw, outb, outsw};
 
 // Status register bits.
 

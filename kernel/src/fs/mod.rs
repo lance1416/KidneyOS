@@ -77,7 +77,7 @@ pub fn write(file: &OpenFile, buf: &[u8]) -> Result<usize> {
         OpenFile::Regular { .. } => root_filesystem().write(file, buf),
         OpenFile::PipeWrite(pipe) => pipe.write(buf),
         OpenFile::Console => {
-            kidneyos_shared::console::write_bytes(buf);
+            ostd::console::write_bytes(buf);
             Ok(buf.len())
         }
         OpenFile::PipeRead(_) => Err(Error::BadFd),

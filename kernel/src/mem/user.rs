@@ -27,7 +27,7 @@ use crate::user_program::syscall::Errno;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 use core::mem::{align_of, size_of};
-use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
+use ostd::mem::{PAGE_FRAME_SIZE, USER_TOP};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 /// Whether user memory is read or written.

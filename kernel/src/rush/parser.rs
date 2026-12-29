@@ -5,7 +5,7 @@ use crate::rush::echo::echo;
 use crate::rush::ls::ls_core::ls;
 use crate::rush::pwd::pwd;
 use alloc::vec::Vec;
-use kidneyos_shared::eprintln;
+use ostd::eprintln;
 
 pub(crate) fn parse_input(input: &str) {
     let mut tokens = input.split_whitespace();

@@ -11,7 +11,7 @@ OUTPUT_FORMAT(elf64-x86-64)
 
 /* The physical address that the image is loaded at. */
 KERNEL_PHYS = 0x100000;
-/* Must match KERNEL_BASE in shared/src/mem/mod.rs. */
+/* Must match KERNEL_BASE in ostd/src/mem/mod.rs. */
 KERNEL_BASE = 0xFFFFFFFF80000000;
 
 SECTIONS {

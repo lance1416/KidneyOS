@@ -213,7 +213,7 @@ pub use ktests::masked_wait_test;
 mod ktests {
     use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
     use crate::sync::mutex::Mutex;
-    use kidneyos_shared::println;
+    use ostd::println;
 
     /// `KIDNEYOS_TEST=masklock`: waits for a held ticket lock with interrupts
     /// masked. The kernel must panic.

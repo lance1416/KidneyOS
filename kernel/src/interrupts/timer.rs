@@ -171,7 +171,7 @@ pub mod sleep_test {
     use crate::interrupts::{intr_disable, intr_enable};
     use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use core::time::Duration;
-    use kidneyos_shared::println;
+    use ostd::println;
 
     /// How many of the threads have woken.
     static WOKEN: AtomicUsize = AtomicUsize::new(0);

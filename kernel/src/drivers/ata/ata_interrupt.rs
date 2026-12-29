@@ -1,5 +1,5 @@
 use crate::drivers::ata::ata_channel::CHANNEL_INTERRUPTS;
-use kidneyos_shared::eprintln;
+use ostd::eprintln;
 
 /// Handles IRQ 14 (primary channel) or 15 (secondary channel).
 pub fn on_ide_interrupt(irq: u8) {

@@ -1,5 +1,5 @@
 [workspace]
-members = ["kernel", "shared", "syscalls"]
+members = ["kernel", "ostd", "syscalls"]
 # The user programs are a separate workspace, built for a different target.
 exclude = ["programs"]
 resolver = "3"
@@ -9,7 +9,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
-kidneyos-shared.path = "shared"
+ostd = { package = "kidneyos-ostd", path = "ostd" }
 kidneyos-syscalls.path = "syscalls"
 nom = { version = "8.0.0", default-features = false }
 spin = { version = "0.12.3", default-features = false, features = ["lazy"] }

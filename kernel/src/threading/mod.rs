@@ -27,7 +27,7 @@ use crate::{
 };
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use kidneyos_shared::println;
+use ostd::println;
 use thread_control_block::ThreadControlBlock;
 
 /// The threads, except for those that are being switched. Every context switch

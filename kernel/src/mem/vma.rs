@@ -7,7 +7,7 @@ use crate::vfs::INodeNum;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::ops::Range;
-use kidneyos_shared::{
+use ostd::{
     mem::{PAGE_FRAME_SIZE, USER_TOP},
     paging::PageFlags,
 };

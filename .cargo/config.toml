@@ -9,6 +9,6 @@ rustflags = ["-C", "relocation-model=static", "-C", "force-frame-pointers=yes"]
 
 [alias]
 # Lint only the kernel. `make clippy` lints all code.
-lint = "clippy --target x86_64-unknown-none --package kidneyos --package kidneyos-shared -- -D warnings"
+lint = "clippy --target x86_64-unknown-none --package kidneyos --package kidneyos-ostd -- -D warnings"
 # Run the tests without coverage instrumentation (`make test` adds it).
 t = "test --target x86_64-unknown-linux-gnu --workspace --exclude kidneyos-syscalls"

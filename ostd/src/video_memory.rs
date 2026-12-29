@@ -312,7 +312,7 @@ mod tests {
         text
     }
 
-    /// A fixed-size string, since `shared` has no allocator.
+    /// A fixed-size string, since `ostd` has no allocator.
     mod alloc_free {
         use super::COLS;
 

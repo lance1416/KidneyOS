@@ -2,7 +2,7 @@ use crate::system::root_filesystem;
 use crate::threading::process;
 use alloc::borrow::Cow;
 use alloc::format;
-use kidneyos_shared::eprintln;
+use ostd::eprintln;
 
 /// Changes the working directory. The home directory is `/`.
 pub fn cd(args: &[&str]) {

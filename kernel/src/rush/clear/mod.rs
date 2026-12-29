@@ -1,3 +1,3 @@
 pub fn clear() {
-    kidneyos_shared::console::lock().video.clear_screen();
+    ostd::console::lock().video.clear_screen();
 }

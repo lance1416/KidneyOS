@@ -2,7 +2,7 @@ use crate::fs;
 use crate::rush::files::with_file;
 use crate::vfs::Result;
 use alloc::vec;
-use kidneyos_shared::{console, eprintln};
+use ostd::{console, eprintln};
 
 /// Prints the files `paths`.
 pub fn cat(paths: &[&str]) {

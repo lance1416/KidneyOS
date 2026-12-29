@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 use alloc::{string::String, vec::Vec};
 use core::fmt;
 use core::sync::atomic::{self, AtomicU32};
-use kidneyos_shared::println;
+use ostd::println;
 
 /// The size of a sector in bytes.
 pub const BLOCK_SECTOR_SIZE: usize = 512;

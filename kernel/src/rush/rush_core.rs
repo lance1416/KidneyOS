@@ -9,7 +9,7 @@ use alloc::string::String;
 use alloc::vec;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::SeqCst;
-use kidneyos_shared::{print, println};
+use ostd::{print, println};
 
 /// Whether the disks are registered.
 pub static IS_SYSTEM_FULLY_INITIALIZED: AtomicBool = AtomicBool::new(false);

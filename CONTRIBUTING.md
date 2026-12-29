@@ -75,7 +75,7 @@ all of it.
 
 ## Repository layout
 
-- `kernel/`, `shared/`, `syscalls/`: the kernel's cargo workspace (root
+- `kernel/`, `ostd/`, `syscalls/`: the kernel's cargo workspace (root
   `Cargo.toml`); the kernel is built for `x86_64-unknown-none`.
 - `programs/`: user programs. The Rust ones are a separate cargo workspace
   (`programs/Cargo.toml`) built for `x86_64-unknown-linux-gnu`; the C and

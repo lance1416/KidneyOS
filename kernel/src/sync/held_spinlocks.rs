@@ -77,7 +77,7 @@ mod ktests {
     use crate::interrupts::mutex_irq::SpinLockIrq;
     use crate::interrupts::timer;
     use crate::sync::mutex::Mutex;
-    use kidneyos_shared::println;
+    use ostd::println;
 
     kernel_test! {
         /// Spinlock guards count while they live, nested, and the counter

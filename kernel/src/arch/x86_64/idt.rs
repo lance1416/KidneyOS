@@ -26,9 +26,9 @@ use core::{
     ptr,
     sync::atomic::{AtomicPtr, Ordering},
 };
-use kidneyos_shared::mem::USER_TOP;
-use kidneyos_shared::paging::PAGE_SIZE;
-use kidneyos_shared::{eprintln, println};
+use ostd::mem::USER_TOP;
+use ostd::paging::PAGE_SIZE;
+use ostd::{eprintln, println};
 
 pub const DIVIDE_ERROR: u8 = 0;
 pub const NMI: u8 = 2;

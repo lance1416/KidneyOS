@@ -12,7 +12,7 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
-use kidneyos_shared::{mem::PAGE_FRAME_SIZE, paging::PageFlags, sizes::GB};
+use ostd::{mem::PAGE_FRAME_SIZE, paging::PageFlags, sizes::GB};
 
 // Unmapped kernel addresses, one for each test that maps a page.
 const FRESH_PAGE_ADDRESS: u64 = 0xFFFF_FFA0_7E57_0000;

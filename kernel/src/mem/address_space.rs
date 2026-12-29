@@ -14,13 +14,13 @@ use crate::system::root_filesystem;
 use crate::threading::current_address_space;
 use core::alloc::AllocError;
 use core::ops::Range;
-use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
-use kidneyos_shared::paging::{PageFlags, PageManager, Translation};
+use ostd::mem::{PAGE_FRAME_SIZE, USER_TOP};
+use ostd::paging::{PageFlags, PageManager, Translation};
 
 /// The offset at which the kernel accesses the page tables. Host tests never
 /// load them, and use the heap addresses as physical addresses.
 #[cfg(target_os = "none")]
-const TABLE_OFFSET: usize = kidneyos_shared::mem::PHYS_MAP_OFFSET;
+const TABLE_OFFSET: usize = ostd::mem::PHYS_MAP_OFFSET;
 #[cfg(not(target_os = "none"))]
 const TABLE_OFFSET: usize = 0;
 

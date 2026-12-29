@@ -8,7 +8,7 @@
 //! <https://wiki.osdev.org/Task_State_Segment#Long_Mode>.
 
 use core::{cell::UnsafeCell, mem::size_of, ptr::NonNull, sync::atomic::AtomicBool};
-use kidneyos_shared::mem::PAGE_FRAME_SIZE;
+use ostd::mem::PAGE_FRAME_SIZE;
 
 pub const KERNEL_CODE_SELECTOR: u16 = 0x08;
 pub const KERNEL_DATA_SELECTOR: u16 = 0x10;

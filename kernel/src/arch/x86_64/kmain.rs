@@ -22,7 +22,7 @@ use core::{
     hint::spin_loop,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use kidneyos_shared::{
+use ostd::{
     console,
     mem::regions::PhysRegion,
     multiboot2::{EXPECTED_MAGIC, Info, InfoTag},

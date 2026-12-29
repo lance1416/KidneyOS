@@ -13,7 +13,7 @@ the kernel, rush. For the boot sequence, see
 | Crate | Path | Contents |
 | --- | --- | --- |
 | `kidneyos` | `kernel/` | The kernel |
-| `kidneyos-shared` | `shared/` | Page tables, memory constants, the console and Multiboot2 parsing |
+| `kidneyos-ostd` | `ostd/` | Page tables, memory constants, the console and Multiboot2 parsing |
 | `kidneyos-syscalls` | `syscalls/` | The system call numbers, the errors, the shared types, and the stubs for user programs |
 | User programs | `programs/` | Tests and examples, in a separate workspace |
 
@@ -58,7 +58,7 @@ higher half, for the kernel.
 | `KERNEL_STACKS_START` (`0xFFFF_FF00_0000_0000`) | The [kernel stacks](./memory.md#kernel-stacks), each with a guard page below it |
 | `KERNEL_BASE` (`0xFFFF_FFFF_8000_0000`) | The kernel image |
 
-The constants are in `shared/src/mem/mod.rs`. The last page of the lower half,
+The constants are in `ostd/src/mem/mod.rs`. The last page of the lower half,
 from `USER_TOP` on, is never mapped.
 
 The kernel's pages are global, so loading CR3 doesn't flush them from the TLB.

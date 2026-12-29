@@ -34,8 +34,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use core::alloc::AllocError;
 use core::ops::Range;
-use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
-use kidneyos_shared::paging::PageFlags;
+use ostd::mem::{PAGE_FRAME_SIZE, USER_TOP};
+use ostd::paging::PageFlags;
 
 /// The size of the longest path, with its NUL byte (as on Linux).
 pub const PATH_MAX: usize = 4096;

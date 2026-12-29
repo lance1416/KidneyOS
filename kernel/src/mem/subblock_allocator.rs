@@ -11,7 +11,7 @@ use core::{
     alloc::{AllocError, Layout},
     mem::size_of,
 };
-use kidneyos_shared::mem::PAGE_FRAME_SIZE;
+use ostd::mem::PAGE_FRAME_SIZE;
 
 const SUBBLOCK_TYPE_COUNT: usize = 8;
 /// The subblock sizes. They must be powers of 2.

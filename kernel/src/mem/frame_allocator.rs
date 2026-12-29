@@ -10,7 +10,7 @@ use super::FrameAllocator;
 use alloc::boxed::Box;
 use core::alloc::AllocError;
 use core::ptr::NonNull;
-use kidneyos_shared::{bit_array::BitArray, bitfield, mem::PAGE_FRAME_SIZE};
+use ostd::{bit_array::BitArray, bitfield, mem::PAGE_FRAME_SIZE};
 
 bitfield!(
     CoreMapEntry, u8

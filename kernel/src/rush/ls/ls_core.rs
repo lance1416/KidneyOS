@@ -5,7 +5,7 @@ use crate::vfs::{INodeType, Result};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use kidneyos_shared::{console, eprintln, println};
+use ostd::{console, eprintln, println};
 
 /// Lists the files and directories in `args`, or else the working directory.
 pub fn ls(args: &[&str]) {

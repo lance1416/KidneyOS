@@ -1,7 +1,7 @@
 //! The 8259 programmable interrupt controllers (PICs) and the 8253/8254
 //! programmable interval timer (PIT).
 
-use kidneyos_shared::serial::{inb, outb};
+use ostd::serial::{inb, outb};
 
 pub const PIC1_OFFSET: u8 = 0x20;
 pub const PIC2_OFFSET: u8 = PIC1_OFFSET + 8;

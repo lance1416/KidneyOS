@@ -9,7 +9,7 @@ use super::process::Tid;
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::kernel_allocator;
 use core::ptr::NonNull;
-use kidneyos_shared::mem::{KERNEL_BASE, KERNEL_STACKS_START, PAGE_FRAME_SIZE, PHYS_MAP_OFFSET};
+use ostd::mem::{KERNEL_BASE, KERNEL_STACKS_START, PAGE_FRAME_SIZE, PHYS_MAP_OFFSET};
 
 /// The size of a kernel stack in frames: 32 KiB. In a debug build, `execve`
 /// with a timer interrupt on top needs more than 16 KiB.
@@ -196,8 +196,8 @@ mod ktests {
     use crate::threading::thread_control_block::{ThreadControlBlock, ThreadCreateError};
     use crate::threading::{current_address_space, process};
     use core::{hint::black_box, ptr::NonNull};
-    use kidneyos_shared::mem::PAGE_FRAME_SIZE;
-    use kidneyos_shared::println;
+    use ostd::mem::PAGE_FRAME_SIZE;
+    use ostd::println;
 
     /// Checks that `pages` maps the stack to its frames, and not its guard page.
     fn assert_mapped(pages: &AddressSpace, stack: &KernelStack) {

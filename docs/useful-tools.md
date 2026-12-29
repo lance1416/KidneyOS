@@ -41,7 +41,7 @@ make run-bochs
 ```
 
 Bochs must support x86-64 (`./configure --enable-x86-64`). The `bochs_break!`
-macro (`shared/src/macros.rs`) stops the emulator at that point in the code.
+macro (`ostd/src/macros.rs`) stops the emulator at that point in the code.
 
 ## Code coverage
 

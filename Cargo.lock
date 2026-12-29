@@ -124,7 +124,7 @@ name = "kidneyos"
 version = "0.1.0"
 dependencies = [
  "flate2",
- "kidneyos-shared",
+ "kidneyos-ostd",
  "kidneyos-syscalls",
  "nom",
  "spin",
@@ -132,7 +132,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kidneyos-shared"
+name = "kidneyos-ostd"
 version = "0.1.0"
 dependencies = [
  "pastey",

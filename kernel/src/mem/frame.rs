@@ -4,7 +4,7 @@
 use alloc::alloc::Global;
 use core::alloc::{AllocError, Allocator, Layout};
 use core::ptr::NonNull;
-use kidneyos_shared::paging::FRAME_LAYOUT;
+use ostd::paging::FRAME_LAYOUT;
 
 /// The frames (1 MiB) that user memory and file data leave free. The kernel
 /// uses them for the stacks, page tables and heap of the work that is in

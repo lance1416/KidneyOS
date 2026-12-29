@@ -9,7 +9,7 @@ use crate::block::partitions::partition_core::{
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::sync::Arc;
-use kidneyos_shared::{eprintln, println};
+use ostd::{eprintln, println};
 
 /// Registers the valid partitions of `disk`, with names such as `hda1`, and
 /// returns their number. Prints the problems in the partition table.

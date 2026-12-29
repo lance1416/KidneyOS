@@ -5,7 +5,7 @@ use core::arch::{
     x86_64::{__cpuid_count, CpuidResult},
 };
 use core::sync::atomic::Ordering;
-use kidneyos_shared::println;
+use ostd::println;
 
 /// CPUID leaf 1, EDX bit 7: machine-check exceptions (MCE).
 const CPUID_1_EDX_MCE: u32 = 1 << 7;
