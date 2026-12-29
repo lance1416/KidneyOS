@@ -1,12 +1,12 @@
-// Prints each line that the user types, until Ctrl-D. Exits with 0, or with the
-// line of the check that failed.
+// Prints a byte that is not UTF-8, and then each line that the user types, until
+// Ctrl-D. Exits with 0, or with the line of the check that failed.
 
 #include <kidneyos.h>
 
 #define PREFIX_SIZE 6
 
 int main(void) {
-    static const char message[] = "Type lines, and then Ctrl-D\n";
+    static const char message[] = "Raw byte: \xFF.\nType lines, and then Ctrl-D\n";
     char line[200] = "line: ";
     int length = PREFIX_SIZE;
 

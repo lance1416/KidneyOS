@@ -174,10 +174,16 @@ fn wait_until_empty(state: &AtomicU8, mut read_lsr: impl FnMut() -> u8) -> bool 
     empty
 }
 
+impl SerialWriter {
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        self.ensure_initialized();
+        bytes.iter().copied().for_each(write_byte);
+    }
+}
+
 impl fmt::Write for SerialWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        self.ensure_initialized();
-        s.bytes().for_each(write_byte);
+        self.write_bytes(s.as_bytes());
         Ok(())
     }
 }

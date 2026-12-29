@@ -356,12 +356,13 @@ PROGRAM_TESTS += args
 PROGRAM_TEST_INIT_args := args
 PROGRAM_TEST_EXPECT_args := 'Process 2 exited with code 0'
 
-# A program reads lines from the keyboard. Then the shell gets the keys.
+# A program writes a raw byte and reads lines from the keyboard. Then the shell
+# gets the keys.
 PROGRAM_TESTS += keyboard
 PROGRAM_TEST_INIT_keyboard := keyboard
 PROGRAM_TEST_KEYS_AFTER_keyboard := Type lines
 PROGRAM_TEST_KEYS_keyboard := shift-h e l x backspace l o spc 1 ret ret t w o ret ctrl-d p w d ret
-PROGRAM_TEST_EXPECT_keyboard := 'line: Hello 1' 'line: two' 'Process 2 exited with code 0' 'kidney:/$$ pwd'
+PROGRAM_TEST_EXPECT_keyboard := "$$(printf 'Raw byte: \377.')" 'line: Hello 1' 'line: two' 'Process 2 exited with code 0' 'kidney:/$$ pwd'
 
 # mount() of file systems on disks. The disks are the slaves of the two
 # channels: hdb has a VSFS, and hdd has a FAT-16.

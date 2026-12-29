@@ -141,6 +141,20 @@ pub unsafe fn force_lock() -> ConsoleGuard {
     }
 }
 
+/// The most bytes that [`write_bytes`] writes with interrupts masked. The serial
+/// port needs about 70 ms for them.
+const CHUNK_SIZE: usize = 256;
+
+/// Writes `bytes` unchanged to the screen and the serial port. Other output can
+/// come between two chunks of [`CHUNK_SIZE`] bytes. Panics as [`lock`].
+pub fn write_bytes(bytes: &[u8]) {
+    for chunk in bytes.chunks(CHUNK_SIZE) {
+        let mut console = lock();
+        console.video.write_bytes(chunk);
+        console.serial.write_bytes(chunk);
+    }
+}
+
 /// Initializes the serial port and clears the screen.
 pub fn init() {
     let mut console = lock();

@@ -234,6 +234,12 @@ impl<C: Cells> TextScreen<C> {
         self.wrap_pending = self.cursor.is_multiple_of(VIDEO_MEMORY_COLS);
     }
 
+    /// Writes `bytes`, in the character set of the screen.
+    pub fn write_bytes(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&b| self.put(b));
+        self.cells.show_cursor(self.cursor);
+    }
+
     /// Moves the cursor down `n` lines, to the start of a line. Doesn't scroll.
     pub fn skip_lines(&mut self, mut n: usize) {
         // A pending wrap has already moved the cursor down one line.
@@ -275,8 +281,7 @@ impl<C: Cells> TextScreen<C> {
 
 impl<C: Cells> fmt::Write for TextScreen<C> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        s.bytes().for_each(|b| self.put(b));
-        self.cells.show_cursor(self.cursor);
+        self.write_bytes(s.as_bytes());
         Ok(())
     }
 }
@@ -350,6 +355,15 @@ mod tests {
         assert_eq!(row(&s, 0).as_str(), "hello");
         assert_eq!(row(&s, 1).as_str(), "world");
         assert_eq!(s.cursor, COLS + 5);
+    }
+
+    #[test]
+    fn bytes_need_not_be_utf8() {
+        let mut s = screen();
+        s.write_bytes(b"a\xFF\xE9\nb");
+        let cells = [0, 1, 2, 3, COLS].map(|i| s.cells.get(i).ascii);
+        assert_eq!(cells, *b"a\xFF\xE9 b");
+        assert_eq!(s.cursor, COLS + 1);
     }
 
     #[test]
