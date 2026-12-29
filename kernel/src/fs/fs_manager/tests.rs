@@ -1,13 +1,14 @@
 //! Host tests of the root file system, on TempFS.
 
 use super::*;
+use crate::user_program::abi::{DIRENT_NAME_OFFSET, UserDirentHeader};
 use crate::user_program::syscall::{self, Dirent64};
 use crate::vfs::tempfs::TempFS;
 use crate::vfs::{DirEntries, FileInfo, INodeNum, SimpleFileSystem};
 use alloc::vec;
 use kidneyos_syscalls::defs::Errno;
 use std::ffi::CStr;
-use zerocopy::IntoBytes;
+use zerocopy::{FromBytes, IntoBytes};
 
 /// A root file system with a TempFS at `/`, and its root (the working
 /// directory of the tests).
@@ -49,15 +50,12 @@ fn contents(root: &RootFileSystem, cwd: FsLocation, path: &str) -> Result<Vec<u8
 
 /// The records that `getdents` wrote into `bytes`: each name with its
 /// header.
-fn parse_dirents(bytes: &[u8]) -> Vec<(String, Dirent64)> {
+fn parse_dirents(bytes: &[u8]) -> Vec<(String, UserDirentHeader)> {
     let mut entries = vec![];
     let mut offset = 0;
     while offset < bytes.len() {
-        // SAFETY: getdents writes whole records, each one a `Dirent64` header
-        // and then its name.
-        let header: Dirent64 =
-            unsafe { core::ptr::read_unaligned(bytes[offset..].as_ptr().cast::<Dirent64>()) };
-        let name = &bytes[offset + core::mem::offset_of!(Dirent64, d_name)..];
+        let (header, _) = UserDirentHeader::read_from_prefix(&bytes[offset..]).unwrap();
+        let name = &bytes[offset + DIRENT_NAME_OFFSET..];
         let name = CStr::from_bytes_until_nul(name).unwrap();
         entries.push((name.to_str().unwrap().into(), header));
         offset += usize::from(header.d_reclen);
@@ -658,7 +656,7 @@ fn dirents() {
     let rest = parse_dirents(&dirents.as_bytes()[..n]);
     assert_eq!(rest.len(), 1);
     let header = rest[0].1;
-    assert_eq!(header.d_ino, entries[4].1.d_ino);
+    assert_eq!({ header.d_ino }, { entries[4].1.d_ino });
     assert_eq!(usize::from(header.d_reclen), n);
     // The offset of the last entry leads to the end.
     root.lseek(&dir, SeekFrom::Start, header.d_off).unwrap();
