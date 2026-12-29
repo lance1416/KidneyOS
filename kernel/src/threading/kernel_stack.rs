@@ -11,8 +11,9 @@ use crate::kernel_allocator;
 use core::ptr::NonNull;
 use kidneyos_shared::mem::{KERNEL_BASE, KERNEL_STACKS_START, PAGE_FRAME_SIZE, PHYS_MAP_OFFSET};
 
-/// The size of a kernel stack in frames: 16 KiB, as on x86-64 Linux.
-pub const KERNEL_STACK_FRAMES: usize = 4;
+/// The size of a kernel stack in frames: 32 KiB. In a debug build, `execve`
+/// with a timer interrupt on top needs more than 16 KiB.
+pub const KERNEL_STACK_FRAMES: usize = 8;
 pub const KERNEL_STACK_SIZE: usize = KERNEL_STACK_FRAMES * PAGE_FRAME_SIZE;
 /// The size of a slot: the guard page and the stack.
 const SLOT_SIZE: usize = PAGE_FRAME_SIZE + KERNEL_STACK_SIZE;

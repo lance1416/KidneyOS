@@ -58,7 +58,7 @@ The allocator masks interrupts while it works, so any context can allocate.
 
 ## Kernel stacks
 
-Each thread, except the first kernel thread, has a kernel stack of 16 KiB
+Each thread, except the first kernel thread, has a kernel stack of 32 KiB
 (`KernelStack`, in `threading/kernel_stack.rs`). Its frames come from
 `KernelAllocator`, and it is mapped in its own slot from `KERNEL_STACKS_START`,
 with an unmapped guard page below it. A new stack uses the lowest free slot,

@@ -40,7 +40,7 @@ change the status, and each change checks the old status:
 | `new_with_setup` | Runs a kernel function (`ThreadFunction`). |
 | `new_kernel_thread` | The boot code, which becomes the kernel shell. It keeps the boot stack. |
 
-Each other thread has its own kernel stack of 16 KiB, with a guard page below
+Each other thread has its own kernel stack of 32 KiB, with a guard page below
 it (see [Kernel stacks](./memory.md#kernel-stacks)). Dropping the TCB frees
 the stack.
 
