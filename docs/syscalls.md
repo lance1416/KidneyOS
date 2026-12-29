@@ -124,6 +124,10 @@ copy of this process.
 of the stack. The pages leave the TLB before the call returns. A later access
 to the range faults, and a system call that uses it gives `EFAULT`.
 
+A process can have at most `MAX_MAP_COUNT` (65530) mappings, as on Linux. At
+the limit, and when no memory is left for the kernel, `mmap` gives `ENOMEM`. So
+does a `munmap` that splits a mapping.
+
 ## Pointers to user memory
 
 The kernel copies from and to user memory only with the functions in

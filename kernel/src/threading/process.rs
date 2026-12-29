@@ -114,7 +114,7 @@ impl ReleasedResources {
         }
         let mut root = root_filesystem().lock();
         if let Some(space) = &self.address_space {
-            root.update_file_refs(space.unmap_all());
+            space.unmap_all(|refs| root.update_file_refs(refs));
         }
         root.release_cwd(self.cwd);
         drop(root);

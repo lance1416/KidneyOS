@@ -32,6 +32,7 @@ use crate::user_program::syscall::{
 use crate::vfs::tempfs::TempFS;
 use alloc::string::String;
 use alloc::sync::Arc;
+use core::alloc::AllocError;
 use core::ops::Range;
 use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
 use kidneyos_shared::paging::PageFlags;
@@ -519,20 +520,19 @@ pub fn mmap(
         // MAP_FIXED can replace a file mapping. Lock order: root file
         // system, then address space.
         let mut root = root_filesystem().lock();
-        let (addr, refs) = space.mmap(placement, vma).ok_or(Errno::ENOMEM)?;
-        root.update_file_refs(refs);
-        return Ok(addr);
+        return space
+            .mmap(placement, vma, |refs| root.update_file_refs(refs))
+            .ok_or(Errno::ENOMEM);
     }
     let fd = usize::try_from(fd).map_err(|_| Errno::EBADF)?;
     with_file(fd, |file| {
         // Lock order: root file system, then address space.
         let mut root = root_filesystem().lock();
         let info = root.file_mapping(file, offset)?;
-        let (addr, refs) = space
-            .mmap(placement, mapping_vma(info, length, page_flags))
-            .ok_or(Errno::ENOMEM)?;
-        root.update_file_refs(refs);
-        Ok(addr)
+        let vma = mapping_vma(info, length, page_flags);
+        space
+            .mmap(placement, vma, |refs| root.update_file_refs(refs))
+            .ok_or(Errno::ENOMEM)
     })
 }
 
@@ -543,8 +543,9 @@ pub fn munmap(addr: usize, length: usize) -> Result<(), Errno> {
     let space = current_address_space();
     // Lock order: root file system, then address space.
     let mut root = root_filesystem().lock();
-    root.update_file_refs(space.unmap(range));
-    Ok(())
+    space
+        .unmap(range, |refs| root.update_file_refs(refs))
+        .map_err(|AllocError| Errno::ENOMEM)
 }
 
 /// Checks the arguments of `munmap`, and returns its range of pages.

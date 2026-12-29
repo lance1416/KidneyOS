@@ -154,9 +154,8 @@ fn replace_image(path: &str, args: &ProgramArgs) -> Result<(NonNull<u8>, NonNull
     };
     if let Some(old_space) = old_space {
         // It isn't loaded any more.
-        root_filesystem()
-            .lock()
-            .update_file_refs(old_space.unmap_all());
+        let mut root = root_filesystem().lock();
+        old_space.unmap_all(|refs| root.update_file_refs(refs));
     }
     let closed = me.pcb.lock().fds.take_close_on_exec();
     for file in closed {

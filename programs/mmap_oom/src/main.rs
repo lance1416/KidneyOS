@@ -3,8 +3,8 @@
 
 //! Runs out of memory, and checks that each step fails without harm to the
 //! kernel: a system call that maps pages gives `ENOMEM`, a tmpfs file can't
-//! grow, `spawn` gives `ENOMEM`, and a child that writes to too many pages is
-//! killed.
+//! grow, `spawn` gives `ENOMEM`, a child that writes to too many pages is
+//! killed, and the number of mappings has a limit.
 //! Run it with `-m 64M`.
 //!
 //! Exits with 0 on success, and otherwise with the number of the check that
@@ -28,6 +28,10 @@ const FILL_PATH: *const c_char = c"/mmap_oom_fill".as_ptr();
 const PAGE_SIZE: usize = 4096;
 /// More than the memory of the test machine.
 const SIZE: usize = 256 << 20;
+/// The most mappings of a process.
+const MAX_MAP_COUNT: usize = 65530;
+/// The start of a free range for `MAX_MAP_COUNT` separate pages.
+const MAPPINGS: usize = 0x10_0000_0000;
 /// What each write to the tmpfs file adds.
 static CHUNK: [u8; PAGE_SIZE] = [1; PAGE_SIZE];
 
@@ -81,6 +85,26 @@ fn fill_tmpfs(fd: i32) {
     check(5, close(fd) == 0);
 }
 
+/// Adds mappings of one page, with a free page after each, until it fails.
+/// Then removes them.
+fn fill_mappings() {
+    let prot = PROT_READ | PROT_WRITE;
+    let flags = MAP_PRIVATE | MAP_ANONYMOUS;
+    let mut end = MAPPINGS;
+    let mut count = 0;
+    let failed = loop {
+        let addr = mmap(end as *mut c_void, PAGE_SIZE, prot, flags, -1, 0);
+        if addr as usize != end {
+            break addr;
+        }
+        count += 1;
+        end += 2 * PAGE_SIZE;
+    };
+    check(16, failed as isize == Errno::ENOMEM.to_result());
+    check(17, count > 1000 && count < MAX_MAP_COUNT);
+    check(18, munmap(MAPPINGS as *mut c_void, end - MAPPINGS) == 0);
+}
+
 fn spawn_child() -> i32 {
     let argv = [CHILD_PATH, null()];
     let envp = [null()];
@@ -117,6 +141,8 @@ extern "C" fn main() -> ! {
     let mut status = 0;
     check(13, waitpid(child, &raw mut status, 0) == child);
     check(14, status != 0);
+
+    fill_mappings();
 
     // The memory is free again.
     let pages = 16;

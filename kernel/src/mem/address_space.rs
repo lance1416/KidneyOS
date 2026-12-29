@@ -9,7 +9,7 @@
 //! The root file system before the address space. So [`AddressSpace::fault`]
 //! releases the address space lock while it reads a file.
 
-use super::frame::{Frame, UserFrames};
+use super::frame::{Frame, UserFrames, can_grow};
 use super::vma::{FaultError, FileRefs, PagePlan, PageSource, VMA, VMAList};
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::system::root_filesystem;
@@ -134,24 +134,60 @@ impl AddressSpace {
         self.mappings.lock().map_frame(page, frame, flags)
     }
 
-    /// Adds `vma` where `placement` says, and returns its address and the
+    /// Adds `vma` where `placement` says, and returns its address. Passes the
     /// changes to the references to mapped files, including the reference of
-    /// `vma`. Returns `None` if there is no free range for it.
-    pub fn mmap(&self, placement: Placement, vma: VMA) -> Option<(usize, FileRefs)> {
-        let loaded = self.is_loaded();
-        self.mappings.lock().mmap(placement, vma, loaded)
+    /// `vma`, to `update_refs`, without the address space lock.
+    ///
+    /// Returns `None`, and changes nothing, if there is no free range for the
+    /// VMA, or no room for more VMAs.
+    pub fn mmap(
+        &self,
+        placement: Placement,
+        vma: VMA,
+        mut update_refs: impl FnMut(FileRefs),
+    ) -> Option<usize> {
+        let mut added = FileRefs::default();
+        added.added.extend(vma.info().file());
+        // Only the running thread changes the address space, so the range stays
+        // the same without the lock.
+        let range = self.mappings.lock().choose_range(placement, vma.size())?;
+        let addr = range.start;
+        self.remove(range, &mut update_refs);
+        assert!(self.add_vma(addr, vma), "the range is free");
+        update_refs(added);
+        Some(addr)
     }
 
     /// Removes the VMAs and the pages in `range`, whose ends must be
-    /// page-aligned and at most [`USER_TOP`].
-    pub fn unmap(&self, range: Range<usize>) -> FileRefs {
-        let loaded = self.is_loaded();
-        self.mappings.lock().unmap(range, loaded)
+    /// page-aligned and at most [`USER_TOP`]. Passes the changes to the
+    /// references to mapped files to `update_refs`, without the address space
+    /// lock.
+    ///
+    /// Fails, and changes nothing, if `range` splits a VMA and there is no room
+    /// for one more.
+    pub fn unmap(
+        &self,
+        range: Range<usize>,
+        update_refs: impl FnMut(FileRefs),
+    ) -> Result<(), AllocError> {
+        self.mappings.lock().check_room(0, &range)?;
+        self.remove(range, update_refs);
+        Ok(())
     }
 
-    /// Removes all of the user half.
-    pub fn unmap_all(&self) -> FileRefs {
-        self.unmap(0..USER_TOP)
+    /// Removes all of the user half, like [`unmap`](Self::unmap).
+    pub fn unmap_all(&self, update_refs: impl FnMut(FileRefs)) {
+        self.remove(0..USER_TOP, update_refs);
+    }
+
+    /// [`unmap`](Self::unmap) without the check for room.
+    fn remove(&self, mut range: Range<usize>, mut update_refs: impl FnMut(FileRefs)) {
+        while !range.is_empty() {
+            let loaded = self.is_loaded();
+            let (refs, done) = self.mappings.lock().unmap(range.clone(), loaded);
+            update_refs(refs);
+            range.start = done;
+        }
     }
 
     /// Maps the page that contains `addr`, a user address, from the VMA that
@@ -206,26 +242,37 @@ impl Mappings {
         Ok(())
     }
 
-    /// See [`AddressSpace::mmap`] and [`unmap`](Self::unmap).
-    fn mmap(&mut self, placement: Placement, vma: VMA, loaded: bool) -> Option<(usize, FileRefs)> {
-        let (addr, mut refs) = match placement {
-            Placement::Hint(hint) => (self.vmas.place(hint, vma.size())?, FileRefs::default()),
-            Placement::Fixed(addr) => {
-                let end = addr.checked_add(vma.size())?;
-                (addr, self.unmap(addr..end, loaded))
-            }
-        };
-        refs.added.extend(vma.info().file());
-        assert!(self.vmas.add_vma(vma, addr), "the range is free");
-        Some((addr, refs))
+    /// Fails if the list has no room for `new` more VMAs after `removed` is
+    /// unmapped, or the kernel heap no memory.
+    fn check_room(&self, new: usize, removed: &Range<usize>) -> Result<(), AllocError> {
+        let new = new + usize::from(self.vmas.splits(removed));
+        if new == 0 || (self.vmas.has_room(new) && can_grow(new * PAGE_FRAME_SIZE)) {
+            Ok(())
+        } else {
+            Err(AllocError)
+        }
     }
 
-    /// See [`AddressSpace::unmap`]. `loaded` tells whether the page tables
-    /// are loaded, and their pages in the TLB.
-    fn unmap(&mut self, range: Range<usize>, loaded: bool) -> FileRefs {
+    /// Returns the range of a new VMA of `size` bytes, or `None` if there is no
+    /// room for it. With [`Placement::Fixed`], VMAs can be in the range.
+    fn choose_range(&self, placement: Placement, size: usize) -> Option<Range<usize>> {
+        let addr = match placement {
+            Placement::Hint(hint) => self.vmas.place(hint, size)?,
+            Placement::Fixed(addr) => addr,
+        };
+        let range = addr..addr.checked_add(size)?;
+        self.check_room(1, &range).ok()?;
+        Some(range)
+    }
+
+    /// Removes the first VMAs in `range` and their pages, and returns the
+    /// changes to the file references and the end of what is done (see
+    /// [`VMAList::remove_range`]). `loaded` tells whether the page tables are
+    /// loaded, and their pages in the TLB.
+    fn unmap(&mut self, range: Range<usize>, loaded: bool) -> (FileRefs, usize) {
         assert!(range.end <= USER_TOP, "{range:#X?} is not in the user half");
-        let refs = self.vmas.remove_range(range.clone());
-        let end = range.end as u64;
+        let (refs, done) = self.vmas.remove_range(range.clone());
+        let end = done as u64;
         let mut from = range.start as u64;
         while let Some(page) = self.pages.next_mapped(from..end) {
             // SAFETY: The kernel holds no pointer into user memory, and the
@@ -236,7 +283,7 @@ impl Mappings {
             }
             from = page + PAGE_FRAME_SIZE as u64;
         }
-        refs
+        (refs, done)
     }
 
     /// Returns how to fault in the page of `addr`, or `None` if it is mapped.
@@ -330,6 +377,24 @@ mod tests {
             Ok(())
         }
 
+        /// [`AddressSpace::mmap`] for a range with few VMAs.
+        fn mmap(&mut self, placement: Placement, vma: VMA) -> Option<(usize, FileRefs)> {
+            let range = self.choose_range(placement, vma.size())?;
+            let addr = range.start;
+            let mut refs = self.unmap_few(range);
+            refs.added.extend(vma.info().file());
+            assert!(self.vmas.add_vma(vma, addr));
+            Some((addr, refs))
+        }
+
+        /// [`unmap`](Self::unmap) of all of a range with few VMAs.
+        fn unmap_few(&mut self, range: Range<usize>) -> FileRefs {
+            let end = range.end;
+            let (refs, done) = self.unmap(range, false);
+            assert_eq!(done, end);
+            refs
+        }
+
         fn user_can_access(&self, addr: usize, write: bool) -> bool {
             self.pages.can_access(addr, write, true)
         }
@@ -367,15 +432,12 @@ mod tests {
         for page in 0..3 {
             assert_eq!(space.fault(0x40_0000 + page * PAGE), Ok(()));
         }
-        assert_eq!(
-            space.unmap(0x40_1000..0x40_2000, false),
-            FileRefs::default()
-        );
+        assert_eq!(space.unmap_few(0x40_1000..0x40_2000), FileRefs::default());
         assert!(!space.user_can_access(0x40_1000, false));
         assert_eq!(space.fault(0x40_1000), Err(FaultError::NotMapped));
         assert!(space.user_can_access(0x40_0000, true));
         assert!(space.user_can_access(0x40_2000, true));
-        assert_eq!(space.unmap(0..USER_TOP, false), FileRefs::default());
+        assert_eq!(space.unmap_few(0..USER_TOP), FileRefs::default());
         assert!(!space.user_can_access(0x40_0000, false));
         assert!(
             space.vmas.add_vma(anonymous(3), 0x40_0000),
@@ -387,7 +449,7 @@ mod tests {
     fn a_fixed_mapping_replaces_what_is_there() {
         let mut space = Mappings::new().expect("memory");
         assert_eq!(
-            space.mmap(Placement::Hint(0x40_0000), anonymous(3), false),
+            space.mmap(Placement::Hint(0x40_0000), anonymous(3)),
             Some((0x40_0000, FileRefs::default()))
         );
         for page in 0..3 {
@@ -403,7 +465,7 @@ mod tests {
             PageFlags::USER_READ,
         );
         let (addr, refs) = space
-            .mmap(Placement::Fixed(0x40_1000), file.clone(), false)
+            .mmap(Placement::Fixed(0x40_1000), file.clone())
             .expect("placed");
         assert_eq!(addr, 0x40_1000);
         assert_eq!(refs.added, [(1, 2)]);
@@ -413,13 +475,13 @@ mod tests {
         assert!(space.user_can_access(0x40_2000, true));
         // The hint is in use now.
         let (addr, refs) = space
-            .mmap(Placement::Hint(0x40_1000), file, false)
+            .mmap(Placement::Hint(0x40_1000), file)
             .expect("placed");
         assert_ne!(addr, 0x40_1000);
         assert_eq!(refs.added, [(1, 2)]);
         // Replacing a file mapping drops its reference.
         let (_, refs) = space
-            .mmap(Placement::Fixed(0x40_1000), anonymous(1), false)
+            .mmap(Placement::Fixed(0x40_1000), anonymous(1))
             .expect("placed");
         assert_eq!(
             refs,

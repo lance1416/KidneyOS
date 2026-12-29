@@ -16,6 +16,14 @@ use kidneyos_shared::{
 /// null pointer access always faults.
 pub const MMAP_MIN_ADDR: usize = 0x1_0000;
 
+/// The most VMAs of a process, as Linux's default `vm.max_map_count`. The
+/// kernel heap holds them.
+pub const MAX_MAP_COUNT: usize = 65530;
+
+/// The most VMAs that one [`VMAList::remove_range`] removes, so that its
+/// [`FileRefs`] stay small.
+const REMOVE_BATCH: usize = 64;
+
 /// The VMAs of a process, by start address.
 #[derive(Debug, Default)]
 pub struct VMAList(BTreeMap<usize, VMA>);
@@ -191,20 +199,39 @@ impl VMAList {
         true
     }
 
-    /// Removes the parts of the VMAs in `range`, whose ends must be multiples
-    /// of `PAGE_FRAME_SIZE`. A VMA that `range` splits becomes two.
-    pub fn remove_range(&mut self, range: Range<usize>) -> FileRefs {
+    /// Whether [`remove_range`](Self::remove_range) of `range` makes two VMAs
+    /// of one.
+    pub fn splits(&self, range: &Range<usize>) -> bool {
+        !range.is_empty()
+            && self
+                .vma_at(range.start)
+                .is_some_and(|(start, vma)| start < range.start && range.end < start + vma.size)
+    }
+
+    /// Whether `new` more VMAs keep the list within [`MAX_MAP_COUNT`].
+    pub fn has_room(&self, new: usize) -> bool {
+        self.0.len() + new <= MAX_MAP_COUNT
+    }
+
+    /// Removes the parts of the first VMAs in `range`, whose ends must be
+    /// multiples of `PAGE_FRAME_SIZE`. A VMA that `range` splits becomes two.
+    ///
+    /// Returns the changes to the file references, and the address up to which
+    /// `range` is free now. Call it again for the rest.
+    pub fn remove_range(&mut self, range: Range<usize>) -> (FileRefs, usize) {
         assert_eq!(range.start % PAGE_FRAME_SIZE, 0);
         assert_eq!(range.end % PAGE_FRAME_SIZE, 0);
         let mut refs = FileRefs::default();
         if range.is_empty() {
-            return refs;
+            return (refs, range.end);
         }
-        let first = self
+        let mut next = self
             .vma_at(range.start)
             .map_or(range.start, |(addr, _)| addr);
-        let starts: Vec<usize> = self.0.range(first..range.end).map(|(&a, _)| a).collect();
-        for start in starts {
+        for _ in 0..REMOVE_BATCH {
+            let Some((&start, _)) = self.0.range(next..range.end).next() else {
+                return (refs, range.end);
+            };
             let vma = self.0.remove(&start).expect("just found");
             let end = start + vma.size;
             let mut parts = 0;
@@ -236,8 +263,9 @@ impl VMAList {
                     _ => {}
                 }
             }
+            next = end.min(range.end);
         }
-        refs
+        (refs, next)
     }
 
     /// Returns the address for a new VMA of `len` bytes, a multiple of
@@ -309,6 +337,14 @@ mod tests {
             0x30_0000
         ));
         vmas
+    }
+
+    /// Removes all of `range`, which has fewer than `REMOVE_BATCH` VMAs.
+    fn remove(vmas: &mut VMAList, range: Range<usize>) -> FileRefs {
+        let end = range.end;
+        let (refs, done) = vmas.remove_range(range);
+        assert_eq!(done, end);
+        refs
     }
 
     /// The start, size and contents of each VMA.
@@ -477,7 +513,7 @@ mod tests {
     fn removing_whole_vmas() {
         let mut vmas = list();
         assert_eq!(
-            vmas.remove_range(0x10_0000..0x30_3000),
+            remove(&mut vmas, 0x10_0000..0x30_3000),
             FileRefs {
                 added: Vec::new(),
                 dropped: alloc::vec![(1, 7)],
@@ -485,15 +521,15 @@ mod tests {
         );
         assert_eq!(vmas.iter().count(), 0);
         // Nothing there.
-        assert_eq!(vmas.remove_range(0..USER_TOP), FileRefs::default());
+        assert_eq!(remove(&mut vmas, 0..USER_TOP), FileRefs::default());
     }
 
     #[test]
     fn removing_the_ends_of_vmas() {
         let mut vmas = list();
-        assert_eq!(vmas.remove_range(0x30_0000..0x30_1000), FileRefs::default());
-        assert_eq!(vmas.remove_range(0x30_2000..0x30_5000), FileRefs::default());
-        assert_eq!(vmas.remove_range(0x0F_0000..0x10_1000), FileRefs::default());
+        assert_eq!(remove(&mut vmas, 0x30_0000..0x30_1000), FileRefs::default());
+        assert_eq!(remove(&mut vmas, 0x30_2000..0x30_5000), FileRefs::default());
+        assert_eq!(remove(&mut vmas, 0x0F_0000..0x10_1000), FileRefs::default());
         assert_eq!(
             layout(&vmas),
             [
@@ -509,13 +545,13 @@ mod tests {
         let mut vmas = list();
         // The middle page of the file mapping: both parts refer to the file.
         assert_eq!(
-            vmas.remove_range(0x30_1000..0x30_2000),
+            remove(&mut vmas, 0x30_1000..0x30_2000),
             FileRefs {
                 added: alloc::vec![(1, 7)],
                 dropped: Vec::new(),
             }
         );
-        assert_eq!(vmas.remove_range(0x10_1000..0x10_3000), FileRefs::default());
+        assert_eq!(remove(&mut vmas, 0x10_1000..0x10_3000), FileRefs::default());
         assert_eq!(
             layout(&vmas),
             [
@@ -531,5 +567,43 @@ mod tests {
             vmas.iter()
                 .all(|(_, vma)| vma.flags().write == (*vma.info() == VMAInfo::Anonymous))
         );
+    }
+
+    #[test]
+    fn a_long_range_is_removed_in_batches() {
+        let mut vmas = VMAList::new();
+        let count = REMOVE_BATCH + 1;
+        for i in 0..count {
+            let vma = VMA::new(file(0), PAGE, PageFlags::USER_READ);
+            assert!(vmas.add_vma(vma, 0x10_0000 + 2 * i * PAGE));
+        }
+        let (refs, done) = vmas.remove_range(0..USER_TOP);
+        assert_eq!(refs.dropped.len(), REMOVE_BATCH);
+        assert!(vmas.vma_at(done).is_none() && vmas.iter().all(|(addr, _)| addr >= done));
+        let (refs, done) = vmas.remove_range(done..USER_TOP);
+        assert_eq!(refs.dropped.len(), 1);
+        assert_eq!(done, USER_TOP);
+        assert_eq!(vmas.iter().count(), 0);
+    }
+
+    #[test]
+    fn only_a_range_inside_a_vma_splits_it() {
+        let vmas = list();
+        assert!(vmas.splits(&(0x10_1000..0x10_3000)));
+        assert!(!vmas.splits(&(0x10_0000..0x10_3000)));
+        assert!(!vmas.splits(&(0x10_1000..0x10_4000)));
+        assert!(!vmas.splits(&(0x10_1000..0x10_1000)));
+        assert!(!vmas.splits(&(0x40_0000..0x40_1000)));
+    }
+
+    #[test]
+    fn the_number_of_vmas_has_a_limit() {
+        let mut vmas = VMAList::new();
+        for i in 0..MAX_MAP_COUNT - 1 {
+            let vma = VMA::new(VMAInfo::Anonymous, PAGE, PageFlags::USER_WRITE);
+            assert!(vmas.add_vma(vma, MMAP_MIN_ADDR + i * PAGE));
+        }
+        assert!(vmas.has_room(1));
+        assert!(!vmas.has_room(2));
     }
 }
