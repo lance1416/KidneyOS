@@ -392,6 +392,10 @@ impl BlockDevice for Partition {
     fn write(&self, sector: BlockSector, buf: &[u8; BLOCK_SECTOR_SIZE]) -> Result<(), BlockError> {
         self.disk.write(self.disk_sector(sector)?, buf)
     }
+
+    fn flush(&self) -> Result<(), BlockError> {
+        self.disk.flush()
+    }
 }
 
 pub fn partition_type_name(ty: u8) -> &'static str {
@@ -497,7 +501,8 @@ pub fn partition_type_name(ty: u8) -> &'static str {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::block::block_core::test::block_from_file;
+    use crate::block::block_core::test::{block_from_driver, block_from_file};
+    use alloc::boxed::Box;
     use std::io::Cursor;
 
     /// A disk image.
@@ -709,6 +714,24 @@ pub(crate) mod tests {
         let sector: &[u8; BLOCK_SECTOR_SIZE] = image.0[..].try_into().unwrap();
         let table = PartitionTable::parse(sector).unwrap();
         assert_eq!(&table.serialize(), sector);
+    }
+
+    #[test]
+    fn a_partition_flushes_its_disk() {
+        struct NoFlush;
+        impl BlockDevice for NoFlush {
+            fn read(&self, _: BlockSector, _: &mut [u8; 512]) -> Result<(), BlockError> {
+                unreachable!()
+            }
+            fn write(&self, _: BlockSector, _: &[u8; 512]) -> Result<(), BlockError> {
+                unreachable!()
+            }
+            fn flush(&self) -> Result<(), BlockError> {
+                Err(BlockError::WriteError)
+            }
+        }
+        let disk = Arc::new(block_from_driver(Box::new(NoFlush), 4));
+        assert_eq!(Partition::new(disk, 2).flush(), Err(BlockError::WriteError));
     }
 
     #[test]

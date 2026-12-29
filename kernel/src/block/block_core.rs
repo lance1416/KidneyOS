@@ -76,6 +76,12 @@ pub trait BlockDevice: Send + Sync {
     /// Writes `buf` to sector `sector`, and waits until the device acknowledges
     /// it.
     fn write(&self, sector: BlockSector, buf: &[u8; BLOCK_SECTOR_SIZE]) -> Result<(), BlockError>;
+
+    /// Waits until all acknowledged writes are on the medium. A device with a
+    /// write cache must implement this.
+    fn flush(&self) -> Result<(), BlockError> {
+        Ok(())
+    }
 }
 
 /// A registered block device: a whole disk or a partition.
@@ -135,6 +141,19 @@ impl Block {
         }
         self.write_count.fetch_add(1, atomic::Ordering::Relaxed);
         self.driver.write(sector, buf)
+    }
+
+    /// Waits until all acknowledged writes are on the medium. Until then, a power
+    /// failure can lose them.
+    ///
+    /// This can block: call it in thread context with interrupts enabled.
+    pub fn flush(&self) -> Result<(), BlockError> {
+        debug_assert_eq!(
+            intr_get_level(),
+            IntrLevel::IntrOn,
+            "Block::flush with interrupts disabled"
+        );
+        self.driver.flush()
     }
 
     pub fn get_type(&self) -> BlockType {
@@ -254,14 +273,21 @@ pub mod test {
     /// A block device that keeps its sectors in `file`.
     pub fn block_from_file<T: Seek + Read + Write + Send + 'static>(mut file: T) -> Block {
         let size = file.seek(SeekFrom::End(0)).unwrap();
+        let sectors = size / BLOCK_SECTOR_SIZE as u64;
+        block_from_driver(
+            Box::new(FileBlockDevice(Mutex::new(file))),
+            sectors.try_into().expect("file too large"),
+        )
+    }
+
+    /// A block device of `block_size` sectors.
+    pub fn block_from_driver(driver: Box<dyn BlockDevice>, block_size: BlockSector) -> Block {
         Block {
             index: 0,
-            block_name: "<test file>".into(),
+            block_name: "<test device>".into(),
             block_type: BlockType::FileSystem,
-            driver: Box::new(FileBlockDevice(Mutex::new(file))),
-            block_size: (size / BLOCK_SECTOR_SIZE as u64)
-                .try_into()
-                .expect("file too large"),
+            driver,
+            block_size,
             read_count: 0.into(),
             write_count: 0.into(),
         }

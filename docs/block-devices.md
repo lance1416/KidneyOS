@@ -63,8 +63,13 @@ A command works like this:
 Waits for the status register (for example, for BSY to clear) poll it a few
 times and then sleep one timer tick at a time until a timeout
 (`ata_timer::poll`). Nothing in the driver spins with interrupts masked, and
-every wait has a timeout, so a missing or broken device makes a command fail
-with `BlockError::Timeout` instead of hanging.
+every wait has a timeout. After a timeout, the driver resets the channel and
+sends the command once more. If this fails too, the command fails with
+`BlockError::Timeout`.
+
+A disk can acknowledge a write when the data is only in its cache.
+`Block::flush` sends FLUSH CACHE, which waits until the data is on the disk. A
+file system that writes to its block must call it in `sync`.
 
 ## Testing
 
@@ -75,4 +80,5 @@ with `BlockError::Timeout` instead of hanging.
   (`build/ata-test.img`, made by `build-support/make-ata-test-disk.bash`) as
   the slave of the secondary channel. The IDE driver's thread reads known
   sectors of the disk and of its partition, writes and reads back a sector,
-  and prints `KIDNEYOS_TEST=ata: passed`.
+  flushes the cache, makes the disk stop to test the reset, and prints
+  `KIDNEYOS_TEST=ata: passed`.

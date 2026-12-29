@@ -49,13 +49,19 @@ pub const LBA28_LIMIT: BlockSector = 1 << 28;
 /// The longest time that a device stays busy. The ATA standards allow 30 s for a
 /// reset.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest time that the channel is not idle before a command. Each command
+/// waits until the device is ready, so a longer time needs a reset.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(1);
 /// The longest time from a command to its interrupt.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
+/// The longest time of FLUSH CACHE, as on Linux. The ATA standards allow more.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
 
 // Commands. Reference: https://wiki.osdev.org/ATA_Command_Matrix
 
 const ATA_READ_SECTOR: u8 = 0x20;
 const ATA_WRITE_SECTOR: u8 = 0x30;
+const ATA_FLUSH_CACHE: u8 = 0xE7;
 const ATA_IDENTIFY_DEVICE: u8 = 0xEC;
 
 // Values of `ChannelInterrupt::state`.
@@ -161,6 +167,8 @@ pub struct AtaChannel {
     channel_num: u8,
     /// The base I/O port.
     reg_base: u16,
+    /// Which of devices 0 and 1 [`Self::reset`] found.
+    present: [bool; 2],
 }
 
 // The register ports. Reference: https://wiki.osdev.org/ATA_PIO_Mode#Registers
@@ -213,6 +221,7 @@ impl AtaChannel {
         Self {
             channel_num,
             reg_base: reg_base(channel_num),
+            present: [false; 2],
         }
     }
 
@@ -236,13 +245,13 @@ impl AtaChannel {
         self.read_reg(self.reg_alt_status())
     }
 
-    /// Resets the channel, and waits for its devices. Returns which of devices 0
-    /// and 1 are present.
+    /// Finds the devices of the channel, and resets them. Returns which of devices
+    /// 0 and 1 are present.
     ///
     /// This sleeps: call it in thread context with interrupts enabled.
     pub fn reset(&mut self) -> [bool; 2] {
         // A device is present if its registers keep their values.
-        let present = [0, 1].map(|dev_num| {
+        self.present = [0, 1].map(|dev_num| {
             self.select_device(dev_num);
             for (nsect, lbal) in [(0x55, 0xAA), (0xAA, 0x55), (0x55, 0xAA)] {
                 self.write_reg(self.reg_nsect(), nsect);
@@ -250,7 +259,16 @@ impl AtaChannel {
             }
             self.read_reg(self.reg_nsect()) == 0x55 && self.read_reg(self.reg_lbal()) == 0xAA
         });
+        // The driver does not use a device that is not ready after this.
+        let _ = self.reset_devices();
+        self.present
+    }
 
+    /// Resets the devices that [`Self::reset`] found, and waits for them. The
+    /// channel is usable again after a [`BlockError::Timeout`] if this gives `Ok`.
+    ///
+    /// This sleeps: call it in thread context with interrupts enabled.
+    pub fn reset_devices(&mut self) -> Result<(), BlockError> {
         // SRST must stay set for 5 us, and the devices can take 2 ms to set BSY.
         // Interrupts are off, because the reset raises one.
         self.write_reg(self.reg_ctl(), CTL_NIEN | CTL_SRST);
@@ -258,28 +276,30 @@ impl AtaChannel {
         self.write_reg(self.reg_ctl(), CTL_NIEN);
         sleep(Duration::from_millis(150));
 
-        if present[0] {
+        let mut result = Ok(());
+        if self.present[0] {
             self.select_device(0);
-            let _ = self.wait_while_busy();
+            result = self.wait_while_busy().map(drop);
         }
-        if present[1] {
+        if self.present[1] {
             self.select_device(1);
             // Device 1 shows its signature after the reset.
-            let _ = poll(BUSY_TIMEOUT, || {
+            let ready = poll(BUSY_TIMEOUT, || {
                 self.read_reg(self.reg_nsect()) == 1 && self.read_reg(self.reg_lbal()) == 1
-            });
-            let _ = self.wait_while_busy();
+            })
+            .and_then(|()| self.wait_while_busy().map(drop));
+            result = result.and(ready);
         }
 
         // Acknowledge pending interrupts.
         for dev_num in [0, 1] {
-            if present[usize::from(dev_num)] {
+            if self.present[usize::from(dev_num)] {
                 self.select_device(dev_num);
                 self.read_reg(self.reg_status());
             }
         }
         self.write_reg(self.reg_ctl(), 0);
-        present
+        result
     }
 
     /// Checks whether device `dev_num` is an ATA disk. Call it after a reset.
@@ -357,7 +377,7 @@ impl AtaChannel {
 
     /// Waits until BSY and DRQ are clear.
     fn wait_until_idle(&self) -> Result<(), BlockError> {
-        poll(BUSY_TIMEOUT, || {
+        poll(IDLE_TIMEOUT, || {
             self.read_reg(self.reg_status()) & (STA_BSY | STA_DRQ) == 0
         })
     }
@@ -410,6 +430,14 @@ impl AtaChannel {
         Ok(id)
     }
 
+    /// Makes device `dev_num` ready to transfer the data of sector `sector`.
+    pub(super) fn start_read(&self, dev_num: u8, sector: BlockSector) -> Result<(), BlockError> {
+        self.select_sector(dev_num, sector)?;
+        self.issue_command(ATA_READ_SECTOR);
+        self.wait_for_interrupt(COMMAND_TIMEOUT)?;
+        self.wait_for_data(BlockError::ReadError)
+    }
+
     /// Reads sector `sector` of device `dev_num` into `buf`.
     pub fn read_sector(
         &self,
@@ -417,10 +445,7 @@ impl AtaChannel {
         sector: BlockSector,
         buf: &mut [u8; BLOCK_SECTOR_SIZE],
     ) -> Result<(), BlockError> {
-        self.select_sector(dev_num, sector)?;
-        self.issue_command(ATA_READ_SECTOR);
-        self.wait_for_interrupt(COMMAND_TIMEOUT)?;
-        self.wait_for_data(BlockError::ReadError)?;
+        self.start_read(dev_num, sector)?;
         self.read_data(buf);
         Ok(())
     }
@@ -441,8 +466,20 @@ impl AtaChannel {
             return Err(error);
         }
         self.write_data(buf);
-        self.wait_for_interrupt(COMMAND_TIMEOUT)?;
-        if self.alt_status() & (STA_ERR | STA_DF) != 0 {
+        self.wait_for_write(COMMAND_TIMEOUT)
+    }
+
+    /// Writes the cache of device `dev_num` to the disk.
+    pub fn flush_cache(&self, dev_num: u8) -> Result<(), BlockError> {
+        self.select_device_wait(dev_num)?;
+        self.issue_command(ATA_FLUSH_CACHE);
+        self.wait_for_write(FLUSH_TIMEOUT)
+    }
+
+    /// Waits for the end of a command that writes to the disk.
+    fn wait_for_write(&self, timeout: Duration) -> Result<(), BlockError> {
+        self.wait_for_interrupt(timeout)?;
+        if self.wait_while_busy()? & (STA_ERR | STA_DF) != 0 {
             return Err(BlockError::WriteError);
         }
         Ok(())

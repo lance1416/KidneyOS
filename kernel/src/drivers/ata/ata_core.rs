@@ -46,6 +46,7 @@ pub fn ide_init() -> i32 {
             register_disk(AtaDevice {
                 channel: channel_num,
                 device,
+                has_flush_cache: false,
             });
         }
     }
@@ -75,8 +76,8 @@ fn find_disks(channel: &mut AtaChannel) -> [bool; 2] {
     is_ata
 }
 
-/// Registers the disk `device` and its partitions.
-fn register_disk(device: AtaDevice) {
+/// Identifies the disk `device`, and registers it and its partitions.
+fn register_disk(mut device: AtaDevice) {
     let name = device.name();
     let id = CHANNELS[usize::from(device.channel)]
         .lock()
@@ -88,6 +89,7 @@ fn register_disk(device: AtaDevice) {
             return;
         }
     };
+    device.has_flush_cache = identity.has_flush_cache;
     println!(
         "{name}: channel {} device {}: \"{}\", {} sectors ({} MiB)",
         device.channel,
@@ -103,9 +105,10 @@ fn register_disk(device: AtaDevice) {
     register_partitions(&mut manager, &disk);
 }
 
-/// `KIDNEYOS_TEST=ata`: checks reads, writes and errors on the test disk `hdd`
-/// (see `build-support/make-ata-test-disk.bash`), and that IDENTIFY DEVICE times
-/// out for the absent `hdb`.
+/// `KIDNEYOS_TEST=ata`: checks reads, writes, flushes, errors and the reset after
+/// a timeout on the test disk `hdd` (see
+/// `build-support/make-ata-test-disk.bash`), and that IDENTIFY DEVICE times out
+/// for the absent `hdb`.
 #[cfg(not(test))]
 mod ata_test {
     use super::CHANNELS;
@@ -159,7 +162,18 @@ mod ata_test {
         buf[BLOCK_SECTOR_SIZE - 1] = 0xA5;
         disk.write(6, &buf)
             .map_err(|error| format!("write: {error}"))?;
+        partition
+            .flush()
+            .map_err(|error| format!("flush: {error}"))?;
         check_sector(&disk, 6, 6)?;
+
+        // The disk takes no command until it is reset, because nothing reads the
+        // data of this one.
+        CHANNELS[1]
+            .lock()
+            .start_read(1, 5)
+            .map_err(|error| format!("start of a read: {error}"))?;
+        check_sector(&disk, 7, 7)?;
 
         let end = disk.get_size();
         match disk.read(end, &mut buf) {

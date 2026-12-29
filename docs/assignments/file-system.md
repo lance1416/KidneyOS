@@ -40,7 +40,8 @@ little-endian) and a name that ends with a NUL byte. The inode number
 
 The comments of `FileSystem` and `SimpleFileSystem` give the contract of each
 method. `VSFS` can write each change to the disk at once, or keep changes in
-memory until `sync`. `umount` calls `sync`.
+memory until `sync`. `umount` calls `sync`. At the end, `sync` must call
+`Block::flush`, because the disk has a cache too.
 
 `link` and `symlink` stay read only.
 
