@@ -72,10 +72,7 @@ impl Process {
         Self::new(
             0,
             ProcessControlBlock {
-                cwd: Cwd {
-                    dir: (0, 0),
-                    path: "/".into(),
-                },
+                cwd: Cwd { dir: (0, 0) },
                 fds: FdTable::new(),
                 address_space: None,
             },

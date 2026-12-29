@@ -14,7 +14,7 @@
 
 use crate::block::block_core::Block;
 use crate::fs::fat::FatFS;
-use crate::fs::fs_manager::{FsLocation, Mode, OpenFile, SeekFrom};
+use crate::fs::fs_manager::{Create, FileAccess, FsLocation, OpenFile, OpenOptions, SeekFrom};
 use crate::fs::vsfs::VSFS;
 use crate::fs::{self, FileDescriptor, put_file};
 use crate::mem::address_space::Placement;
@@ -25,8 +25,9 @@ use crate::mem::vma::{MMAP_MIN_ADDR, VMA, VMAInfo};
 use crate::system::{block_manager, root_filesystem};
 use crate::threading::{current_address_space, process};
 use crate::user_program::syscall::{
-    Dirent, Errno, MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, O_CREATE, PROT_EXEC, PROT_READ,
-    PROT_WRITE, SEEK_CUR, SEEK_END, SEEK_SET, Stat, zeroed_buffer,
+    Dirent64, Errno, MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, O_ACCMODE, O_APPEND, O_CLOEXEC,
+    O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, PROT_EXEC, PROT_READ,
+    PROT_WRITE, S_IFCHR, S_IFIFO, SEEK_CUR, SEEK_END, SEEK_SET, Stat, zeroed_buffer,
 };
 use crate::vfs::tempfs::TempFS;
 use alloc::string::String;
@@ -37,7 +38,7 @@ use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
 /// The size of the longest path, with its NUL byte (as on Linux).
 pub const PATH_MAX: usize = 4096;
 
-/// The most bytes that one `read`, `write` or `getdents` moves.
+/// The most bytes that one `read`, `write` or `getdents64` moves.
 const MAX_TRANSFER: usize = 128 << 10;
 
 /// Copies the path at user address `addr`. Returns `bad_utf8` if it is not
@@ -71,9 +72,13 @@ fn cwd() -> FsLocation {
 
 /// Gives `file` the lowest free descriptor of the running process. Closes
 /// `file` if there is none.
-fn install(file: OpenFile) -> Result<usize, Errno> {
+fn install(file: OpenFile, close_on_exec: bool) -> Result<usize, Errno> {
     let file = Arc::new(file);
-    let result = process::current().pcb.lock().fds.insert(file.clone());
+    let result = process::current()
+        .pcb
+        .lock()
+        .fds
+        .insert(file.clone(), close_on_exec);
     // This closes the file if the insert failed.
     let closed = put_file(file);
     let fd = result?;
@@ -86,18 +91,45 @@ fn fd_result(fd: FileDescriptor) -> usize {
     usize::try_from(fd).expect("new file descriptors are not negative")
 }
 
-pub fn open(path: usize, flags: usize) -> Result<usize, Errno> {
-    if (flags & !O_CREATE) != 0 {
+/// The options in the `flags` of `open`, without `O_CLOEXEC`.
+fn open_options(flags: i32) -> Result<OpenOptions, Errno> {
+    const KNOWN: i32 = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_CLOEXEC;
+    if flags & !KNOWN != 0 {
         return Err(Errno::EINVAL);
     }
-    let path = read_path(path, Errno::ENOENT)?;
-    let mode = if (flags & O_CREATE) != 0 {
-        Mode::CreateReadWrite
-    } else {
-        Mode::ReadWrite
+    let (read, write) = match flags & O_ACCMODE {
+        O_RDONLY => (true, false),
+        O_WRONLY => (false, true),
+        O_RDWR => (true, true),
+        _ => return Err(Errno::EINVAL),
     };
-    let file = root_filesystem().lock().open(cwd(), &path, mode)?;
-    install(file)
+    let create = match (flags & O_CREAT != 0, flags & O_EXCL != 0) {
+        (false, _) => Create::Never,
+        (true, false) => Create::IfMissing,
+        (true, true) => Create::New,
+    };
+    let directory = flags & O_DIRECTORY != 0;
+    if directory && create != Create::Never {
+        // `open` can't create a directory.
+        return Err(Errno::EINVAL);
+    }
+    Ok(OpenOptions {
+        access: FileAccess {
+            read,
+            write,
+            append: flags & O_APPEND != 0,
+        },
+        create,
+        truncate: flags & O_TRUNC != 0,
+        directory,
+    })
+}
+
+pub fn open(path: usize, flags: i32) -> Result<usize, Errno> {
+    let options = open_options(flags)?;
+    let path = read_path(path, Errno::ENOENT)?;
+    let file = root_filesystem().lock().open(cwd(), &path, options)?;
+    install(file, flags & O_CLOEXEC != 0)
 }
 
 pub fn read(fd: usize, buf: usize, count: usize) -> Result<usize, Errno> {
@@ -148,14 +180,15 @@ pub fn chdir(path: usize) -> Result<usize, Errno> {
     Ok(0)
 }
 
+/// Returns the size of the path, with its NUL byte.
 pub fn getcwd(buf: usize, size: usize) -> Result<usize, Errno> {
-    let mut cwd = process::current().pcb.lock().cwd.path.clone().into_bytes();
-    cwd.push(0);
-    if size < cwd.len() {
+    let mut path = root_filesystem().lock().path_of(cwd())?.into_bytes();
+    path.push(0);
+    if size < path.len() {
         return Err(Errno::ERANGE);
     }
-    copy_to_user(UserSlice::new(buf, size), &cwd)?;
-    Ok(0)
+    copy_to_user(UserSlice::new(buf, size), &path)?;
+    Ok(path.len())
 }
 
 pub fn mkdir(path: usize) -> Result<usize, Errno> {
@@ -165,16 +198,48 @@ pub fn mkdir(path: usize) -> Result<usize, Errno> {
 }
 
 pub fn fstat(fd: usize, statbuf: usize) -> Result<usize, Errno> {
-    let statbuf = UserPtr::<Stat>::new(statbuf);
-    let info = with_file(fd, |file| Ok(root_filesystem().lock().fstat(file)?))?;
-    statbuf.write(&Stat {
-        inode: info.inode,
-        nlink: info.nlink,
-        size: info.size,
-        r#type: info.r#type.to_u8(),
-        _padding: [0; 7],
-    })?;
+    let stat = with_file(fd, stat)?;
+    UserPtr::<Stat>::new(statbuf).write(&stat)?;
     Ok(0)
+}
+
+/// The size of a page, as the best size for a transfer.
+const BLOCK_SIZE: i64 = 4096;
+
+/// The information that `fstat` gives for `file`.
+fn stat(file: &OpenFile) -> Result<Stat, Errno> {
+    /// Device 5:1, `/dev/console` on Linux.
+    const CONSOLE_DEVICE: u64 = 5 << 8 | 1;
+
+    let special = Stat {
+        st_nlink: 1,
+        st_blksize: BLOCK_SIZE,
+        ..Stat::default()
+    };
+    match file {
+        OpenFile::Console => Ok(Stat {
+            st_mode: S_IFCHR | 0o600,
+            st_rdev: CONSOLE_DEVICE,
+            ..special
+        }),
+        OpenFile::PipeRead(_) | OpenFile::PipeWrite(_) => Ok(Stat {
+            st_mode: S_IFIFO | 0o600,
+            ..special
+        }),
+        OpenFile::Regular { fs, .. } => {
+            let info = root_filesystem().lock().fstat(file)?;
+            Ok(Stat {
+                // Linux has no device 0.
+                st_dev: u64::from(*fs) + 1,
+                st_ino: info.inode.into(),
+                st_nlink: info.nlink.into(),
+                st_mode: info.r#type.mode(),
+                st_size: info.size.cast_signed(),
+                st_blocks: info.size.div_ceil(512).cast_signed(),
+                ..special
+            })
+        }
+    }
 }
 
 pub fn unlink(path: usize) -> Result<usize, Errno> {
@@ -194,9 +259,9 @@ pub fn sync() -> Result<usize, Errno> {
     Ok(0)
 }
 
-/// Fills `output` with [`Dirent`]s and returns the number of bytes used.
-pub fn getdents(fd: usize, output: usize, size: usize) -> Result<usize, Errno> {
-    if !output.is_multiple_of(align_of::<Dirent>()) {
+/// Fills `output` with [`Dirent64`]s and returns the number of bytes used.
+pub fn getdents64(fd: usize, output: usize, size: usize) -> Result<usize, Errno> {
+    if !output.is_multiple_of(align_of::<Dirent64>()) {
         return Err(Errno::EINVAL);
     }
     let output = UserSlice::<u8>::new(output, size).truncate(MAX_TRANSFER);
@@ -231,43 +296,48 @@ pub fn rename(source: usize, dest: usize) -> Result<usize, Errno> {
     Ok(0)
 }
 
-pub fn ftruncate(fd: usize, size: u64) -> Result<usize, Errno> {
-    // The size is a signed `off_t`.
-    if i64::try_from(size).is_err() {
-        return Err(Errno::EINVAL);
-    }
+pub fn ftruncate(fd: usize, size: i64) -> Result<usize, Errno> {
+    let size = u64::try_from(size).map_err(|_| Errno::EINVAL)?;
     with_file(fd, |file| {
         Ok(root_filesystem().lock().ftruncate(file, size)?)
     })?;
     Ok(0)
 }
 
-pub fn unmount(path: usize) -> Result<usize, Errno> {
-    let path = read_path(path, Errno::ENOENT)?;
-    root_filesystem().lock().unmount(cwd(), &path)?;
+pub fn umount2(target: usize, flags: i32) -> Result<usize, Errno> {
+    if flags != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let target = read_path(target, Errno::ENOENT)?;
+    root_filesystem().lock().unmount(cwd(), &target)?;
     Ok(0)
 }
 
-pub fn mount(device: usize, target: usize, file_system_type: usize) -> Result<usize, Errno> {
-    let device = read_path(device, Errno::ENOENT)?;
+pub fn mount(
+    source: usize,
+    target: usize,
+    file_system_type: usize,
+    flags: usize,
+) -> Result<usize, Errno> {
+    if flags != 0 {
+        return Err(Errno::EINVAL);
+    }
     let target = read_path(target, Errno::EINVAL)?;
     let file_system_type = read_path(file_system_type, Errno::ENODEV)?;
+    // A tmpfs has no source.
+    let device = || block_device(&read_path(source, Errno::ENOENT)?);
     match file_system_type.as_str() {
         "tmpfs" => {
-            if !device.is_empty() {
-                // A tmpfs has no device.
-                return Err(Errno::EINVAL);
-            }
             root_filesystem()
                 .lock()
                 .mount(cwd(), &target, TempFS::new())?;
         }
         "fat" => {
-            let fs = FatFS::new(block_device(&device)?)?;
+            let fs = FatFS::new(device()?)?;
             root_filesystem().lock().mount(cwd(), &target, fs)?;
         }
         "vsfs" => {
-            let fs = VSFS::new(block_device(&device)?)?;
+            let fs = VSFS::new(device()?)?;
             root_filesystem().lock().mount(cwd(), &target, fs)?;
         }
         _ => return Err(Errno::ENODEV),
@@ -287,16 +357,32 @@ pub fn dup(fd: usize) -> Result<usize, Errno> {
     let file = pcb.fds.get(fd)?;
     // If the insert fails, dropping the clone does not close the file: `fd`
     // still refers to it.
-    Ok(fd_result(pcb.fds.insert(file)?))
+    Ok(fd_result(pcb.fds.insert(file, false)?))
 }
 
 /// Makes `new` refer to the file of `old`, and returns `new`.
 pub fn dup2(old: usize, new: usize) -> Result<usize, Errno> {
+    if old == new {
+        // The descriptor doesn't change, but must be open.
+        let fd = fd_arg(old)?;
+        let file = process::current().pcb.lock().fds.get(fd)?;
+        put_file(file)?;
+        return Ok(new);
+    }
+    dup3(old, new, 0)
+}
+
+/// [`dup2`], with `O_CLOEXEC` in `flags`. `old` and `new` can't be the same.
+pub fn dup3(old: usize, new: usize, flags: i32) -> Result<usize, Errno> {
+    let close_on_exec = close_on_exec_flag(flags)?;
+    if old == new {
+        return Err(Errno::EINVAL);
+    }
     let (old, new) = (fd_arg(old)?, fd_arg(new)?);
     let me = process::current();
     let mut pcb = me.pcb.lock();
     let file = pcb.fds.get(old)?;
-    let replaced = pcb.fds.insert_at(new, file)?;
+    let replaced = pcb.fds.insert_at(new, file, close_on_exec)?;
     drop(pcb);
     if let Some(replaced) = replaced {
         put_file(replaced)?;
@@ -304,16 +390,26 @@ pub fn dup2(old: usize, new: usize) -> Result<usize, Errno> {
     Ok(fd_result(new))
 }
 
+/// Whether `flags` has `O_CLOEXEC`. Other flags give `EINVAL`.
+fn close_on_exec_flag(flags: i32) -> Result<bool, Errno> {
+    match flags {
+        0 => Ok(false),
+        O_CLOEXEC => Ok(true),
+        _ => Err(Errno::EINVAL),
+    }
+}
+
 /// Writes the two new file descriptors to `fds`, an `int[2]` in C.
-pub fn pipe(fds: usize) -> Result<usize, Errno> {
+pub fn pipe2(fds: usize, flags: i32) -> Result<usize, Errno> {
+    let close_on_exec = close_on_exec_flag(flags)?;
     let fds = UserSlice::<i32>::new(fds, 2);
     // The descriptors must not stay open if the process can't get them.
     fds.check(Access::Write)?;
     let (read_end, write_end) = OpenFile::pipe();
     let me = process::current();
     let mut pcb = me.pcb.lock();
-    let read_fd = pcb.fds.insert(Arc::new(read_end))?;
-    let write_fd = match pcb.fds.insert(Arc::new(write_end)) {
+    let read_fd = pcb.fds.insert(Arc::new(read_end), close_on_exec)?;
+    let write_fd = match pcb.fds.insert(Arc::new(write_end), close_on_exec) {
         Ok(fd) => fd,
         Err(errno) => {
             let read_end = pcb.fds.remove(read_fd);
@@ -451,6 +547,25 @@ mod tests {
     use crate::user_program::syscall::MAP_SHARED;
 
     const PAGE: usize = PAGE_FRAME_SIZE;
+
+    #[test]
+    fn open_flags() {
+        assert_eq!(open_options(O_RDONLY), Ok(OpenOptions::READ));
+        assert_eq!(
+            open_options(O_RDWR | O_CLOEXEC),
+            Ok(OpenOptions::READ_WRITE)
+        );
+        assert_eq!(open_options(O_RDWR | O_CREAT), Ok(OpenOptions::CREATE));
+        let options = open_options(O_WRONLY | O_CREAT | O_EXCL | O_TRUNC | O_APPEND).unwrap();
+        assert_eq!((options.access.read, options.access.write), (false, true));
+        assert!(options.access.append && options.truncate);
+        assert_eq!(options.create, Create::New);
+        // Without `O_CREAT`, `O_EXCL` has no effect.
+        assert_eq!(open_options(O_EXCL), Ok(OpenOptions::READ));
+        for flags in [O_ACCMODE, O_CREAT | O_DIRECTORY, 0o4000, -1] {
+            assert_eq!(open_options(flags), Err(Errno::EINVAL), "{flags:#o}");
+        }
+    }
 
     #[test]
     fn mmap_needs_map_private_and_known_flags() {

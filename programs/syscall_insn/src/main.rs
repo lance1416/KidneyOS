@@ -12,8 +12,8 @@ use core::arch::{asm, global_asm};
 use core::ffi::c_char;
 use core::ptr::{addr_of, addr_of_mut};
 use kidneyos_syscalls::{
-    Errno, MAP_PRIVATE, O_CREATE, PROT_READ, PROT_WRITE, SEEK_SET, SYS_CLOSE, SYS_EXIT, SYS_GETPID,
-    SYS_LSEEK, SYS_MMAP, SYS_OPEN, SYS_READ, SYS_SPAWN, SYS_WAITPID, SYS_WRITE,
+    Errno, MAP_PRIVATE, O_CREAT, O_RDONLY, O_WRONLY, PROT_READ, PROT_WRITE, SEEK_SET, SYS_CLOSE,
+    SYS_EXIT, SYS_GETPID, SYS_LSEEK, SYS_MMAP, SYS_OPEN, SYS_READ, SYS_SPAWN, SYS_WAIT4, SYS_WRITE,
 };
 
 // `programs.mk` builds it first.
@@ -168,9 +168,9 @@ unsafe extern "C" {
 }
 
 /// Opens `path` with `flags`.
-fn open(path: *const c_char, flags: usize) -> isize {
+fn open(path: *const c_char, flags: i32) -> isize {
     // SAFETY: `path` is a NUL-terminated string.
-    unsafe { syscall3(SYS_OPEN, path as usize, flags, 0) }
+    unsafe { syscall3(SYS_OPEN, path as usize, int(flags), 0o666) }
 }
 
 /// Writes `data` to the file `fd`.
@@ -186,7 +186,7 @@ fn close(fd: isize) -> isize {
 
 /// Writes `data` to the new file `path`.
 fn create(path: *const c_char, data: &[u8]) -> bool {
-    let fd = open(path, O_CREATE);
+    let fd = open(path, O_CREAT | O_WRONLY);
     fd >= 0 && write(fd, data).cast_unsigned() == data.len() && close(fd) == 0
 }
 
@@ -219,7 +219,7 @@ extern "C" fn main() -> ! {
 
     // A read into a page that isn't mapped yet: the second page of a file
     // mapping.
-    let fd = open(DATA_PATH, 0);
+    let fd = open(DATA_PATH, O_RDONLY);
     check(12, fd >= 0);
     // SAFETY: The program uses no memory in this range.
     let map = unsafe {
@@ -271,7 +271,12 @@ extern "C" fn main() -> ! {
     check(20, child > 0);
     let mut status: i32 = 0;
     // SAFETY: `status` is writable.
-    let waited = unsafe { syscall3(SYS_WAITPID, fd_arg(child), (&raw mut status) as usize, 0) };
+    let waited = unsafe {
+        syscall(
+            SYS_WAIT4,
+            [fd_arg(child), (&raw mut status) as usize, 0, 0, 0, 0],
+        )
+    };
     check(
         21,
         waited == child && (status >> 8) & 0xff == CHILD_EXIT_CODE,

@@ -13,7 +13,7 @@ fn check(ok: bool, code: i32) {
     }
 }
 
-fn read(fd: i32, buf: &mut [u8]) -> i32 {
+fn read(fd: i32, buf: &mut [u8]) -> isize {
     kidneyos_syscalls::read(fd, buf.as_mut_ptr(), buf.len())
 }
 

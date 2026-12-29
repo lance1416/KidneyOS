@@ -6,7 +6,7 @@ pub mod syscalls;
 pub mod vsfs;
 
 use crate::drivers::input::terminal;
-use crate::fs::fs_manager::{FsLocation, Mode, OpenFile};
+use crate::fs::fs_manager::{FsLocation, OpenFile, OpenOptions};
 use crate::system::root_filesystem;
 use crate::user_program::syscall::Errno;
 use crate::vfs::{Error, Path, Result};
@@ -19,7 +19,9 @@ pub type FileDescriptor = i16;
 /// Reads the whole file at `path`, relative to `cwd`. Gives `ENOMEM` if it
 /// doesn't fit in kernel memory.
 pub fn read_file(cwd: FsLocation, path: &Path) -> core::result::Result<Vec<u8>, Errno> {
-    let file = root_filesystem().lock().open(cwd, path, Mode::ReadWrite)?;
+    let file = root_filesystem()
+        .lock()
+        .open(cwd, path, OpenOptions::READ)?;
     let data = read_all(&file);
     // Close the file even if the read failed.
     let closed = root_filesystem().lock().close(file);

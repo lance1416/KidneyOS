@@ -7,6 +7,7 @@ use super::thread_control_block::{ThreadControlBlock, ThreadCreateError};
 use super::thread_functions;
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::{Cwd, OpenFile};
+use crate::fs::put_file;
 use crate::system::{processes, root_filesystem, threads};
 use crate::user_program::args::ProgramArgs;
 use crate::user_program::elf::Elf;
@@ -97,7 +98,8 @@ fn release_unused(mut pcb: ProcessControlBlock) {
 }
 
 /// Starts the program at `path` with `args` as a child of the running process,
-/// with the same files and working directory. Returns the child's pid.
+/// with the same working directory, and the same files but those with
+/// `O_CLOEXEC`. Returns the child's pid.
 pub fn spawn(path: &str, args: &ProgramArgs) -> Result<Pid, Errno> {
     let me = process::current();
     let cwd = me.pcb.lock().cwd.clone();
@@ -105,14 +107,14 @@ pub fn spawn(path: &str, args: &ProgramArgs) -> Result<Pid, Errno> {
     let image = load_program(&data, args)?;
     drop(data);
     // `cwd` is still current: the process's only thread runs this.
-    let fds = me.pcb.lock().fds.duplicate();
+    let fds = me.pcb.lock().fds.inherit();
     let cwd = root_filesystem().lock().share_cwd(&cwd);
     start_user_process(image, me.pid, cwd, fds)
 }
 
 /// Replaces the program of the running process with the one at `path`, which
-/// gets `args`. The process keeps its pid, files and working directory. Returns
-/// only on failure.
+/// gets `args`. The process keeps its pid, its working directory, and its files
+/// but those with `O_CLOEXEC`. Returns only on failure.
 pub fn execve(path: String, args: ProgramArgs) -> Errno {
     let (entry, stack_pointer) = match replace_image(&path, &args) {
         Ok(start) => start,
@@ -155,6 +157,11 @@ fn replace_image(path: &str, args: &ProgramArgs) -> Result<(NonNull<u8>, NonNull
         root_filesystem()
             .lock()
             .update_file_refs(old_space.unmap_all());
+    }
+    let closed = me.pcb.lock().fds.take_close_on_exec();
+    for file in closed {
+        // The new program has started, so there is no one to give an error to.
+        let _ = put_file(file);
     }
     Ok((image.entry, image.stack_pointer))
 }

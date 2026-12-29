@@ -23,7 +23,7 @@ extern "C" fn main() -> ! {
     let error = kidneyos_syscalls::write(write, data.as_ptr(), data.len());
 
     if error < 0 {
-        kidneyos_syscalls::exit(error);
+        kidneyos_syscalls::exit(0x500);
     }
 
     let mut buf: [u8; 3] = [0, 0, 0];
@@ -31,7 +31,7 @@ extern "C" fn main() -> ! {
     let bytes = kidneyos_syscalls::read(read, buf.as_mut_ptr(), buf.len());
 
     if bytes != 3 {
-        kidneyos_syscalls::exit(bytes);
+        kidneyos_syscalls::exit(0x600);
     }
 
     if buf != [1, 2, 3] {
@@ -41,7 +41,7 @@ extern "C" fn main() -> ! {
     let bytes = kidneyos_syscalls::read(other_read, buf.as_mut_ptr(), buf.len());
 
     if bytes != 2 {
-        kidneyos_syscalls::exit(bytes);
+        kidneyos_syscalls::exit(0x700);
     }
 
     if buf[0] != 4 || buf[1] != 5 {
@@ -51,14 +51,14 @@ extern "C" fn main() -> ! {
     kidneyos_syscalls::close(read);
 
     // A read end is open.
-    if kidneyos_syscalls::write(write, data.as_ptr(), data.len()) == -i32::from(Errno::EPIPE) {
+    if kidneyos_syscalls::write(write, data.as_ptr(), data.len()) == Errno::EPIPE.to_result() {
         kidneyos_syscalls::exit(0x300);
     }
 
     kidneyos_syscalls::close(other_read);
 
     // No read end is open.
-    if kidneyos_syscalls::write(write, data.as_ptr(), data.len()) != -i32::from(Errno::EPIPE) {
+    if kidneyos_syscalls::write(write, data.as_ptr(), data.len()) != Errno::EPIPE.to_result() {
         kidneyos_syscalls::exit(0x400);
     }
 

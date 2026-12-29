@@ -4,7 +4,7 @@ use super::RootFileSystem;
 use super::mount::{FileSystemID, FsLocation};
 use crate::fs::pipe::{self, PipeReadEnd, PipeWriteEnd};
 use crate::mem::vma::{FileRefs, VMAInfo};
-use crate::vfs::{Error, FileInfo, OwnedPath, Result};
+use crate::vfs::{Error, FileInfo, Result};
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -16,28 +16,86 @@ pub enum SeekFrom {
     End,
 }
 
+/// What an open file allows.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct FileAccess {
+    pub read: bool,
+    pub write: bool,
+    /// Whether each write goes to the end of the file.
+    pub append: bool,
+}
+
+/// What [`RootFileSystem::open`] does if the file exists, or doesn't.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub enum Create {
+    /// The file must exist.
+    #[default]
+    Never,
+    /// Creates a regular file if there is none.
+    IfMissing,
+    /// Creates a regular file, and fails if `path` exists.
+    New,
+}
+
 /// How [`RootFileSystem::open`] opens a file.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub enum Mode {
-    /// Opens an existing file for reading and writing.
-    ReadWrite,
-    /// Opens a file for reading and writing, and creates it if it doesn't
-    /// exist.
-    CreateReadWrite,
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq)]
+pub struct OpenOptions {
+    pub access: FileAccess,
+    pub create: Create,
+    /// Whether to remove the contents.
+    pub truncate: bool,
+    /// Whether the file must be a directory.
+    pub directory: bool,
+}
+
+impl OpenOptions {
+    /// Opens a file or a directory for reading.
+    pub const READ: Self = Self {
+        access: FileAccess {
+            read: true,
+            write: false,
+            append: false,
+        },
+        create: Create::Never,
+        truncate: false,
+        directory: false,
+    };
+    /// Opens a file for reading and writing.
+    #[cfg(test)]
+    pub const READ_WRITE: Self = Self {
+        access: FileAccess {
+            read: true,
+            write: true,
+            append: false,
+        },
+        ..Self::READ
+    };
+    /// Opens a file for reading and writing, and creates it if it doesn't exist.
+    #[cfg(test)]
+    pub const CREATE: Self = Self {
+        create: Create::IfMissing,
+        ..Self::READ_WRITE
+    };
 }
 
 /// Identifies an open regular file or directory in the manager of its file
 /// system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct OpenFileId(pub(super) u64);
+pub struct OpenFileId(u64);
+
+impl OpenFileId {
+    /// A new id. `counter` is the number of ids so far.
+    pub(super) fn next(counter: &mut u64) -> Self {
+        *counter += 1;
+        Self(*counter)
+    }
+}
 
 /// The working directory of a process. It holds a reference to its inode, which
 /// [`RootFileSystem::release_cwd`] drops.
 #[derive(Clone, Debug)]
 pub struct Cwd {
     pub dir: FsLocation,
-    /// The absolute path to `dir`.
-    pub path: OwnedPath,
 }
 
 /// An open file description, which file descriptors refer to.
@@ -53,6 +111,7 @@ pub enum OpenFile {
         /// Changes only with the root file system lock held.
         offset: AtomicU64,
         is_dir: bool,
+        access: FileAccess,
     },
     /// The console: reads come from the keyboard, and writes go to the screen
     /// and the serial port.
@@ -89,10 +148,16 @@ impl Drop for OpenFile {
 }
 
 /// The parts of an open regular file. An error for a directory.
-fn regular_file(file: &OpenFile) -> Result<(FileSystemID, OpenFileId, &AtomicU64)> {
+fn regular_file(file: &OpenFile) -> Result<(FileSystemID, OpenFileId, &AtomicU64, FileAccess)> {
     match file {
         OpenFile::Regular { is_dir: true, .. } => Err(Error::IsDirectory),
-        OpenFile::Regular { fs, id, offset, .. } => Ok((*fs, *id, offset)),
+        OpenFile::Regular {
+            fs,
+            id,
+            offset,
+            access,
+            ..
+        } => Ok((*fs, *id, offset, *access)),
         _ => Err(Error::BadFd),
     }
 }
@@ -112,7 +177,10 @@ impl RootFileSystem {
     /// Reads from a regular file at its offset, and moves the offset. See
     /// [`crate::fs::read`] for any kind of file.
     pub fn read(&mut self, file: &OpenFile, buf: &mut [u8]) -> Result<usize> {
-        let (fs, id, offset) = regular_file(file)?;
+        let (fs, id, offset, access) = regular_file(file)?;
+        if !access.read {
+            return Err(Error::BadFd);
+        }
         let count = self
             .file_systems
             .get_mut(fs)
@@ -124,31 +192,42 @@ impl RootFileSystem {
     /// Writes to a regular file at its offset, and moves the offset. See
     /// [`crate::fs::write`] for any kind of file.
     pub fn write(&mut self, file: &OpenFile, buf: &[u8]) -> Result<usize> {
-        let (fs, id, offset) = regular_file(file)?;
-        let count = self
-            .file_systems
-            .get_mut(fs)
-            .write(id, offset.load(Ordering::Relaxed), buf)?;
-        offset.fetch_add(count as u64, Ordering::Relaxed);
+        let (fs, id, offset, access) = regular_file(file)?;
+        if !access.write {
+            return Err(Error::BadFd);
+        }
+        if buf.is_empty() {
+            // It changes neither the size nor the offset.
+            return Ok(0);
+        }
+        let fs = self.file_systems.get_mut(fs);
+        let start = if access.append {
+            fs.fstat(id)?.size
+        } else {
+            offset.load(Ordering::Relaxed)
+        };
+        let count = fs.write(id, start, buf)?;
+        offset.store(start + count as u64, Ordering::Relaxed);
         Ok(count)
     }
 
-    /// Moves the offset of `file`, and returns the new offset. A directory
-    /// allows only [`SeekFrom::Start`].
+    /// Moves the offset of `file`, and returns the new offset. A directory has no
+    /// [`SeekFrom::End`].
     pub fn lseek(&mut self, file: &OpenFile, whence: SeekFrom, offset: i64) -> Result<i64> {
         let OpenFile::Regular {
             fs,
             id,
             offset: file_offset,
             is_dir,
+            ..
         } = file
         else {
             return Err(Error::IllegalSeek);
         };
         let base = match whence {
             SeekFrom::Start => 0,
-            SeekFrom::Current | SeekFrom::End if *is_dir => return Err(Error::IsDirectory),
             SeekFrom::Current => file_offset.load(Ordering::Relaxed).cast_signed(),
+            SeekFrom::End if *is_dir => return Err(Error::InvalidArgument),
             SeekFrom::End => self
                 .file_systems
                 .get_mut(*fs)
@@ -177,6 +256,7 @@ impl RootFileSystem {
             id,
             offset,
             is_dir: true,
+            ..
         } = file
         else {
             return Err(Error::NotDirectory);
@@ -190,13 +270,15 @@ impl RootFileSystem {
         Ok(count)
     }
 
+    /// Sets the size of a regular file that is open for writing. The offset
+    /// doesn't move.
     pub fn ftruncate(&mut self, file: &OpenFile, size: u64) -> Result<()> {
-        let (fs, id, offset) = match regular_file(file) {
-            Err(Error::BadFd) => return Err(Error::InvalidArgument),
-            result => result?,
-        };
-        offset.fetch_min(size, Ordering::Relaxed);
-        self.file_systems.get_mut(fs).ftruncate(id, size)
+        match regular_file(file) {
+            Ok((fs, id, _, access)) if access.write => {
+                self.file_systems.get_mut(fs).ftruncate(id, size)
+            }
+            _ => Err(Error::InvalidArgument),
+        }
     }
 
     /// The file system and inode of an open regular file or directory.
@@ -211,7 +293,10 @@ impl RootFileSystem {
     /// a multiple of the page size. The mapping doesn't hold a reference to the
     /// file yet (see [`update_file_refs`](Self::update_file_refs)).
     pub fn file_mapping(&self, file: &OpenFile, offset: u64) -> Result<VMAInfo> {
-        let (fs, _, _) = regular_file(file).map_err(|_| Error::InvalidArgument)?;
+        let (fs, _, _, access) = regular_file(file).map_err(|_| Error::InvalidArgument)?;
+        if !access.read {
+            return Err(Error::AccessDenied);
+        }
         let (_, inode) = self.inode_of(file)?;
         Ok(VMAInfo::MMap { fs, inode, offset })
     }

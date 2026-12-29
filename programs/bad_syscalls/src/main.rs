@@ -10,12 +10,13 @@
 use core::ffi::c_void;
 use core::ptr::null_mut;
 use kidneyos_syscalls::defs::{
-    CLOCK_MONOTONIC, Dirent, Errno, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, O_CREATE, PROT_READ,
-    SEEK_CUR, SEEK_SET, Stat,
+    CLOCK_MONOTONIC, Dirent64, Errno, GRND_NONBLOCK, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, O_APPEND,
+    O_CLOEXEC, O_CREAT, O_DIRECTORY, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, PROT_READ, S_IFIFO,
+    S_IFMT, S_IFREG, SEEK_CUR, SEEK_SET, Stat,
 };
 use kidneyos_syscalls::{
-    Pid, Timespec, clock_gettime, close, dup, dup2, exit, fork, fstat, ftruncate, getdents, getpid,
-    getrandom, lseek, mmap, nanosleep, open, pipe, read, spawn, waitpid, write,
+    Pid, Timespec, clock_gettime, close, dup, dup2, dup3, exit, fork, fstat, ftruncate, getdents64,
+    getpid, getrandom, lseek, mmap, nanosleep, open, pipe, pipe2, read, spawn, waitpid, write,
 };
 
 /// The end of the user stack, above which nothing is mapped.
@@ -33,13 +34,10 @@ fn check(number: i32, passed: bool) {
 }
 
 /// Whether `result` is `-error`.
-fn is_error(result: i32, error: Errno) -> bool {
-    isize::try_from(result).is_ok_and(|result| result == error.to_result())
-}
-
-/// [`is_error`] for a 64-bit result.
-fn is_error64(result: i64, error: Errno) -> bool {
-    isize::try_from(result).is_ok_and(|result| result == error.to_result())
+fn is_error(result: impl TryInto<isize>, error: Errno) -> bool {
+    result
+        .try_into()
+        .is_ok_and(|result| result == error.to_result())
 }
 
 /// [`is_error`] for the result of `mmap`.
@@ -48,12 +46,14 @@ fn is_mmap_error(result: *mut c_void, error: Errno) -> bool {
 }
 
 fn check_getrandom() {
-    let mut buffer = [0i8; 16];
-    let start = buffer.as_mut_ptr();
+    let mut buffer = [0u8; 16];
+    let start = buffer.as_mut_ptr().cast::<c_void>();
     // The range starts in the stack and ends past it.
     let too_long = STACK_TOP - start as usize + 16;
     check(1, is_error(getrandom(start, too_long, 0), Errno::EFAULT));
-    check(2, getrandom(start, buffer.len(), 0) == 16);
+    check(2, getrandom(start, buffer.len(), GRND_NONBLOCK) == 16);
+    // An unknown flag.
+    check(86, is_error(getrandom(start, 16, 8), Errno::EINVAL));
 }
 
 fn check_unimplemented() {
@@ -72,21 +72,20 @@ fn check_nanosleep() {
         80,
         is_error(nanosleep(core::ptr::null(), null_mut()), Errno::EFAULT),
     );
-    let monotonic = i32::try_from(CLOCK_MONOTONIC).unwrap_or(-1);
     let (mut start, mut end) = (Timespec::default(), Timespec::default());
     let duration = Timespec {
         tv_sec: 0,
         tv_nsec: 30_000_000,
     };
-    check(81, clock_gettime(monotonic, &raw mut start) == 0);
+    check(81, clock_gettime(CLOCK_MONOTONIC, &raw mut start) == 0);
     check(82, nanosleep(&raw const duration, null_mut()) == 0);
-    check(83, clock_gettime(monotonic, &raw mut end) == 0);
+    check(83, clock_gettime(CLOCK_MONOTONIC, &raw mut end) == 0);
     let slept = (end.tv_sec - start.tv_sec) * 1_000_000_000 + end.tv_nsec - start.tv_nsec;
     check(84, slept >= duration.tv_nsec);
 }
 
 fn check_mmap() {
-    let fd = open(c"/bad_syscalls".as_ptr(), O_CREATE);
+    let fd = open(c"/bad_syscalls".as_ptr(), O_CREAT | O_RDWR, 0o666);
     check(5, fd >= 0);
     let fixed = MAP_PRIVATE | MAP_FIXED;
     for (number, addr) in [
@@ -145,20 +144,23 @@ fn check_mmap() {
     check(9, close(fd) == 0);
 }
 
-fn check_getdents() {
-    let fd = open(c"/".as_ptr(), 0);
+fn check_getdents64() {
+    let fd = open(c"/".as_ptr(), O_RDONLY, 0);
     check(10, fd >= 0);
     let mut buffer = DirentBuffer([0; 256]);
     let size = buffer.0.len() - 1;
     #[expect(clippy::cast_ptr_alignment, reason = "misaligned on purpose")]
-    let misaligned = buffer.0.as_mut_ptr().wrapping_add(1).cast::<Dirent>();
-    check(11, is_error(getdents(fd, misaligned, size), Errno::EINVAL));
+    let misaligned = buffer.0.as_mut_ptr().wrapping_add(1).cast::<Dirent64>();
+    check(
+        11,
+        is_error(getdents64(fd, misaligned, size), Errno::EINVAL),
+    );
     // Aligned, but in the kernel's half.
-    let kernel = 0xFFFF_8000_0000_0000_usize as *mut Dirent;
-    check(35, is_error(getdents(fd, kernel, size), Errno::EFAULT));
+    let kernel = 0xFFFF_8000_0000_0000_usize as *mut Dirent64;
+    check(35, is_error(getdents64(fd, kernel, size), Errno::EFAULT));
     // Too small for one entry.
-    let aligned = (&raw mut buffer).cast::<Dirent>();
-    check(61, is_error(getdents(fd, aligned, 8), Errno::EINVAL));
+    let aligned = (&raw mut buffer).cast::<Dirent64>();
+    check(61, is_error(getdents64(fd, aligned, 8), Errno::EINVAL));
     check(12, close(fd) == 0);
 }
 
@@ -213,12 +215,11 @@ fn check_clock_gettime() {
         25,
         is_error(clock_gettime(99, &raw mut time), Errno::EINVAL),
     );
-    let monotonic = i32::try_from(CLOCK_MONOTONIC).unwrap_or(-1);
     check(
         26,
-        is_error(clock_gettime(monotonic, null_mut()), Errno::EFAULT),
+        is_error(clock_gettime(CLOCK_MONOTONIC, null_mut()), Errno::EFAULT),
     );
-    check(27, clock_gettime(monotonic, &raw mut time) == 0);
+    check(27, clock_gettime(CLOCK_MONOTONIC, &raw mut time) == 0);
 }
 
 fn check_dup2_bounds() {
@@ -229,7 +230,7 @@ fn check_dup2_bounds() {
 }
 
 fn check_zero_length() {
-    let fd = open(c"/bad_syscalls".as_ptr(), 0);
+    let fd = open(c"/bad_syscalls".as_ptr(), O_RDWR, 0);
     check(36, fd >= 0);
     // A null buffer is valid for zero bytes, but not for one.
     check(37, read(fd, null_mut(), 0) == 0);
@@ -241,7 +242,7 @@ fn check_zero_length() {
 }
 
 fn check_lseek_ftruncate() {
-    let fd = open(c"/bad_syscalls".as_ptr(), 0);
+    let fd = open(c"/bad_syscalls".as_ptr(), O_RDWR, 0);
     check(43, fd >= 0);
     check(44, ftruncate(fd, 0) == 0);
     check(45, write(fd, b"0123456789".as_ptr(), 10) == 10);
@@ -252,27 +253,50 @@ fn check_lseek_ftruncate() {
     check(48, lseek(fd, 1 << 40, SEEK_SET) == 1 << 40);
     check(49, lseek(fd, 2, SEEK_SET) == 2);
     // An invalid whence, and offsets that are negative or overflow.
-    check(50, is_error64(lseek(fd, 0, 99), Errno::EINVAL));
-    check(51, is_error64(lseek(fd, -1, SEEK_SET), Errno::EINVAL));
-    check(52, is_error64(lseek(fd, -3, SEEK_CUR), Errno::EINVAL));
-    check(53, is_error64(lseek(fd, i64::MAX, SEEK_CUR), Errno::EINVAL));
+    check(50, is_error(lseek(fd, 0, 99), Errno::EINVAL));
+    check(51, is_error(lseek(fd, -1, SEEK_SET), Errno::EINVAL));
+    check(52, is_error(lseek(fd, -3, SEEK_CUR), Errno::EINVAL));
+    check(53, is_error(lseek(fd, i64::MAX, SEEK_CUR), Errno::EINVAL));
     // The failed calls did not move the offset.
     check(54, lseek(fd, 0, SEEK_CUR) == 2);
 
-    // The size doesn't fit in an `off_t`.
-    check(55, is_error(ftruncate(fd, u64::MAX), Errno::EINVAL));
-    check(56, is_error(ftruncate(fd, 1 << 63), Errno::EINVAL));
+    // A negative size.
+    check(55, is_error(ftruncate(fd, -1), Errno::EINVAL));
+    check(56, is_error(ftruncate(fd, i64::MIN), Errno::EINVAL));
     check(57, ftruncate(fd, 3) == 0);
-    let mut stat = Stat {
-        inode: 0,
-        nlink: 0,
-        size: 0,
-        r#type: 0,
-        _padding: [0; 7],
-    };
-    check(58, fstat(fd, &raw mut stat) == 0 && stat.size == 3);
+    let mut stat = Stat::default();
+    check(58, fstat(fd, &raw mut stat) == 0 && stat.st_size == 3);
+    check(87, stat.st_mode & S_IFMT == S_IFREG);
     check(59, is_error(fstat(fd, null_mut()), Errno::EFAULT));
     check(60, close(fd) == 0);
+}
+
+/// The access mode, `O_APPEND`, close-on-exec and `fstat` of a pipe.
+fn check_open_flags() {
+    let path = c"/bad_syscalls".as_ptr();
+    let mut byte = 0u8;
+    let fd = open(path, O_RDONLY, 0);
+    check(88, is_error(write(fd, b"x".as_ptr(), 1), Errno::EBADF));
+    check(89, close(fd) == 0);
+    let fd = open(path, O_WRONLY | O_TRUNC | O_APPEND, 0);
+    check(90, is_error(read(fd, &raw mut byte, 1), Errno::EBADF));
+    check(91, write(fd, b"ab".as_ptr(), 2) == 2);
+    check(92, lseek(fd, 0, SEEK_SET) == 0);
+    check(93, write(fd, b"c".as_ptr(), 1) == 1);
+    check(94, lseek(fd, 0, SEEK_CUR) == 3 && close(fd) == 0);
+    // An unknown flag, and a file that is not a directory.
+    check(95, is_error(open(path, 0o4000, 0), Errno::EINVAL));
+    check(96, is_error(open(path, O_DIRECTORY, 0), Errno::ENOTDIR));
+
+    let mut fds = [0; 2];
+    check(97, is_error(pipe2(fds.as_mut_ptr(), 1), Errno::EINVAL));
+    check(98, pipe2(fds.as_mut_ptr(), O_CLOEXEC) == 0);
+    let mut stat = Stat::default();
+    check(99, fstat(fds[0], &raw mut stat) == 0);
+    check(100, stat.st_mode & S_IFMT == S_IFIFO);
+    check(101, is_error(dup3(fds[0], fds[0], 0), Errno::EINVAL));
+    check(102, dup3(fds[0], fds[1], O_CLOEXEC) == fds[1]);
+    check(103, close(fds[0]) == 0 && close(fds[1]) == 0);
 }
 
 /// `spawn` with a bad path fails and starts no child.
@@ -302,13 +326,14 @@ extern "C" fn main() -> ! {
     check_unimplemented();
     check_nanosleep();
     check_mmap();
-    check_getdents();
+    check_getdents64();
     check_dup2();
     check_waitpid();
     check_clock_gettime();
     check_dup2_bounds();
     check_zero_length();
     check_lseek_ftruncate();
+    check_open_flags();
     check_spawn();
 
     exit(0);

@@ -7,7 +7,9 @@
 
 use core::ffi::c_char;
 use core::ptr::null;
-use kidneyos_syscalls::{Errno, O_CREATE, close, execve, exit, open, spawn, waitpid, write};
+use kidneyos_syscalls::{
+    Errno, O_CREAT, O_WRONLY, close, execve, exit, open, spawn, waitpid, write,
+};
 
 // `programs.mk` builds it first.
 const CHILD_PROGRAM: &[u8] = include_bytes!("../../../build/programs/bin/args_child");
@@ -57,8 +59,8 @@ extern "C" fn main(argc: usize, argv: *const *const c_char, envp: *const *const 
         check(3, (*argv.add(1)).is_null() && (*envp).is_null());
     }
 
-    let fd = open(CHILD_PATH, O_CREATE);
-    let size = i32::try_from(CHILD_PROGRAM.len());
+    let fd = open(CHILD_PATH, O_CREAT | O_WRONLY, 0o666);
+    let size = isize::try_from(CHILD_PROGRAM.len());
     check(
         4,
         size == Ok(write(fd, CHILD_PROGRAM.as_ptr(), CHILD_PROGRAM.len())),

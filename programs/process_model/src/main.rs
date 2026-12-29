@@ -13,7 +13,7 @@
 //! failed.
 
 use core::ffi::c_char;
-use kidneyos_syscalls::{Errno, O_CREATE, WNOHANG};
+use kidneyos_syscalls::{Errno, O_CLOEXEC, O_CREAT, O_WRONLY, WNOHANG};
 
 // `programs.mk` builds it first.
 const CHILD_PROGRAM: &[u8] =
@@ -69,14 +69,14 @@ fn check(number: i32, ok: bool) {
 
 /// Writes `data` to the new file `path`.
 fn create(path: *const c_char, data: &[u8]) -> bool {
-    let fd = kidneyos_syscalls::open(path, O_CREATE);
+    let fd = kidneyos_syscalls::open(path, O_CREAT | O_WRONLY, 0o666);
     let written = kidneyos_syscalls::write(fd, data.as_ptr(), data.len());
     fd >= 0 && kidneyos_syscalls::close(fd) == 0 && usize::try_from(written) == Ok(data.len())
 }
 
 /// Sets the mode of the next child (see `process_child`).
 fn set_mode(mode: u8) {
-    let fd = kidneyos_syscalls::open(MODE_PATH, 0);
+    let fd = kidneyos_syscalls::open(MODE_PATH, O_WRONLY, 0);
     let written = kidneyos_syscalls::write(fd, &raw const mode, 1);
     check(
         90,
@@ -120,9 +120,11 @@ extern "C" fn main() -> ! {
     let mut fds = [0; 2];
     check(10, kidneyos_syscalls::pipe(fds.as_mut_ptr()) == 0);
     check(11, kidneyos_syscalls::dup2(fds[1], 9) == 9);
+    check(29, kidneyos_syscalls::dup3(fds[1], 10, O_CLOEXEC) == 10);
     check(12, kidneyos_syscalls::close(fds[1]) == 0);
     let child = spawn(b'p');
     check(13, kidneyos_syscalls::close(9) == 0);
+    check(30, kidneyos_syscalls::close(10) == 0);
     let mut data = [0; 8];
     let mut got = 0;
     loop {

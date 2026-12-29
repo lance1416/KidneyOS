@@ -37,7 +37,7 @@ The root file system is a TempFS. FAT and VSFS read a
 registers the block devices after the first programs start, so `mount` can
 give `ENODEV` early in a boot.
 
-`mount` needs an empty directory as its target. `unmount` gives `EBUSY` while
+`mount` needs an empty directory as its target. `umount` gives `EBUSY` while
 a process uses the file system.
 
 ## Adding a file system
@@ -69,10 +69,12 @@ its files and directories.
 | Open files of one process | 1024 |
 | Contents of a pipe | 64 KiB. Writes of up to 4096 bytes are atomic. |
 
+A new file, directory, link or pipe buffer must leave the kernel's
+[reserve of frames](./memory.md#the-kernels-reserve). Otherwise, the call gives `ENOSPC`, or
+`ENOMEM` for a pipe.
+
 ## Differences from Linux
 
-| Call | KidneyOS | Linux |
-| --- | --- | --- |
-| `rename` of a directory | Fails with `EPERM`. | Moves the directory. |
-| `rename` to an existing name | Fails with `EEXIST`, unless both names are the same file. | Replaces the destination. |
-| `open` with `O_CREATE` of a symbolic link whose target doesn't exist | Fails with `EEXIST`. | Creates the target. |
+- There are no permissions, owners or file times.
+- `rename` of a directory, or to an existing name, needs
+  `SimpleFileSystem::rename`. Without it, the call gives `EPERM`.

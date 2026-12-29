@@ -15,7 +15,7 @@ endif
 include $(PROJECT_DIR)/syscalls.mk
 
 # The Rust programs use SYSCALL_INSN (see syscalls.mk) too.
-PROGRAMS_FEATURES := $(if $(filter syscall,$(SYSCALL_INSN)),--features kidneyos-syscalls/syscall-insn)
+PROGRAMS_FEATURES := $(if $(filter int,$(SYSCALL_INSN)),--features kidneyos-syscalls/int80)
 
 # $(call cargo-deps,FILE.d): the prerequisites in the cargo dep-info file FILE.d
 # that exist. A deleted source file stays in FILE.d until the next build.

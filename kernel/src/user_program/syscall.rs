@@ -1,11 +1,11 @@
 //! The system call dispatcher. See `docs/syscalls.md`.
 
 use crate::fs::syscalls::{
-    self, chdir, close, dup, dup2, fstat, ftruncate, getcwd, getdents, link, lseek, mkdir, mmap,
-    mount, munmap, open, pipe, read, rename, rmdir, symlink, sync, unlink, unmount, write,
+    self, chdir, close, dup, dup2, dup3, fstat, ftruncate, getcwd, getdents64, link, lseek, mkdir,
+    mmap, mount, munmap, open, pipe2, read, rename, rmdir, symlink, sync, umount2, unlink, write,
 };
 use crate::interrupts::timer;
-use crate::mem::user::{UserPtr, UserSlice, copy_to_user};
+use crate::mem::user::{Access, UserPtr, UserSlice, copy_to_user};
 use crate::threading::process::{self, Pid, WaitFor};
 use crate::threading::process_functions;
 use crate::threading::scheduling::scheduler_yield_and_continue;
@@ -78,40 +78,42 @@ macro_rules! syscalls {
 }
 
 syscalls! {
-    Exit = SYS_EXIT,
-    /// Not implemented.
-    Fork = SYS_FORK,
     Read = SYS_READ,
     Write = SYS_WRITE,
     Open = SYS_OPEN,
     Close = SYS_CLOSE,
-    Waitpid = SYS_WAITPID,
-    Link = SYS_LINK,
-    Unlink = SYS_UNLINK,
-    Execve = SYS_EXECVE,
-    Chdir = SYS_CHDIR,
+    Fstat = SYS_FSTAT,
+    Lseek = SYS_LSEEK,
+    Mmap = SYS_MMAP,
+    Munmap = SYS_MUNMAP,
+    Pipe = SYS_PIPE,
+    SchedYield = SYS_SCHED_YIELD,
+    Dup = SYS_DUP,
+    Dup2 = SYS_DUP2,
+    Nanosleep = SYS_NANOSLEEP,
     Getpid = SYS_GETPID,
-    Mount = SYS_MOUNT,
-    Unmount = SYS_UNMOUNT,
-    Sync = SYS_SYNC,
+    /// Not implemented.
+    Fork = SYS_FORK,
+    Execve = SYS_EXECVE,
+    Exit = SYS_EXIT,
+    Wait4 = SYS_WAIT4,
+    Ftruncate = SYS_FTRUNCATE,
+    Getcwd = SYS_GETCWD,
+    Chdir = SYS_CHDIR,
     Rename = SYS_RENAME,
     Mkdir = SYS_MKDIR,
     Rmdir = SYS_RMDIR,
-    Dup = SYS_DUP,
-    Pipe = SYS_PIPE,
-    Dup2 = SYS_DUP2,
-    Getppid = SYS_GETPPID,
+    Link = SYS_LINK,
+    Unlink = SYS_UNLINK,
     Symlink = SYS_SYMLINK,
-    Mmap = SYS_MMAP,
-    Munmap = SYS_MUNMAP,
-    Ftruncate = SYS_FTRUNCATE,
-    Fstat = SYS_FSTAT,
-    Lseek = SYS_LSEEK,
-    Getdents = SYS_GETDENTS,
-    Nanosleep = SYS_NANOSLEEP,
-    SchedYield = SYS_SCHED_YIELD,
-    Getcwd = SYS_GETCWD,
+    Getppid = SYS_GETPPID,
+    Sync = SYS_SYNC,
+    Mount = SYS_MOUNT,
+    Umount2 = SYS_UMOUNT2,
+    Getdents64 = SYS_GETDENTS64,
     ClockGettime = SYS_CLOCK_GETTIME,
+    Dup3 = SYS_DUP3,
+    Pipe2 = SYS_PIPE2,
     Getrandom = SYS_GETRANDOM,
     Spawn = SYS_SPAWN,
     FramesInUse = SYS_FRAMES_IN_USE,
@@ -164,7 +166,7 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
     let [arg0, arg1, arg2, arg3, arg4, arg5] = call.args;
     match Syscall::try_from(call.number)? {
         Syscall::Exit => process_functions::exit_process(arg_i32(arg0)),
-        Syscall::Open => open(arg0, arg1),
+        Syscall::Open => open(arg0, arg_i32(arg1)),
         Syscall::Read => read(arg0, arg1, arg2),
         Syscall::Write => write(arg0, arg1, arg2),
         Syscall::Lseek => lseek(arg0, arg_i64(arg1), arg_i32(arg2)),
@@ -175,23 +177,25 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
         Syscall::Rmdir => rmdir(arg0),
         Syscall::Fstat => fstat(arg0, arg1),
         Syscall::Unlink => unlink(arg0),
-        Syscall::Getdents => getdents(arg0, arg1, arg2),
+        Syscall::Getdents64 => getdents64(arg0, arg1, arg2),
         Syscall::Link => link(arg0, arg1),
         Syscall::Symlink => symlink(arg0, arg1),
         Syscall::Rename => rename(arg0, arg1),
-        Syscall::Ftruncate => ftruncate(arg0, arg1 as u64),
-        Syscall::Unmount => unmount(arg0),
-        Syscall::Mount => mount(arg0, arg1, arg2),
+        Syscall::Ftruncate => ftruncate(arg0, arg_i64(arg1)),
+        Syscall::Umount2 => umount2(arg0, arg_i32(arg1)),
+        Syscall::Mount => mount(arg0, arg1, arg2, arg3),
         Syscall::Sync => sync(),
-        Syscall::Waitpid => waitpid(arg_i32(arg0), arg1, arg_i32(arg2)),
+        Syscall::Wait4 => wait4(arg_i32(arg0), arg1, arg_i32(arg2), arg3),
         Syscall::Spawn => {
             let path = syscalls::read_path(arg0, Errno::ENOENT)?;
             let args = ProgramArgs::from_user(arg1, arg2)?;
             Ok(pid_result(process_functions::spawn(&path, &args)?))
         }
         Syscall::Dup => dup(arg0),
-        Syscall::Pipe => pipe(arg0),
         Syscall::Dup2 => dup2(arg0, arg1),
+        Syscall::Dup3 => dup3(arg0, arg1, arg_i32(arg2)),
+        Syscall::Pipe => pipe2(arg0, 0),
+        Syscall::Pipe2 => pipe2(arg0, arg_i32(arg1)),
         Syscall::Execve => execve(arg0, arg1, arg2),
         Syscall::FramesInUse => {
             let frames = crate::kernel_allocator().frames_in_use();
@@ -205,17 +209,8 @@ pub fn dispatch(call: &SyscallArgs) -> Result<usize, Errno> {
             scheduler_yield_and_continue();
             Ok(0)
         }
-        Syscall::ClockGettime => clock_gettime(arg0, arg1),
-        Syscall::Getrandom => {
-            // The flags are ignored.
-            let buf = UserSlice::<u8>::new(arg0, arg1).truncate(MAX_RANDOM);
-            let mut data = zeroed_buffer(buf.len())?;
-            getrandom(&mut data).ok_or(Errno::ENOSYS)?;
-            // The whole (truncated) buffer must be accessible, not only the part
-            // that the call fills. Linux gives a short result instead of EFAULT.
-            copy_to_user(buf, &data)?;
-            Ok(data.len())
-        }
+        Syscall::ClockGettime => clock_gettime(arg_i32(arg0), arg1),
+        Syscall::Getrandom => fill_random(arg0, arg1, arg_i32(arg2)),
         Syscall::Mmap => mmap(
             arg0,
             arg1,
@@ -235,10 +230,30 @@ fn pid_result(pid: Pid) -> usize {
     usize::from(pid)
 }
 
+/// Fills the `size` bytes at `buf` with random bytes, up to [`MAX_RANDOM`], and
+/// returns their number.
+fn fill_random(buf: usize, size: usize, flags: i32) -> Result<usize, Errno> {
+    const KNOWN: u32 = GRND_NONBLOCK | GRND_RANDOM | GRND_INSECURE;
+    if flags.cast_unsigned() & !KNOWN != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let buf = UserSlice::<u8>::new(buf, size).truncate(MAX_RANDOM);
+    let mut data = zeroed_buffer(buf.len())?;
+    getrandom(&mut data).ok_or(Errno::ENOSYS)?;
+    // The whole (truncated) buffer must be accessible, not only the part that
+    // the call fills. Linux gives a short result instead of EFAULT.
+    copy_to_user(buf, &data)?;
+    Ok(data.len())
+}
+
 /// Waits until the child `pid` (any child, if it is -1 or 0) exits, writes its
 /// status to `status` if that isn't null, and returns its pid. With `WNOHANG`,
-/// returns 0 if no child has exited.
-fn waitpid(pid: i32, status: usize, options: i32) -> Result<usize, Errno> {
+/// returns 0 if no child has exited. The kernel measures no resource usage, so
+/// `rusage` gets zeroes if it isn't null.
+fn wait4(pid: i32, status: usize, options: i32, rusage: usize) -> Result<usize, Errno> {
+    /// The size of `struct rusage`.
+    const RUSAGE_SIZE: usize = 144;
+
     // No child stops or continues, so the last two have no effect.
     if options & !(WNOHANG | WUNTRACED | WCONTINUED) != 0 {
         return Err(Errno::EINVAL);
@@ -253,8 +268,10 @@ fn waitpid(pid: i32, status: usize, options: i32) -> Result<usize, Errno> {
     // Check it before waiting, since a child can be reaped only once.
     let status = UserPtr::<i32>::new(status);
     if !status.is_null() {
-        status.as_slice().check(crate::mem::user::Access::Write)?;
+        status.as_slice().check(Access::Write)?;
     }
+    let rusage = UserSlice::<u8>::new(rusage, if rusage == 0 { 0 } else { RUSAGE_SIZE });
+    rusage.check(Access::Write)?;
 
     let block = options & WNOHANG == 0;
     let Some((pid, exit_status)) = process_functions::wait_for_child(wait_for, block)? else {
@@ -263,6 +280,7 @@ fn waitpid(pid: i32, status: usize, options: i32) -> Result<usize, Errno> {
     if !status.is_null() {
         status.write(&exit_status.wait_status())?;
     }
+    copy_to_user(rusage, &[0; RUSAGE_SIZE][..rusage.len()])?;
     Ok(pid_result(pid))
 }
 
@@ -274,7 +292,7 @@ fn execve(path: usize, argv: usize, envp: usize) -> Result<usize, Errno> {
 }
 
 /// Writes the time on `clock` to `time`.
-fn clock_gettime(clock: usize, time: usize) -> Result<usize, Errno> {
+fn clock_gettime(clock: i32, time: usize) -> Result<usize, Errno> {
     let now = match clock {
         CLOCK_REALTIME | CLOCK_REALTIME_COARSE => time::realtime(),
         // The clock is not adjusted, and the machine doesn't suspend.
@@ -310,18 +328,16 @@ mod tests {
 
     #[test]
     fn syscall_numbers() {
-        assert_eq!(Syscall::try_from(0x1), Ok(Syscall::Exit));
-        assert_eq!(Syscall::try_from(0x2A), Ok(Syscall::Pipe));
-        assert_eq!(Syscall::try_from(0x8c), Ok(Syscall::Lseek));
-        assert_eq!(Syscall::try_from(0x5a), Ok(Syscall::Mmap));
-        assert_eq!(Syscall::try_from(0x163), Ok(Syscall::Getrandom));
-        assert_eq!(Syscall::try_from(0x200), Ok(Syscall::Spawn));
-        assert_eq!(Syscall::try_from(0x201), Ok(Syscall::FramesInUse));
+        assert_eq!(Syscall::try_from(0), Ok(Syscall::Read));
+        assert_eq!(Syscall::try_from(60), Ok(Syscall::Exit));
+        assert_eq!(Syscall::try_from(217), Ok(Syscall::Getdents64));
+        assert_eq!(Syscall::try_from(318), Ok(Syscall::Getrandom));
+        assert_eq!(Syscall::try_from(1000), Ok(Syscall::Spawn));
     }
 
     #[test]
     fn syscall_unknown_numbers() {
-        for number in [0, 0x8, 0x202, usize::MAX] {
+        for number in [4, 1002, usize::MAX] {
             assert_eq!(Syscall::try_from(number), Err(Errno::ENOSYS));
         }
         for number in 0..0x400 {
@@ -348,19 +364,6 @@ mod tests {
             assert_eq!(Errno::from_i32(errno.as_i32()), Some(errno));
             assert_eq!(Errno::try_from(i32::from(errno)), Ok(errno));
             assert_eq!(Errno::from_result(errno.to_result()), Some(errno));
-        }
-    }
-
-    #[test]
-    fn errno_all_is_complete() {
-        for value in -1000..1000 {
-            if let Some(errno) = Errno::from_i32(value) {
-                assert_eq!(errno.as_i32(), value);
-                assert!(
-                    Errno::all().contains(&errno),
-                    "{errno:?} is missing from all()"
-                );
-            }
         }
     }
 

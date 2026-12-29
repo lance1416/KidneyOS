@@ -22,7 +22,7 @@
 
 use core::arch::asm;
 use core::ffi::c_char;
-use kidneyos_syscalls::{Errno, O_CREATE};
+use kidneyos_syscalls::{Errno, O_CREAT, O_RDONLY, O_RDWR};
 
 const MODE_PATH: *const c_char = c"/child_mode".as_ptr();
 const EXEC_PID_PATH: *const c_char = c"/exec_pid".as_ptr();
@@ -33,12 +33,7 @@ kidneyos_syscalls::entry_point!(main);
 
 /// Opens the file `path`, and creates it if it doesn't exist.
 fn open_or_create(path: *const c_char) -> i32 {
-    let fd = kidneyos_syscalls::open(path, 0);
-    if fd >= 0 {
-        fd
-    } else {
-        kidneyos_syscalls::open(path, O_CREATE)
-    }
+    kidneyos_syscalls::open(path, O_CREAT | O_RDWR, 0o666)
 }
 
 /// Writes `data` at the start of the file `path`.
@@ -50,7 +45,7 @@ fn put(path: *const c_char, data: &[u8]) -> bool {
 
 /// Reads the start of the file `path` into `data`.
 fn get(path: *const c_char, data: &mut [u8]) -> bool {
-    let fd = kidneyos_syscalls::open(path, 0);
+    let fd = kidneyos_syscalls::open(path, O_RDONLY, 0);
     let read = kidneyos_syscalls::read(fd, data.as_mut_ptr(), data.len());
     fd >= 0 && kidneyos_syscalls::close(fd) == 0 && usize::try_from(read) == Ok(data.len())
 }
@@ -94,6 +89,11 @@ extern "C" fn main() -> ! {
         }
         b'p' => {
             exit_if(kidneyos_syscalls::write(9, b"hi".as_ptr(), 2) != 2, 103);
+            // The parent's descriptor 10 is close-on-exec.
+            exit_if(
+                kidneyos_syscalls::close(10) != -i32::from(Errno::EBADF),
+                113,
+            );
             exit_if(open_or_create(FILE_PATH) < 0, 104);
             kidneyos_syscalls::exit(7);
         }

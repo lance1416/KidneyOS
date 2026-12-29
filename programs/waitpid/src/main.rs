@@ -5,7 +5,7 @@
 //! pid and its exit code.
 
 use core::ffi::c_char;
-use kidneyos_syscalls::O_CREATE;
+use kidneyos_syscalls::{O_CREAT, O_WRONLY};
 
 /// The exit code in a `waitpid` status, like POSIX `WEXITSTATUS`.
 fn wexitstatus(status: i32) -> i32 {
@@ -31,7 +31,7 @@ fn spawn_program(path: *const c_char) -> i32 {
 }
 
 extern "C" fn main() -> ! {
-    let fd = kidneyos_syscalls::open(CHILD_PATH, O_CREATE);
+    let fd = kidneyos_syscalls::open(CHILD_PATH, O_CREAT | O_WRONLY, 0o666);
     if fd < 0 {
         kidneyos_syscalls::exit(0x300);
     }

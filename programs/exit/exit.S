@@ -4,9 +4,9 @@
 .global _start
 _start:
         xchg bx, bx # a Bochs magic breakpoint
-        mov eax, 0x1 # exit
+        mov eax, 60 # exit
         xor edi, edi
-        int 0x80
+        syscall
 
         # `exit` doesn't return.
 loop:

@@ -56,7 +56,7 @@ Pass these variables to `make`, for example
 | `KIDNEYOS_INIT=<name>,...` | Chooses the user programs that the kernel starts. The default is `pipes`. |
 | `KIDNEYOS_TRACE_SYSCALLS=1` | Logs each system call with its arguments and its result. |
 | `KIDNEYOS_TEST=<name>` | Builds a [boot-time test](./testing.md#boot-time-tests). |
-| `SYSCALL_INSN=syscall` | Builds the user programs with the [`syscall` instruction](./syscalls.md#choosing-the-instruction). The default is `int`. |
+| `SYSCALL_INSN=int` | Builds the user programs with [`int 0x80`](./syscalls.md#choosing-the-instruction). The default is `syscall`. |
 | `QEMU_DEBUG=<items>` | Logs QEMU events, for example `int,cpu_reset`. `qemu-system-x86_64 -d help` lists the items. |
 | `BOCHS_DISPLAY=<library>` | Chooses the display library of Bochs. |
 

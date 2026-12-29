@@ -1,6 +1,6 @@
 //! The numbers, constants, types and errors of the system calls.
 
-/// Information about a file, for `fstat`.
+/// Information about a file, for `fstat`: `struct stat` of x86_64 Linux.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
@@ -13,28 +13,45 @@
     )
 )]
 pub struct Stat {
-    pub inode: u32,
-    pub nlink: u32,
-    pub size: u64,
-    /// The type of the file (`S_*`).
-    pub r#type: u8,
+    /// The file system of the file.
+    pub st_dev: u64,
+    pub st_ino: u64,
+    /// The number of hard links.
+    pub st_nlink: u64,
+    /// The type (`S_IF*`) and the permissions of the file.
+    pub st_mode: u32,
+    pub st_uid: u32,
+    pub st_gid: u32,
     /// Always zero.
-    pub _padding: [u8; 7],
+    pub __pad0: u32,
+    /// The device, for a device file.
+    pub st_rdev: u64,
+    /// The size in bytes.
+    pub st_size: i64,
+    pub st_blksize: i64,
+    /// The size in blocks of 512 bytes.
+    pub st_blocks: i64,
+    /// KidneyOS keeps no file times: they are zero.
+    pub st_atim: Timespec,
+    pub st_mtim: Timespec,
+    pub st_ctim: Timespec,
+    /// Always zero.
+    pub __unused: [i64; 3],
 }
 
-/// A directory entry, for `getdents`.
+/// A directory entry, for `getdents64`: `struct linux_dirent64` of Linux.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct Dirent {
+pub struct Dirent64 {
+    pub d_ino: u64,
     /// The offset of the next entry, for `lseek` with `SEEK_SET`.
-    pub offset: i64,
-    pub inode: u32,
+    pub d_off: i64,
     /// The size of this entry in bytes, with its name.
-    pub reclen: u16,
-    /// The type of the file (`S_*`).
-    pub r#type: u8,
+    pub d_reclen: u16,
+    /// The type of the file (`DT_*`).
+    pub d_type: u8,
     /// The file name, which ends with a NUL byte.
-    pub name: [u8; 0],
+    pub d_name: [u8; 0],
 }
 
 /// A time, for `clock_gettime` and `nanosleep`.
@@ -57,24 +74,42 @@ pub struct Timespec {
 // The layouts are part of the ABI.
 const _: () = {
     use core::mem::{offset_of, size_of};
-    assert!(size_of::<Stat>() == 24);
-    assert!(offset_of!(Stat, inode) == 0);
-    assert!(offset_of!(Stat, nlink) == 4);
-    assert!(offset_of!(Stat, size) == 8);
-    assert!(offset_of!(Stat, r#type) == 16);
-    assert!(offset_of!(Stat, _padding) == 17);
+    assert!(size_of::<Stat>() == 144);
+    assert!(offset_of!(Stat, st_ino) == 8);
+    assert!(offset_of!(Stat, st_nlink) == 16);
+    assert!(offset_of!(Stat, st_mode) == 24);
+    assert!(offset_of!(Stat, st_rdev) == 40);
+    assert!(offset_of!(Stat, st_size) == 48);
+    assert!(offset_of!(Stat, st_blocks) == 64);
+    assert!(offset_of!(Stat, st_atim) == 72);
+    assert!(offset_of!(Stat, st_ctim) == 104);
     assert!(size_of::<Timespec>() == 16);
-    assert!(offset_of!(Timespec, tv_sec) == 0);
     assert!(offset_of!(Timespec, tv_nsec) == 8);
-    assert!(size_of::<Dirent>() == 16);
-    assert!(offset_of!(Dirent, offset) == 0);
-    assert!(offset_of!(Dirent, inode) == 8);
-    assert!(offset_of!(Dirent, reclen) == 12);
-    assert!(offset_of!(Dirent, r#type) == 14);
-    assert!(offset_of!(Dirent, name) == 15);
+    assert!(size_of::<Dirent64>() == 24);
+    assert!(offset_of!(Dirent64, d_off) == 8);
+    assert!(offset_of!(Dirent64, d_reclen) == 16);
+    assert!(offset_of!(Dirent64, d_type) == 18);
+    assert!(offset_of!(Dirent64, d_name) == 19);
 };
 
-pub const O_CREATE: usize = 0x40;
+// One of these three says how `open` opens the file.
+pub const O_RDONLY: i32 = 0;
+pub const O_WRONLY: i32 = 0o1;
+pub const O_RDWR: i32 = 0o2;
+/// The bits of `O_RDONLY`, `O_WRONLY` and `O_RDWR`.
+pub const O_ACCMODE: i32 = 0o3;
+/// Create the file if it doesn't exist.
+pub const O_CREAT: i32 = 0o100;
+/// With `O_CREAT`: fail if the file exists.
+pub const O_EXCL: i32 = 0o200;
+/// Remove the contents of the file.
+pub const O_TRUNC: i32 = 0o1000;
+/// Move the offset to the end of the file before each write.
+pub const O_APPEND: i32 = 0o2000;
+/// Fail if the file is not a directory.
+pub const O_DIRECTORY: i32 = 0o200_000;
+/// Close the descriptor in a program that `execve` or `spawn` starts.
+pub const O_CLOEXEC: i32 = 0o2_000_000;
 
 pub const SEEK_SET: i32 = 0;
 pub const SEEK_CUR: i32 = 1;
@@ -103,6 +138,8 @@ pub enum Errno {
     EAGAIN = 11,
     /// Out of memory.
     ENOMEM = 12,
+    /// Permission denied.
+    EACCES = 13,
     /// Bad address.
     EFAULT = 14,
     /// Device or resource busy.
@@ -157,6 +194,7 @@ impl Errno {
             Self::ECHILD,
             Self::EAGAIN,
             Self::ENOMEM,
+            Self::EACCES,
             Self::EFAULT,
             Self::EBUSY,
             Self::EEXIST,
@@ -181,38 +219,11 @@ impl Errno {
 
     /// The error with the number `value`, if there is one.
     #[must_use]
-    pub const fn from_i32(value: i32) -> Option<Self> {
-        Some(match value {
-            1 => Self::EPERM,
-            2 => Self::ENOENT,
-            5 => Self::EIO,
-            7 => Self::E2BIG,
-            8 => Self::ENOEXEC,
-            9 => Self::EBADF,
-            10 => Self::ECHILD,
-            11 => Self::EAGAIN,
-            12 => Self::ENOMEM,
-            14 => Self::EFAULT,
-            16 => Self::EBUSY,
-            17 => Self::EEXIST,
-            18 => Self::EXDEV,
-            19 => Self::ENODEV,
-            20 => Self::ENOTDIR,
-            21 => Self::EISDIR,
-            22 => Self::EINVAL,
-            24 => Self::EMFILE,
-            28 => Self::ENOSPC,
-            29 => Self::ESPIPE,
-            30 => Self::EROFS,
-            31 => Self::EMLINK,
-            32 => Self::EPIPE,
-            34 => Self::ERANGE,
-            36 => Self::ENAMETOOLONG,
-            38 => Self::ENOSYS,
-            39 => Self::ENOTEMPTY,
-            40 => Self::ELOOP,
-            _ => return None,
-        })
+    pub fn from_i32(value: i32) -> Option<Self> {
+        Self::all()
+            .iter()
+            .copied()
+            .find(|errno| errno.as_i32() == value)
     }
 
     /// The error number.
@@ -252,57 +263,72 @@ impl From<Errno> for i32 {
     }
 }
 
-// The numbers are those of i386 Linux (see `docs/syscalls.md`).
-pub const SYS_EXIT: usize = 0x1;
-pub const SYS_FORK: usize = 0x2;
-pub const SYS_READ: usize = 0x3;
-pub const SYS_WRITE: usize = 0x4;
-pub const SYS_OPEN: usize = 0x5;
-pub const SYS_CLOSE: usize = 0x6;
-pub const SYS_WAITPID: usize = 0x7;
-pub const SYS_LINK: usize = 0x9;
-pub const SYS_UNLINK: usize = 0x0a;
-pub const SYS_EXECVE: usize = 0x0b;
-pub const SYS_CHDIR: usize = 0xc;
-pub const SYS_GETPID: usize = 0x14;
-pub const SYS_MOUNT: usize = 0x15;
-pub const SYS_UNMOUNT: usize = 0x16;
-pub const SYS_SYNC: usize = 0x24;
-pub const SYS_RENAME: usize = 0x26;
-pub const SYS_MKDIR: usize = 0x27;
-pub const SYS_RMDIR: usize = 0x28;
-pub const SYS_DUP: usize = 0x29;
-pub const SYS_PIPE: usize = 0x2A;
-pub const SYS_DUP2: usize = 0x3F;
-pub const SYS_GETPPID: usize = 0x40;
-pub const SYS_SYMLINK: usize = 0x53;
-pub const SYS_MMAP: usize = 0x5a;
-pub const SYS_MUNMAP: usize = 0x5b;
-pub const SYS_FTRUNCATE: usize = 0x5d;
-pub const SYS_FSTAT: usize = 0x6c;
-/// Passes the offset by value, unlike `_llseek` of i386 Linux.
-pub const SYS_LSEEK: usize = 0x8c;
-pub const SYS_GETDENTS: usize = 0x8d;
-pub const SYS_NANOSLEEP: usize = 0xa2;
-pub const SYS_SCHED_YIELD: usize = 0x9e;
-pub const SYS_GETCWD: usize = 0xb7;
-pub const SYS_CLOCK_GETTIME: usize = 0x109;
-pub const SYS_GETRANDOM: usize = 0x163;
+// The numbers are those of x86_64 Linux (see `docs/syscalls.md`).
+pub const SYS_READ: usize = 0;
+pub const SYS_WRITE: usize = 1;
+pub const SYS_OPEN: usize = 2;
+pub const SYS_CLOSE: usize = 3;
+pub const SYS_FSTAT: usize = 5;
+pub const SYS_LSEEK: usize = 8;
+pub const SYS_MMAP: usize = 9;
+pub const SYS_MUNMAP: usize = 11;
+pub const SYS_PIPE: usize = 22;
+pub const SYS_SCHED_YIELD: usize = 24;
+pub const SYS_DUP: usize = 32;
+pub const SYS_DUP2: usize = 33;
+pub const SYS_NANOSLEEP: usize = 35;
+pub const SYS_GETPID: usize = 39;
+pub const SYS_FORK: usize = 57;
+pub const SYS_EXECVE: usize = 59;
+pub const SYS_EXIT: usize = 60;
+pub const SYS_WAIT4: usize = 61;
+pub const SYS_FTRUNCATE: usize = 77;
+pub const SYS_GETCWD: usize = 79;
+pub const SYS_CHDIR: usize = 80;
+pub const SYS_RENAME: usize = 82;
+pub const SYS_MKDIR: usize = 83;
+pub const SYS_RMDIR: usize = 84;
+pub const SYS_LINK: usize = 86;
+pub const SYS_UNLINK: usize = 87;
+pub const SYS_SYMLINK: usize = 88;
+pub const SYS_GETPPID: usize = 110;
+pub const SYS_SYNC: usize = 162;
+pub const SYS_MOUNT: usize = 165;
+pub const SYS_UMOUNT2: usize = 166;
+pub const SYS_GETDENTS64: usize = 217;
+pub const SYS_CLOCK_GETTIME: usize = 228;
+pub const SYS_DUP3: usize = 292;
+pub const SYS_PIPE2: usize = 293;
+pub const SYS_GETRANDOM: usize = 318;
 /// A call that only KidneyOS has.
-pub const SYS_SPAWN: usize = 0x200;
+pub const SYS_SPAWN: usize = 1000;
 /// A call that only KidneyOS has.
-pub const SYS_FRAMES_IN_USE: usize = 0x201;
+pub const SYS_FRAMES_IN_USE: usize = 1001;
 
-pub const S_REGULAR_FILE: u8 = 1;
-pub const S_SYMLINK: u8 = 2;
-pub const S_DIRECTORY: u8 = 3;
+// The types of files, in `st_mode`.
+/// The bits of the type.
+pub const S_IFMT: u32 = 0o170_000;
+/// A pipe.
+pub const S_IFIFO: u32 = 0o010_000;
+/// A character device: the console.
+pub const S_IFCHR: u32 = 0o020_000;
+pub const S_IFDIR: u32 = 0o040_000;
+pub const S_IFREG: u32 = 0o100_000;
+/// A symbolic link.
+pub const S_IFLNK: u32 = 0o120_000;
 
-pub const CLOCK_REALTIME: usize = 0;
-pub const CLOCK_MONOTONIC: usize = 1;
-pub const CLOCK_MONOTONIC_RAW: usize = 4;
-pub const CLOCK_REALTIME_COARSE: usize = 5;
-pub const CLOCK_MONOTONIC_COARSE: usize = 6;
-pub const CLOCK_BOOTTIME: usize = 7;
+// The types of files, in `d_type`.
+pub const DT_DIR: u8 = 4;
+pub const DT_REG: u8 = 8;
+/// A symbolic link.
+pub const DT_LNK: u8 = 10;
+
+pub const CLOCK_REALTIME: i32 = 0;
+pub const CLOCK_MONOTONIC: i32 = 1;
+pub const CLOCK_MONOTONIC_RAW: i32 = 4;
+pub const CLOCK_REALTIME_COARSE: i32 = 5;
+pub const CLOCK_MONOTONIC_COARSE: i32 = 6;
+pub const CLOCK_BOOTTIME: i32 = 7;
 
 /// `waitpid` returns 0 if no child has exited.
 pub const WNOHANG: i32 = 1;
@@ -310,6 +336,11 @@ pub const WNOHANG: i32 = 1;
 pub const WUNTRACED: i32 = 2;
 /// No effect: no child continues.
 pub const WCONTINUED: i32 = 8;
+
+// `getrandom` never blocks, so its flags have no effect.
+pub const GRND_NONBLOCK: u32 = 1;
+pub const GRND_RANDOM: u32 = 2;
+pub const GRND_INSECURE: u32 = 4;
 
 pub const PROT_READ: i32 = 1;
 pub const PROT_WRITE: i32 = 2;

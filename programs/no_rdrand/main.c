@@ -4,6 +4,6 @@
 #include <kidneyos.h>
 
 int main(void) {
-    int8_t buf[4];
+    char buf[4];
     return getrandom(buf, sizeof(buf), 0) == -ENOSYS ? 0 : 1;
 }

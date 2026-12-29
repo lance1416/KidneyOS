@@ -118,8 +118,8 @@ jobs:
         run: |
           make KIDNEYOS_TEST=smap smoke-test
           make PROFILE=release KIDNEYOS_TEST=smap smoke-test
-      - name: Run the user program tests with the syscall instruction
-        run: make SYSCALL_INSN=syscall smoke-programs
+      - name: Run the user program tests with int 0x80
+        run: make SYSCALL_INSN=int smoke-programs
       - name: Run the kernel tests
         run: make ktest
       # Optimizations can show undefined behaviour that a debug build hides.

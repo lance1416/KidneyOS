@@ -73,9 +73,9 @@ pub(super) trait ManagedFileSystem: 'static + Send + Sync {
     fn link(&mut self, source: INodeNum, parent: INodeNum, name: &Path) -> Result<()>;
     /// Makes `name` in `parent` a symbolic link to `target`.
     fn symlink(&mut self, target: &Path, parent: INodeNum, name: &Path) -> Result<()>;
-    /// Renames a file or a symbolic link. A directory can't be renamed
-    /// ([`Error::NotPermitted`]), and an existing destination isn't replaced
-    /// ([`Error::Exists`]) unless it is the source itself.
+    /// Moves an entry, and replaces the destination if it exists. A directory can
+    /// replace only an empty directory, and can't move into itself
+    /// ([`Error::InvalidArgument`]).
     fn rename(
         &mut self,
         source_parent: INodeNum,
@@ -206,6 +206,32 @@ impl<F: FileSystem + 'static> FileSystemManager<F> {
         check_name(name)?;
         let entry = self.entries(dir)?.get(name).ok_or(Error::NotFound)?;
         Ok((entry.inode, entry.r#type))
+    }
+
+    /// Removes the directory `inode`, which has no entry left, from the cache, and
+    /// releases it if nothing refers to it.
+    fn forget_directory(&mut self, inode: INodeNum) {
+        if self.references.contains_key(&inode) {
+            // `dec_ref` removes it from the cache with the last reference.
+            if let Some(directory) = self.directories.get_mut(&inode) {
+                directory.remove();
+            }
+        } else {
+            self.directories.remove(&inode);
+            self.fs.release(inode);
+        }
+    }
+
+    /// Whether the directory `dir` is `ancestor` or is below it.
+    fn is_below(&self, mut dir: INodeNum, ancestor: INodeNum) -> bool {
+        while dir != ancestor {
+            match self.directories.get(&dir) {
+                // The root is its own parent.
+                Some(directory) if directory.parent != dir => dir = directory.parent,
+                _ => return false,
+            }
+        }
+        true
     }
 
     fn add_open_file(&mut self, fd: OpenFileId, handle: F::FileHandle) {
@@ -359,7 +385,12 @@ impl<F: 'static + FileSystem> ManagedFileSystem for FileSystemManager<F> {
 
     fn getdents(&mut self, fd: OpenFileId, offset: &mut u64, output: &mut [u8]) -> Result<usize> {
         let inode = self.open_file(fd)?.inode();
-        self.entries(inode)?.getdents(offset, output)
+        let directory = self.directories.get(&inode).ok_or(Error::NotDirectory)?;
+        if directory.removed {
+            return Err(Error::NotFound);
+        }
+        let parent = directory.parent;
+        self.entries(inode)?.getdents(inode, parent, offset, output)
     }
 
     fn read_direct(&mut self, inode: INodeNum, mut offset: u64, buf: &mut [u8]) -> Result<usize> {
@@ -418,15 +449,7 @@ impl<F: 'static + FileSystem> ManagedFileSystem for FileSystemManager<F> {
         if let Some(entries) = self.cached_entries(parent) {
             entries.remove(name);
         }
-        if self.references.contains_key(&inode) {
-            // `dec_ref` removes it from the cache with the last reference.
-            if let Some(directory) = self.directories.get_mut(&inode) {
-                directory.remove();
-            }
-        } else {
-            self.directories.remove(&inode);
-            self.fs.release(inode);
-        }
+        self.forget_directory(inode);
         Ok(())
     }
 
@@ -470,18 +493,63 @@ impl<F: 'static + FileSystem> ManagedFileSystem for FileSystemManager<F> {
         dest_name: &Path,
     ) -> Result<()> {
         let (source, r#type) = self.entry(source_parent, source_name)?;
-        if r#type == INodeType::Directory {
-            return Err(Error::NotPermitted);
+        let is_dir = r#type == INodeType::Directory;
+        if is_dir && self.is_below(dest_parent, source) {
+            return Err(Error::InvalidArgument);
         }
-        match self.entry(dest_parent, dest_name) {
-            Ok((dest, _)) if dest == source => return Ok(()),
-            Ok(_) => return Err(Error::Exists),
-            Err(Error::NotFound) => {}
+        let replaced = match self.check_new_entry(dest_parent, dest_name) {
+            Ok(()) => None,
+            Err(Error::Exists) => Some(self.entry(dest_parent, dest_name)?),
             Err(e) => return Err(e),
+        };
+        if let Some((dest, dest_type)) = replaced {
+            if dest == source {
+                return Ok(());
+            }
+            match (is_dir, dest_type == INodeType::Directory) {
+                (true, false) => return Err(Error::NotDirectory),
+                (false, true) => return Err(Error::IsDirectory),
+                (true, true) if !self.entries(dest)?.is_empty() => return Err(Error::NotEmpty),
+                _ => {}
+            }
         }
-        // If the unlink fails, both names stay.
-        self.link(source, dest_parent, dest_name)?;
-        self.unlink(source_parent, source_name)
+        for inode in [Some(source), replaced.map(|(dest, _)| dest)] {
+            if inode.is_some_and(|inode| self.mount_point_at(inode).is_some()) {
+                return Err(Error::FileSystemInUse);
+            }
+        }
+
+        let references = &self.references;
+        let result = with_handle(&mut self.fs, references, source_parent, |fs, from| {
+            with_handle(fs, references, dest_parent, |fs, to| {
+                fs.rename(from, source_name, to, dest_name)
+            })
+        });
+        match result {
+            Err(Error::Unsupported) if !is_dir && replaced.is_none() => {
+                // If the unlink fails, both names stay.
+                self.link(source, dest_parent, dest_name)?;
+                return self.unlink(source_parent, source_name);
+            }
+            Err(Error::Unsupported) => return Err(Error::NotPermitted),
+            result => result?,
+        }
+
+        if let Some(entries) = self.cached_entries(source_parent) {
+            entries.remove(source_name);
+        }
+        if let Some(entries) = self.cached_entries(dest_parent) {
+            entries.add(source, r#type, dest_name);
+        }
+        if let Some(directory) = self.directories.get_mut(&source) {
+            directory.parent = dest_parent;
+        }
+        match replaced {
+            Some((dest, INodeType::Directory)) => self.forget_directory(dest),
+            Some((dest, _)) => self.release_if_unused(dest),
+            None => {}
+        }
+        Ok(())
     }
 
     fn inc_ref(&mut self, inode: INodeNum) {

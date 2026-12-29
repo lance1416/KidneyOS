@@ -28,8 +28,7 @@ fn now() -> Option<i64> {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    let monotonic = i32::try_from(CLOCK_MONOTONIC).unwrap_or(-1);
-    (kidneyos_syscalls::clock_gettime(monotonic, &raw mut time) == 0)
+    (kidneyos_syscalls::clock_gettime(CLOCK_MONOTONIC, &raw mut time) == 0)
         .then(|| time.tv_sec * 1_000_000_000 + time.tv_nsec)
 }
 

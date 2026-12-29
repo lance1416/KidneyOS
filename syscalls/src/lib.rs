@@ -36,20 +36,20 @@ macro_rules! entry_point {
     };
 }
 
-/// The system call instruction: `int 0x80`, or `syscall` with the
-/// `syscall-insn` feature. `docs/syscalls.md` has the calling convention.
+/// The system call instruction: `syscall`, or `int 0x80` with the `int80`
+/// feature. `docs/syscalls.md` has the calling convention.
 #[cfg(feature = "stubs")]
 mod raw {
     use core::arch::asm;
 
     /// The system call instruction, for `asm!`.
-    #[cfg(not(feature = "syscall-insn"))]
+    #[cfg(feature = "int80")]
     macro_rules! syscall_insn {
         () => {
             "int 0x80"
         };
     }
-    #[cfg(feature = "syscall-insn")]
+    #[cfg(not(feature = "int80"))]
     macro_rules! syscall_insn {
         () => {
             "syscall"
@@ -153,12 +153,12 @@ mod raw {
 mod stubs {
     use super::raw::{self, syscall0, syscall1, syscall2, syscall3, syscall6};
     use super::{
-        Dirent, Pid, SYS_CHDIR, SYS_CLOCK_GETTIME, SYS_CLOSE, SYS_DUP, SYS_DUP2, SYS_EXECVE,
-        SYS_FORK, SYS_FRAMES_IN_USE, SYS_FSTAT, SYS_FTRUNCATE, SYS_GETCWD, SYS_GETDENTS,
-        SYS_GETPID, SYS_GETPPID, SYS_GETRANDOM, SYS_LINK, SYS_LSEEK, SYS_MKDIR, SYS_MMAP,
-        SYS_MOUNT, SYS_MUNMAP, SYS_NANOSLEEP, SYS_OPEN, SYS_PIPE, SYS_READ, SYS_RENAME, SYS_RMDIR,
-        SYS_SCHED_YIELD, SYS_SPAWN, SYS_SYMLINK, SYS_SYNC, SYS_UNLINK, SYS_UNMOUNT, SYS_WAITPID,
-        SYS_WRITE, Stat, Timespec,
+        Dirent64, Pid, SYS_CHDIR, SYS_CLOCK_GETTIME, SYS_CLOSE, SYS_DUP, SYS_DUP2, SYS_DUP3,
+        SYS_EXECVE, SYS_FORK, SYS_FRAMES_IN_USE, SYS_FSTAT, SYS_FTRUNCATE, SYS_GETCWD,
+        SYS_GETDENTS64, SYS_GETPID, SYS_GETPPID, SYS_GETRANDOM, SYS_LINK, SYS_LSEEK, SYS_MKDIR,
+        SYS_MMAP, SYS_MOUNT, SYS_MUNMAP, SYS_NANOSLEEP, SYS_OPEN, SYS_PIPE, SYS_PIPE2, SYS_READ,
+        SYS_RENAME, SYS_RMDIR, SYS_SCHED_YIELD, SYS_SPAWN, SYS_SYMLINK, SYS_SYNC, SYS_UMOUNT2,
+        SYS_UNLINK, SYS_WAIT4, SYS_WRITE, Stat, Timespec,
     };
     use core::ffi::{c_char, c_void};
 
@@ -200,14 +200,6 @@ mod stubs {
         value as usize
     }
 
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a u64 fills a 64-bit register"
-    )]
-    fn arg_u64(value: u64) -> usize {
-        value as usize
-    }
-
     #[unsafe(no_mangle)]
     pub extern "C" fn exit(code: i32) {
         // SAFETY: The process ends, so it needs no destructors.
@@ -222,22 +214,23 @@ mod stubs {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn read(fd: i32, buffer: *mut u8, count: usize) -> i32 {
+    pub extern "C" fn read(fd: i32, buffer: *mut u8, count: usize) -> isize {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.
-        result_i32(unsafe { syscall3(SYS_READ, arg_i32(fd), buffer as usize, count) })
+        unsafe { syscall3(SYS_READ, arg_i32(fd), buffer as usize, count) }
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn write(fd: i32, buffer: *const u8, count: usize) -> i32 {
+    pub extern "C" fn write(fd: i32, buffer: *const u8, count: usize) -> isize {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.
-        result_i32(unsafe { syscall3(SYS_WRITE, arg_i32(fd), buffer as usize, count) })
+        unsafe { syscall3(SYS_WRITE, arg_i32(fd), buffer as usize, count) }
     }
 
-    /// Opens a file for reading and writing. `flags` is 0 or `O_CREATE`.
+    /// Opens the file `path` and returns its descriptor. `flags` has `O_*`
+    /// values. `mode` is ignored: KidneyOS has no file permissions.
     #[unsafe(no_mangle)]
-    pub extern "C" fn open(name: *const c_char, flags: usize) -> i32 {
+    pub extern "C" fn open(path: *const c_char, flags: i32, mode: u32) -> i32 {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.
-        result_i32(unsafe { syscall2(SYS_OPEN, name as usize, flags) })
+        result_i32(unsafe { syscall3(SYS_OPEN, path as usize, arg_i32(flags), mode as usize) })
     }
 
     #[unsafe(no_mangle)]
@@ -254,10 +247,10 @@ mod stubs {
         result as i64
     }
 
-    /// Writes the path of the working directory to `buf`. Fails with `ERANGE` if
-    /// it doesn't fit.
+    /// Writes the path of the working directory to `buf`, and returns its size
+    /// with the NUL byte. Fails with `ERANGE` if it doesn't fit.
     #[unsafe(no_mangle)]
-    pub extern "C" fn getcwd(buf: *mut i8, size: usize) -> i32 {
+    pub extern "C" fn getcwd(buf: *mut c_char, size: usize) -> i32 {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall2(SYS_GETCWD, buf as usize, size) })
     }
@@ -268,10 +261,11 @@ mod stubs {
         result_i32(unsafe { syscall1(SYS_CHDIR, path as usize) })
     }
 
+    /// `mode` is ignored: KidneyOS has no file permissions.
     #[unsafe(no_mangle)]
-    pub extern "C" fn mkdir(path: *const c_char) -> i32 {
+    pub extern "C" fn mkdir(path: *const c_char, mode: u32) -> i32 {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.
-        result_i32(unsafe { syscall1(SYS_MKDIR, path as usize) })
+        result_i32(unsafe { syscall2(SYS_MKDIR, path as usize, mode as usize) })
     }
 
     #[unsafe(no_mangle)]
@@ -313,15 +307,15 @@ mod stubs {
     /// Fills `output` with the next entries of a directory, and returns the
     /// number of bytes used (0 at the end).
     #[unsafe(no_mangle)]
-    pub extern "C" fn getdents(fd: i32, output: *mut Dirent, size: usize) -> i32 {
+    pub extern "C" fn getdents64(fd: i32, output: *mut Dirent64, size: usize) -> isize {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.
-        result_i32(unsafe { syscall3(SYS_GETDENTS, arg_i32(fd), output as usize, size) })
+        unsafe { syscall3(SYS_GETDENTS64, arg_i32(fd), output as usize, size) }
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn ftruncate(fd: i32, size: u64) -> i32 {
+    pub extern "C" fn ftruncate(fd: i32, size: i64) -> i32 {
         // SAFETY: The call has no pointer arguments.
-        result_i32(unsafe { syscall2(SYS_FTRUNCATE, arg_i32(fd), arg_u64(size)) })
+        result_i32(unsafe { syscall2(SYS_FTRUNCATE, arg_i32(fd), arg_i64(size)) })
     }
 
     #[unsafe(no_mangle)]
@@ -330,28 +324,42 @@ mod stubs {
         result_i32(unsafe { syscall0(SYS_SYNC) })
     }
 
+    /// Unmounts the file system at `target`.
     #[unsafe(no_mangle)]
-    pub extern "C" fn unmount(path: *const c_char) -> i32 {
-        // SAFETY: The kernel checks the pointers, and writes only to what they name.
-        result_i32(unsafe { syscall1(SYS_UNMOUNT, path as usize) })
+    pub extern "C" fn umount(target: *const c_char) -> i32 {
+        umount2(target, 0)
     }
 
-    /// Mounts a file system at `target`. The types are `"tmpfs"`, whose
-    /// `device` is the empty string, and `"fat"` and `"vsfs"`, whose `device`
-    /// is the name of a block device, for example `"hda1"`.
+    /// [`umount`]. `flags` must be 0.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn umount2(target: *const c_char, flags: i32) -> i32 {
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
+        result_i32(unsafe { syscall2(SYS_UMOUNT2, target as usize, arg_i32(flags)) })
+    }
+
+    /// Mounts a file system at `target`. The types are `"tmpfs"`, which has no
+    /// `source`, and `"fat"` and `"vsfs"`, whose `source` is the name of a block
+    /// device, for example `"hda1"`. `flags` must be 0, and `data` is ignored.
     #[unsafe(no_mangle)]
     pub extern "C" fn mount(
-        device: *const c_char,
+        source: *const c_char,
         target: *const c_char,
         filesystem_type: *const c_char,
+        flags: usize,
+        data: *const c_void,
     ) -> i32 {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe {
-            syscall3(
+            syscall6(
                 SYS_MOUNT,
-                device as usize,
-                target as usize,
-                filesystem_type as usize,
+                [
+                    source as usize,
+                    target as usize,
+                    filesystem_type as usize,
+                    flags,
+                    data as usize,
+                    0,
+                ],
             )
         })
     }
@@ -362,7 +370,7 @@ mod stubs {
     #[unsafe(no_mangle)]
     pub extern "C" fn waitpid(pid: i32, stat: *mut i32, options: i32) -> i32 {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.
-        result_i32(unsafe { syscall3(SYS_WAITPID, arg_i32(pid), stat as usize, arg_i32(options)) })
+        result_i32(unsafe { syscall3(SYS_WAIT4, arg_i32(pid), stat as usize, arg_i32(options)) })
     }
 
     /// Starts the program at `path` as a child process, and returns its pid.
@@ -398,12 +406,27 @@ mod stubs {
         result_i32(unsafe { syscall2(SYS_DUP2, arg_i32(old_fd), arg_i32(new_fd)) })
     }
 
+    /// [`dup2`], with `O_CLOEXEC` or 0 in `flags`. Fails with `EINVAL` if the
+    /// descriptors are the same.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn dup3(old_fd: i32, new_fd: i32, flags: i32) -> i32 {
+        // SAFETY: The call has no pointer arguments.
+        result_i32(unsafe { syscall3(SYS_DUP3, arg_i32(old_fd), arg_i32(new_fd), arg_i32(flags)) })
+    }
+
     /// Makes a pipe, and writes its read end to `fds[0]` and its write end to
     /// `fds[1]`.
     #[unsafe(no_mangle)]
     pub extern "C" fn pipe(fds: *mut i32) -> i32 {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.
         result_i32(unsafe { syscall1(SYS_PIPE, fds as usize) })
+    }
+
+    /// [`pipe`], with `O_CLOEXEC` or 0 in `flags`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pipe2(fds: *mut i32, flags: i32) -> i32 {
+        // SAFETY: The kernel checks the pointers, and writes only to what they name.
+        result_i32(unsafe { syscall2(SYS_PIPE2, fds as usize, arg_i32(flags)) })
     }
 
     /// Replaces the program of the process. Returns only if it fails. `argv` and
@@ -439,7 +462,7 @@ mod stubs {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn scheduler_yield() -> i32 {
+    pub extern "C" fn sched_yield() -> i32 {
         // SAFETY: The call has no pointer arguments.
         result_i32(unsafe { syscall0(SYS_SCHED_YIELD) })
     }
@@ -452,11 +475,11 @@ mod stubs {
     }
 
     /// Fills `buf` with random bytes, and returns their number, which can be less
-    /// than `size`. `flags` is ignored.
+    /// than `size`. `flags` can have `GRND_*` values, which have no effect.
     #[unsafe(no_mangle)]
-    pub extern "C" fn getrandom(buf: *mut i8, size: usize, flags: usize) -> i32 {
+    pub extern "C" fn getrandom(buf: *mut c_void, size: usize, flags: u32) -> isize {
         // SAFETY: The kernel checks the pointers, and writes only to what they name.
-        result_i32(unsafe { syscall3(SYS_GETRANDOM, buf as usize, size, flags) })
+        unsafe { syscall3(SYS_GETRANDOM, buf as usize, size, flags as usize) }
     }
 
     /// Maps `length` bytes of the file `fd` from `offset` on, which is a

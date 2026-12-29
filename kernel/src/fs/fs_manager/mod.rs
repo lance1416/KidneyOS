@@ -12,7 +12,7 @@ mod resolve;
 mod tests;
 
 pub use self::mount::{FileSystemID, FsLocation, MAX_MOUNT_POINTS};
-pub use self::open_file::{Cwd, Mode, OpenFile, OpenFileId, SeekFrom};
+pub use self::open_file::{Create, Cwd, FileAccess, OpenFile, OpenFileId, OpenOptions, SeekFrom};
 
 use self::mount::MountTable;
 use self::resolve::LastName;
@@ -45,10 +45,7 @@ impl RootFileSystem {
     pub fn root_cwd(&mut self) -> Result<Cwd> {
         let dir = self.get_root()?;
         self.increment_inode_ref_count(dir.0, dir.1);
-        Ok(Cwd {
-            dir,
-            path: "/".into(),
-        })
+        Ok(Cwd { dir })
     }
 
     /// A copy of `cwd`, with its own reference.
@@ -63,9 +60,7 @@ impl RootFileSystem {
     }
 
     fn new_open_file_id(&mut self) -> OpenFileId {
-        let id = OpenFileId(self.next_open_file_id);
-        self.next_open_file_id += 1;
-        id
+        OpenFileId::next(&mut self.next_open_file_id)
     }
 
     /// Mounts `fs` at `/`.
@@ -116,49 +111,86 @@ impl RootFileSystem {
 
     /// Opens the file at `path`, relative to `cwd`. The caller must give it to
     /// [`Self::close`].
-    ///
-    /// [`Mode::CreateReadWrite`] returns [`Error::IsDirectory`] for a directory,
-    /// and [`Error::Exists`] for a symbolic link whose target does not exist.
-    pub fn open(&mut self, cwd: FsLocation, path: &Path, mode: Mode) -> Result<OpenFile> {
-        let (fs, inode) = match self.resolve(cwd, path, FollowLast::Yes) {
-            Err(Error::NotFound) if mode == Mode::CreateReadWrite => {
-                return self.create(cwd, path);
+    pub fn open(&mut self, cwd: FsLocation, path: &Path, options: OpenOptions) -> Result<OpenFile> {
+        // `O_EXCL` doesn't follow a symbolic link.
+        let follow_last = match options.create {
+            Create::New => FollowLast::No,
+            Create::Never | Create::IfMissing => FollowLast::Yes,
+        };
+        let (fs, inode) = match self.resolve(cwd, path, follow_last) {
+            Err(Error::NotFound) if options.create != Create::Never => {
+                return self.create(cwd, path, options.access);
             }
             result => result?,
         };
+        if options.create == Create::New {
+            return Err(Error::Exists);
+        }
         let is_dir = self.file_systems.get(fs).is_directory(inode);
-        if is_dir && mode == Mode::CreateReadWrite {
+        if options.directory && !is_dir {
+            return Err(Error::NotDirectory);
+        }
+        let changes = options.access.write || options.truncate || options.create != Create::Never;
+        if is_dir && changes {
             return Err(Error::IsDirectory);
         }
         let id = self.new_open_file_id();
         self.file_systems.get_mut(fs).open(inode, id)?;
+        if options.truncate
+            && let Err(e) = self.file_systems.get_mut(fs).ftruncate(id, 0)
+        {
+            // The first error is the result.
+            let _ = self.file_systems.get_mut(fs).close(id);
+            return Err(e);
+        }
         Ok(OpenFile::Regular {
             fs,
             id,
             offset: AtomicU64::new(0),
             is_dir,
+            access: options.access,
         })
     }
 
-    /// Creates and opens the regular file `path`.
-    fn create(&mut self, cwd: FsLocation, path: &Path) -> Result<OpenFile> {
-        let ((fs, parent), last) = self.resolve_parent(cwd, path)?;
-        let name = match last {
-            LastName::Entry {
+    /// Creates and opens the regular file `path`, which doesn't exist. If it is
+    /// a symbolic link, creates the target.
+    fn create(&mut self, cwd: FsLocation, path: &Path, access: FileAccess) -> Result<OpenFile> {
+        let mut dir = cwd;
+        let mut path = OwnedPath::from(path);
+        // `open` followed the same links, so there are not too many.
+        loop {
+            let (parent, last) = self.resolve_parent(dir, &path)?;
+            let LastName::Entry {
                 name,
                 dir_only: false,
-            } => name,
-            // As on Linux, `open("new/", O_CREAT)` gives `EISDIR`.
-            _ => return Err(Error::IsDirectory),
-        };
-        let id = self.new_open_file_id();
-        self.file_systems.get_mut(fs).create(parent, name, id)?;
-        Ok(OpenFile::Regular {
-            fs,
-            id,
-            offset: AtomicU64::new(0),
-            is_dir: false,
-        })
+            } = last
+            else {
+                // As on Linux, `open("new/", O_CREAT)` gives `EISDIR`.
+                return Err(Error::IsDirectory);
+            };
+            let fs = self.file_systems.get_mut(parent.0);
+            match fs.lookup(parent.1, name) {
+                Ok(link) => {
+                    let mut target = OwnedPath::new();
+                    if !fs.read_link(link, &mut target)? {
+                        return Err(Error::Exists);
+                    }
+                    (dir, path) = (parent, target);
+                }
+                Err(Error::NotFound) => {
+                    let id = OpenFileId::next(&mut self.next_open_file_id);
+                    fs.create(parent.1, name, id)?;
+                    return Ok(OpenFile::Regular {
+                        fs: parent.0,
+                        id,
+                        offset: AtomicU64::new(0),
+                        is_dir: false,
+                        access,
+                    });
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// Changes the working directory `cwd` to `path`. An error leaves `cwd`
@@ -168,20 +200,15 @@ impl RootFileSystem {
         if !self.file_systems.get(dir.0).is_directory(dir.1) {
             return Err(Error::NotDirectory);
         }
-        if dir == cwd.dir {
-            // A removed working directory has no path, but stays usable.
-            return Ok(());
-        }
-        let path = self.path_of(dir)?;
         self.increment_inode_ref_count(dir.0, dir.1);
-        let previous = core::mem::replace(cwd, Cwd { dir, path });
+        let previous = core::mem::replace(cwd, Cwd { dir });
         self.release_cwd(previous);
         Ok(())
     }
 
     /// The absolute path to the directory `dir`, without symbolic links. Returns
     /// [`Error::NotFound`] if the directory was removed.
-    fn path_of(&self, dir: FsLocation) -> Result<OwnedPath> {
+    pub fn path_of(&self, dir: FsLocation) -> Result<OwnedPath> {
         let (mut fs_id, mut inode) = dir;
         let mut names = vec![];
         loop {
@@ -261,38 +288,36 @@ impl RootFileSystem {
         self.file_systems.get_mut(fs).symlink(target, parent, name)
     }
 
-    /// Renames a file or a symbolic link. Returns [`Error::NotPermitted`] for a
-    /// directory, and [`Error::Exists`] if `dest` exists.
+    /// Moves `source` to `dest`, and replaces `dest` if it exists. A directory can
+    /// replace only an empty directory.
     pub fn rename(&mut self, cwd: FsLocation, source: &Path, dest: &Path) -> Result<()> {
         let ((source_fs, source_parent), source_last) = self.resolve_parent(cwd, source)?;
         let ((dest_fs, dest_parent), dest_last) = self.resolve_parent(cwd, dest)?;
-        let source_name = match source_last {
-            LastName::Entry { name, .. } => name,
-            LastName::Root => return Err(Error::FileSystemInUse),
-            LastName::Dot(_) => return Err(Error::InvalidArgument),
-        };
-        let dest_name = match dest_last {
-            LastName::Entry { name, .. } => name,
-            LastName::Root => return Err(Error::FileSystemInUse),
-            LastName::Dot(_) => return Err(Error::InvalidArgument),
-        };
-        if path_names_directory(source) || path_names_directory(dest) {
-            // Only a directory can have a trailing `/`.
-            let (fs, inode) = self.resolve(cwd, source, FollowLast::No)?;
-            if !self.file_systems.get(fs).is_directory(inode) {
-                return Err(Error::NotDirectory);
-            }
-            return Err(Error::NotPermitted);
-        }
         if source_fs != dest_fs {
             return Err(Error::HardLinkBetweenFileSystems);
         }
-        self.file_systems.get_mut(source_fs).rename(
-            source_parent,
-            source_name,
-            dest_parent,
-            dest_name,
-        )
+        let (
+            LastName::Entry {
+                name: source_name,
+                dir_only: source_is_dir,
+            },
+            LastName::Entry {
+                name: dest_name,
+                dir_only: dest_is_dir,
+            },
+        ) = (source_last, dest_last)
+        else {
+            return Err(Error::FileSystemInUse);
+        };
+        let fs = self.file_systems.get_mut(source_fs);
+        if source_is_dir || dest_is_dir {
+            // Only a directory can have a trailing `/`.
+            let inode = fs.lookup(source_parent, source_name)?;
+            if !fs.is_directory(inode) {
+                return Err(Error::NotDirectory);
+            }
+        }
+        fs.rename(source_parent, source_name, dest_parent, dest_name)
     }
 
     /// Syncs every file system, and returns the first error.
@@ -345,9 +370,4 @@ fn new_entry_name(last: LastName<'_>) -> Result<&Path> {
         LastName::Entry { dir_only: true, .. } => Err(Error::NotDirectory),
         LastName::Root | LastName::Dot(_) => Err(Error::Exists),
     }
-}
-
-/// Whether `path` ends with `/`, and so must name a directory.
-fn path_names_directory(path: &Path) -> bool {
-    path.len() > 1 && path.ends_with('/')
 }

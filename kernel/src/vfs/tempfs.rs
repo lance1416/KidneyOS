@@ -134,6 +134,16 @@ impl TempFS {
             TempINodeData::Link(_) => Err(Error::InvalidArgument),
         }
     }
+    /// The number of directories in `dir`.
+    fn count_directories(&self, dir: &TempDirectory) -> u32 {
+        let is_dir = |inode| {
+            self.inodes
+                .get(inode)
+                .is_some_and(|inode| inode.type_of() == INodeType::Directory)
+        };
+        let count = dir.entries.values().filter(|inode| is_dir(inode)).count();
+        u32::try_from(count).unwrap_or(u32::MAX - 2)
+    }
     fn add_inode(&mut self, inode: TempINode) -> INodeNum {
         loop {
             self.inode_counter = self.inode_counter.wrapping_add(1);
@@ -150,6 +160,7 @@ impl TempFS {
         if self.live_dir(parent)?.contains(name) {
             return Err(Error::Exists);
         }
+        check_room_for_entry()?;
         let inode_num = self.add_inode(inode);
         self.live_dir_mut(parent)?.add_entry(name.into(), inode_num);
         Ok(inode_num)
@@ -188,6 +199,18 @@ impl TempFS {
     }
 }
 
+/// More memory than an entry and its inode need, with the caches of the kernel.
+const ENTRY_MEMORY: usize = 8 << 10;
+
+/// Fails if a new entry doesn't leave the kernel's reserve of frames.
+fn check_room_for_entry() -> Result<()> {
+    if can_grow(ENTRY_MEMORY) {
+        Ok(())
+    } else {
+        Err(Error::NoSpace)
+    }
+}
+
 const DEBUG_TEMPFS: bool = cfg!(test);
 
 /// Makes room for `len` bytes in `data`. Fails if the new buffer doesn't
@@ -199,6 +222,20 @@ fn grow_to(data: &mut Vec<u8>, len: usize) -> Result<()> {
     }
     data.try_reserve(len.saturating_sub(data.len()))
         .map_err(|_| Error::NoSpace)
+}
+
+/// Frees memory that `data` doesn't need, after the file got smaller.
+fn give_back(data: &mut Vec<u8>) {
+    if data.is_empty() {
+        *data = Vec::new();
+    } else if data.capacity() / 2 > data.len() {
+        // Without memory for the copy, the old buffer stays.
+        let mut smaller = Vec::new();
+        if can_grow(data.len()) && smaller.try_reserve_exact(data.len()).is_ok() {
+            smaller.extend_from_slice(data);
+            *data = smaller;
+        }
+    }
 }
 
 impl SimpleFileSystem for TempFS {
@@ -320,7 +357,12 @@ impl SimpleFileSystem for TempFS {
         Ok(FileInfo {
             r#type,
             inode: file,
-            nlink: inode.nlink.into(),
+            nlink: match &inode.data {
+                // As on Linux: the entry, its `.` and the `..` of each directory
+                // in it.
+                TempINodeData::Directory(d) if inode.nlink > 0 => 2 + self.count_directories(d),
+                _ => inode.nlink.into(),
+            },
             size,
         })
     }
@@ -341,6 +383,7 @@ impl SimpleFileSystem for TempFS {
         if self.live_dir(parent)?.contains(name) {
             return Err(Error::Exists);
         }
+        check_room_for_entry()?;
         let source_inode = self.get_inode_mut(source)?;
         source_inode.nlink = source_inode
             .nlink
@@ -361,6 +404,37 @@ impl SimpleFileSystem for TempFS {
             return Err(Error::NameTooLong);
         }
         self.add_entry(parent, name, TempINode::link_to(link.into()))
+    }
+    fn rename(
+        &mut self,
+        source_parent: INodeNum,
+        source_name: &Path,
+        dest_parent: INodeNum,
+        dest_name: &Path,
+    ) -> Result<()> {
+        if DEBUG_TEMPFS {
+            println!(
+                "tempfs: rename {source_name} in {source_parent:?} to {dest_name} in {dest_parent:?}"
+            );
+        }
+        check_name(dest_name)?;
+        let source = self
+            .live_dir(source_parent)?
+            .inode_by_name(source_name)
+            .ok_or(Error::NotFound)?;
+        if let Some(dest) = self.live_dir(dest_parent)?.inode_by_name(dest_name) {
+            if dest == source {
+                return Ok(());
+            }
+            let is_dir = self.get_inode(source)?.type_of() == INodeType::Directory;
+            self.unlink_or_rmdir(dest_parent, dest_name, is_dir)?;
+        } else {
+            check_room_for_entry()?;
+        }
+        self.live_dir_mut(source_parent)?.remove(source_name);
+        self.live_dir_mut(dest_parent)?
+            .add_entry(dest_name.into(), source);
+        Ok(())
     }
     fn readlink_no_alloc<'a>(
         &mut self,
@@ -392,6 +466,7 @@ impl SimpleFileSystem for TempFS {
             .ok_or(Error::NoSpace)?;
         grow_to(&mut file.data, size)?;
         file.data.resize(size, 0);
+        give_back(&mut file.data);
         Ok(())
     }
     fn mkdir(&mut self, parent: INodeNum, name: &Path) -> Result<INodeNum> {
@@ -678,7 +753,9 @@ mod tests {
         assert_ne!(file_stat.inode, symlink_stat.inode);
         assert_ne!(dir_stat.inode, symlink_stat.inode);
         assert_eq!(file_stat.inode, file2_stat.inode);
-        assert_eq!(dir_stat.nlink, 1);
+        assert_eq!(dir_stat.nlink, 2);
+        mkdir_path(&mut fs, "/dir/sub").unwrap();
+        assert_eq!(fs.stat(&dir).unwrap().nlink, 3);
         assert_eq!(symlink_stat.nlink, 1);
         assert_eq!(file_stat.nlink, 2);
         assert_eq!(file2_stat.nlink, 2);
@@ -731,6 +808,25 @@ mod tests {
             b"hello\0\0\0\0\0"
         );
     }
+
+    #[test]
+    fn truncate_frees_memory() {
+        fn capacity(fs: &TempFS, file: INodeNum) -> usize {
+            match &fs.inodes[&file].data {
+                super::TempINodeData::File(file) => file.data.capacity(),
+                _ => unreachable!("a regular file"),
+            }
+        }
+        let mut fs = TempFS::new();
+        let mut file = create_path(&mut fs, "/file").unwrap();
+        fs.write(&mut file, 0, &[7; 100_000]).unwrap();
+        fs.truncate(&mut file, 10).unwrap();
+        assert_eq!(read_file(&mut fs, &mut file).unwrap(), [7; 10]);
+        assert!(capacity(&fs, file.inode()) < 1000);
+        fs.truncate(&mut file, 0).unwrap();
+        assert_eq!(capacity(&fs, file.inode()), 0);
+    }
+
     #[test]
     fn regular_file_as_parent() {
         let mut fs = TempFS::new();

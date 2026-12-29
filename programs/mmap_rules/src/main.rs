@@ -10,7 +10,7 @@
 
 use core::ffi::c_void;
 use core::ptr::read_volatile;
-use kidneyos_syscalls::defs::{MAP_FIXED, MAP_PRIVATE, O_CREATE, PROT_READ};
+use kidneyos_syscalls::defs::{MAP_FIXED, MAP_PRIVATE, O_CREAT, O_RDWR, PROT_READ};
 use kidneyos_syscalls::{close, exit, mmap, open, write};
 
 const PAGE_SIZE: usize = 4096;
@@ -55,7 +55,7 @@ kidneyos_syscalls::entry_point!(main);
 
 extern "C" fn main() -> ! {
     // Two pages: the first of 1s, the second of 2s.
-    let fd = open(c"/mmap_rules".as_ptr(), O_CREATE);
+    let fd = open(c"/mmap_rules".as_ptr(), O_CREAT | O_RDWR, 0o666);
     check(1, fd >= 0);
     for page in [&ONES, &TWOS] {
         check(2, write(fd, page.as_ptr(), PAGE_SIZE) == 4096);

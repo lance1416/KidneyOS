@@ -10,7 +10,7 @@
 
 use core::ffi::c_char;
 use core::ptr::{read_volatile, write_volatile};
-use kidneyos_syscalls::O_CREATE;
+use kidneyos_syscalls::{O_CREAT, O_RDWR};
 
 /// 8 MiB per round, within the 16 MiB stack.
 const PAGES: usize = 2048;
@@ -46,7 +46,7 @@ fn pattern(i: usize) -> u8 {
 /// Counts this round, and returns the number of rounds with this one, or
 /// `None` on an error.
 fn count_round() -> Option<usize> {
-    let fd = kidneyos_syscalls::open(COUNTER_PATH, O_CREATE);
+    let fd = kidneyos_syscalls::open(COUNTER_PATH, O_CREAT | O_RDWR, 0o666);
     if fd < 0 {
         return None;
     }

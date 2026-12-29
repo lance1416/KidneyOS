@@ -29,7 +29,7 @@ _start:
         mov r13, 0xCCCCCCCCCCCCCCCC
         mov r14, 0xDDDDDDDDDDDDDDDD
         mov r15, 0xEEEEEEEEEEEEEEEE
-        mov eax, 0x14 # getpid
+        mov eax, 39 # getpid
         int 0x80
 
         # Sets `bit` in the failure bits if `reg` is not `value`.
@@ -57,7 +57,7 @@ _start:
         pop rax
 
         mov edi, eax
-        mov eax, 0x1 # exit
+        mov eax, 60 # exit
         int 0x80
 
         # `exit` doesn't return.

@@ -12,7 +12,9 @@
 
 use core::ffi::{c_char, c_void};
 use core::ptr::{null, null_mut, read_volatile, write_volatile};
-use kidneyos_syscalls::defs::{Errno, MAP_ANONYMOUS, MAP_PRIVATE, O_CREATE, PROT_READ, PROT_WRITE};
+use kidneyos_syscalls::defs::{
+    Errno, MAP_ANONYMOUS, MAP_PRIVATE, O_CREAT, O_WRONLY, PROT_READ, PROT_WRITE,
+};
 use kidneyos_syscalls::{
     close, exit, getrandom, mmap, munmap, open, spawn, unlink, waitpid, write,
 };
@@ -35,8 +37,10 @@ fn check(number: i32, passed: bool) {
     }
 }
 
-fn is_error(result: i32, error: Errno) -> bool {
-    result as isize == error.to_result()
+fn is_error(result: impl TryInto<isize>, error: Errno) -> bool {
+    result
+        .try_into()
+        .is_ok_and(|result| result == error.to_result())
 }
 
 fn map_anonymous(size: usize) -> *mut u8 {
@@ -53,7 +57,7 @@ fn fill_with_syscall() -> *mut u8 {
     let mut result = 0;
     let mut offset = 0;
     while offset < SIZE {
-        let page = base.wrapping_add(offset).cast::<i8>();
+        let page = base.wrapping_add(offset).cast::<c_void>();
         result = getrandom(page, PAGE_SIZE, 0);
         if result < 0 {
             break;
@@ -64,10 +68,8 @@ fn fill_with_syscall() -> *mut u8 {
     base
 }
 
-/// Grows a tmpfs file until it fails.
-fn fill_tmpfs() {
-    let fd = open(FILL_PATH, O_CREATE);
-    check(3, fd >= 0);
+/// Grows the tmpfs file `fd` until it fails, and closes it.
+fn fill_tmpfs(fd: i32) {
     let mut result;
     loop {
         result = write(fd, CHUNK.as_ptr(), CHUNK.len());
@@ -88,7 +90,7 @@ fn spawn_child() -> i32 {
 kidneyos_syscalls::entry_point!(main);
 
 extern "C" fn main() -> ! {
-    let fd = open(CHILD_PATH, O_CREATE);
+    let fd = open(CHILD_PATH, O_CREAT | O_WRONLY, 0o666);
     check(6, fd >= 0);
     let written = write(fd, CHILD_PROGRAM.as_ptr(), CHILD_PROGRAM.len());
     check(
@@ -97,10 +99,14 @@ extern "C" fn main() -> ! {
     );
     check(8, close(fd) == 0);
 
+    // A new file needs memory too.
+    let fill = open(FILL_PATH, O_CREAT | O_WRONLY, 0o666);
+    check(3, fill >= 0);
+
     // User memory and then file data stop at the reserve, so the kernel can
     // still allocate for the system calls, and fail a spawn cleanly.
     let base = fill_with_syscall();
-    fill_tmpfs();
+    fill_tmpfs(fill);
     check(9, is_error(spawn_child(), Errno::ENOMEM));
     check(10, munmap(base.cast::<c_void>(), SIZE) == 0);
     check(11, unlink(FILL_PATH) == 0);

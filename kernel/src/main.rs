@@ -102,7 +102,7 @@ pub fn start_kernel(
     let kernel_space = Arc::new(kernel_space);
     let mut fds = FdTable::new();
     for file in OpenFile::standard_files() {
-        fds.insert(file).expect("a new table has room");
+        fds.insert(file, false).expect("a new table has room");
     }
     let mut kernel_pcb = Some(ProcessControlBlock {
         cwd: root.root_cwd().expect("the root is mounted"),

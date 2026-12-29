@@ -91,7 +91,7 @@ pub fn thread_system_start(
             .expect("root filesystem is mounted");
         let mut fds = FdTable::new();
         for file in OpenFile::standard_files() {
-            fds.insert(file).expect("a new table has room");
+            fds.insert(file, false).expect("a new table has room");
         }
         start_user_process(image, INIT_PID, cwd, fds)
             .expect("Failed to start the initial program.");

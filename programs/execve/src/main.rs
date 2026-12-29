@@ -5,7 +5,7 @@
 //! error if a call fails, and otherwise with the exit code of `example_rust`.
 
 use core::ffi::c_char;
-use kidneyos_syscalls::O_CREATE;
+use kidneyos_syscalls::{O_CREAT, O_WRONLY};
 
 // `programs.mk` builds it first.
 const TARGET_PROGRAM: &[u8] =
@@ -16,7 +16,7 @@ const TARGET_PATH: *const c_char = c"/example_rust".as_ptr();
 kidneyos_syscalls::entry_point!(main);
 
 extern "C" fn main() -> ! {
-    let fd = kidneyos_syscalls::open(TARGET_PATH, O_CREATE);
+    let fd = kidneyos_syscalls::open(TARGET_PATH, O_CREAT | O_WRONLY, 0o666);
 
     if fd < 0 {
         kidneyos_syscalls::exit(fd);
@@ -25,7 +25,7 @@ extern "C" fn main() -> ! {
     let result = kidneyos_syscalls::write(fd, TARGET_PROGRAM.as_ptr(), TARGET_PROGRAM.len());
 
     if result < 0 {
-        kidneyos_syscalls::exit(result);
+        kidneyos_syscalls::exit(0x100);
     }
 
     kidneyos_syscalls::close(fd);

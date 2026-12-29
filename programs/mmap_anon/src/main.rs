@@ -9,7 +9,7 @@
 use core::ffi::c_void;
 use core::ptr::{null_mut, read_volatile, write_volatile};
 use kidneyos_syscalls::defs::{
-    Errno, MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, O_CREATE, PROT_READ, PROT_WRITE,
+    Errno, MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, O_CREAT, O_RDWR, PROT_READ, PROT_WRITE,
 };
 use kidneyos_syscalls::{close, exit, frames_in_use, mmap, munmap, open, write};
 
@@ -84,7 +84,7 @@ extern "C" fn main() -> ! {
 
     // munmap of the middle page. A system call can't read it any more.
     check(5, munmap(page(1).cast::<c_void>(), PAGE_SIZE) == 0);
-    let fd = open(c"/mmap_anon".as_ptr(), O_CREATE);
+    let fd = open(c"/mmap_anon".as_ptr(), O_CREAT | O_RDWR, 0o666);
     check(6, fd >= 0);
     let result = write(fd, page(1), 1);
     check(7, result as isize == Errno::EFAULT.to_result());

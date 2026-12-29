@@ -12,9 +12,9 @@ test = false
 default = ["stubs"]
 # The syscall stubs. Without them, the crate has only the definitions in `defs`.
 stubs = []
-# The stubs use the `syscall` instruction in place of `int 0x80` (see
-# docs/syscalls.md). `make SYSCALL_INSN=syscall` turns it on.
-syscall-insn = []
+# The stubs use `int 0x80` in place of the `syscall` instruction (see
+# docs/syscalls.md). `make SYSCALL_INSN=int` turns it on.
+int80 = []
 # The zerocopy derives on the structs that the kernel copies to user memory.
 zerocopy = ["dep:zerocopy"]
 

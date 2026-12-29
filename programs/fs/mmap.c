@@ -22,7 +22,7 @@ static void check_page(const volatile uint8_t *addr, uintptr_t number, int code)
 }
 
 int main(void) {
-    int fd = open("/mmap", O_CREATE);
+    int fd = open("/mmap", O_CREAT | O_WRONLY, 0666);
     if (fd < 0) return 1;
     for (uintptr_t number = 0; number < PAGES; number++) {
         for (uintptr_t i = 0; i < PAGE_SIZE; i++) page[i] = expected(number, i);
@@ -30,7 +30,7 @@ int main(void) {
     }
     if (close(fd) != 0) return 3;
 
-    fd = open("/mmap", 0);
+    fd = open("/mmap", O_RDONLY, 0);
     if (fd < 0) return 4;
     uint8_t *addr = (uint8_t *)0x12345000;
     uint8_t *result = mmap(addr, PAGES * PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, 0);

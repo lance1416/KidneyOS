@@ -41,7 +41,8 @@ they would go below it:
 - The frames and page tables of user address spaces (`UserFrames`). A page
   fault then kills the process, a system call gives `ENOMEM`, and `spawn` or
   `execve` gives `ENOMEM`.
-- The growth of a tmpfs file, which gives `ENOSPC`.
+- The growth of a tmpfs file or a new entry in a tmpfs, which gives `ENOSPC`.
+- The buffer of a pipe, which gives `ENOMEM`.
 
 The reserve counts frames, not runs of frames. An allocation of more than one
 frame, such as a kernel stack, can still fail if the free frames aren't

@@ -11,7 +11,7 @@ use core::ffi::c_void;
 use core::hint::black_box;
 use core::mem::transmute;
 use core::ptr::{read_volatile, write_volatile};
-use kidneyos_syscalls::defs::{MAP_PRIVATE, O_CREATE, PROT_READ};
+use kidneyos_syscalls::defs::{MAP_PRIVATE, O_CREAT, O_RDONLY, O_RDWR, PROT_READ};
 use kidneyos_syscalls::{close, exit, ftruncate, getpid, mmap, open};
 
 const MAPPING: *mut u8 = 0x1234_5000 as *mut u8;
@@ -28,11 +28,11 @@ fn execute_stack() {
 /// Writes to a read-only page of a file mapping, after a read maps the page.
 fn write_read_only_mapping() {
     let path = c"/prot_fault".as_ptr();
-    let fd = open(path, O_CREATE);
+    let fd = open(path, O_CREAT | O_RDWR, 0o666);
     if fd < 0 || ftruncate(fd, 4096) < 0 || close(fd) < 0 {
         exit(2);
     }
-    let fd = open(path, 0);
+    let fd = open(path, O_RDONLY, 0);
     let mapping = mmap(
         MAPPING.cast::<c_void>(),
         4096,

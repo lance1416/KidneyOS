@@ -5,9 +5,8 @@ and the rules for pointers to user memory.
 
 ## Calling convention
 
-A program makes a system call with the instruction `int 0x80` or the
-instruction `syscall`. Both use the same registers, which are those of Linux's
-`syscall`:
+A program makes a system call with the instruction `syscall` or the
+instruction `int 0x80`. Both use the numbers and registers of x86_64 Linux:
 
 | Register | Contents |
 | --- | --- |
@@ -20,9 +19,8 @@ bits.
 
 ### Choosing the instruction
 
-The stubs in `syscalls/src/lib.rs` use `int 0x80`. `make SYSCALL_INSN=syscall`
-builds the stubs with the `syscall` instruction. The assembly programs always
-use `int 0x80`.
+The stubs in `syscalls/src/lib.rs` use `syscall`. `make SYSCALL_INSN=int`
+builds the stubs with `int 0x80`.
 
 ## Results and errors
 
@@ -35,62 +33,64 @@ The values of the errors are those of Linux, and are in the `Errno` enum in
 
 ## The calls
 
-The numbers are those of i386 Linux, except for `spawn` and `frames_in_use`,
-which only KidneyOS has. The constants (`SYS_*`) are in
-`syscalls/src/defs.rs`, and the kernel's table is `syscalls!` in
+The numbers, arguments and structures are those of x86_64 Linux, except for
+`spawn` and `frames_in_use`, which only KidneyOS has. The constants (`SYS_*`)
+are in `syscalls/src/defs.rs`, and the kernel's table is `syscalls!` in
 `kernel/src/user_program/syscall.rs`. Unless a note says otherwise, a call
-works as on Linux.
+works as on Linux. An unknown flag gives `EINVAL`.
 
 ### Processes and time
 
 | Number | Call | Notes |
 | --- | --- | --- |
-| `0x01` | `exit(code)` | See [Processes](./process-model.md#ending-exit). |
-| `0x02` | `fork()` | Not implemented: gives `ENOSYS`. Use `spawn`. |
-| `0x07` | `waitpid(pid, stat, options)` | See [Processes](./process-model.md#reaping-waitpid). |
-| `0x0b` | `execve(filename, argv, envp)` | See [Processes](./process-model.md#starting-a-program-spawn). |
-| `0x14` | `getpid()` | |
-| `0x40` | `getppid()` | |
-| `0x9e` | `scheduler_yield()` | Linux's `sched_yield`. |
-| `0xa2` | `nanosleep(duration, remainder)` | Nothing interrupts it, so it never writes `remainder`. |
-| `0x109` | `clock_gettime(clock_id, timespec)` | The clocks are `CLOCK_REALTIME`, `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME`, and the `RAW` and `COARSE` clocks, which are not different from the others. |
-| `0x163` | `getrandom(buf, size, flags)` | Fails with `ENOSYS` if the CPU has no RDRAND. |
-| `0x200` | `spawn(path, argv, envp)` | Starts a program as a child process and returns its pid. See [Processes](./process-model.md#starting-a-program-spawn). |
-| `0x201` | `frames_in_use()` | Returns the number of physical frames in use, for leak tests. |
+| 24 | `sched_yield()` | |
+| 35 | `nanosleep(duration, remainder)` | Nothing interrupts it, so it never writes `remainder`. |
+| 39 | `getpid()` | |
+| 57 | `fork()` | Not implemented: gives `ENOSYS`. Use `spawn`. |
+| 59 | `execve(filename, argv, envp)` | See [Processes](./process-model.md#starting-a-program-spawn). |
+| 60 | `exit(code)` | See [Processes](./process-model.md#ending-exit). |
+| 61 | `wait4(pid, status, options, rusage)` | `rusage` gets zeroes. The stub `waitpid` calls it. See [Processes](./process-model.md#reaping-waitpid). |
+| 110 | `getppid()` | |
+| 228 | `clock_gettime(clock_id, timespec)` | The clocks are `CLOCK_REALTIME`, `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME`, and the `RAW` and `COARSE` clocks, which are not different from the others. |
+| 318 | `getrandom(buf, size, flags)` | Never blocks, so the `GRND_*` flags have no effect. Fails with `ENOSYS` if the CPU has no RDRAND. |
+| 1000 | `spawn(path, argv, envp)` | Starts a program as a child process and returns its pid. See [Processes](./process-model.md#starting-a-program-spawn). |
+| 1001 | `frames_in_use()` | Returns the number of physical frames in use, for leak tests. |
 
 ### Files
 
 | Number | Call | Notes |
 | --- | --- | --- |
-| `0x03` | `read(fd, buffer, count)` | On the [console](./process-model.md#the-console), waits for a line from the keyboard. |
-| `0x04` | `write(fd, buffer, count)` | |
-| `0x05` | `open(name, flags)` | The only flag is `O_CREATE`. Others give `EINVAL`. |
-| `0x06` | `close(fd)` | |
-| `0x29` | `dup(fd)` | |
-| `0x2a` | `pipe(fds)` | |
-| `0x3f` | `dup2(old_fd, new_fd)` | |
-| `0x5a` | `mmap(addr, length, prot, flags, fd, offset)` | `flags` must include `MAP_PRIVATE`, and can include `MAP_FIXED` and `MAP_ANONYMOUS`; other flags give `EINVAL`. `prot` must include `PROT_READ`. See [`mmap`](#mmap). |
-| `0x5b` | `munmap(addr, length)` | `addr` must be page-aligned, and `length` not zero. Succeeds if nothing is mapped in the range. |
-| `0x5d` | `ftruncate(fd, size)` | |
-| `0x6c` | `fstat(fd, statbuf)` | |
-| `0x8c` | `lseek(fd, offset, whence)` | Has the number of `_llseek`, but takes the offset by value and returns the new offset. |
+| 0 | `read(fd, buffer, count)` | On the [console](./process-model.md#the-console), waits for a line from the keyboard. |
+| 1 | `write(fd, buffer, count)` | |
+| 2 | `open(path, flags, mode)` | The flags are `O_RDONLY`, `O_WRONLY`, `O_RDWR`, `O_CREAT`, `O_EXCL`, `O_TRUNC`, `O_APPEND`, `O_DIRECTORY` and `O_CLOEXEC`. `mode` is ignored: there are no file permissions. |
+| 3 | `close(fd)` | |
+| 5 | `fstat(fd, statbuf)` | The owner and the times are zero. |
+| 8 | `lseek(fd, offset, whence)` | |
+| 9 | `mmap(addr, length, prot, flags, fd, offset)` | `flags` must include `MAP_PRIVATE`, and can include `MAP_FIXED` and `MAP_ANONYMOUS`. `prot` must include `PROT_READ`. See [`mmap`](#mmap). |
+| 11 | `munmap(addr, length)` | `addr` must be page-aligned, and `length` not zero. Succeeds if nothing is mapped in the range. |
+| 22 | `pipe(fds)` | |
+| 32 | `dup(fd)` | |
+| 33 | `dup2(old_fd, new_fd)` | |
+| 77 | `ftruncate(fd, size)` | |
+| 292 | `dup3(old_fd, new_fd, flags)` | The only flag is `O_CLOEXEC`. |
+| 293 | `pipe2(fds, flags)` | The only flag is `O_CLOEXEC`. |
 
 ### Directories and file systems
 
 | Number | Call | Notes |
 | --- | --- | --- |
-| `0x09` | `link(source, dest)` | |
-| `0x0a` | `unlink(path)` | |
-| `0x0c` | `chdir(path)` | |
-| `0x15` | `mount(device, target, filesystem_type)` | See [File systems](./file-system.md#file-systems) for the types. `device` is the name of a [block device](./block-devices.md), or empty for `tmpfs`. An unknown type or device gives `ENODEV`. |
-| `0x16` | `unmount(path)` | |
-| `0x24` | `sync()` | |
-| `0x26` | `rename(source, dest)` | See [Differences from Linux](./file-system.md#differences-from-linux). |
-| `0x27` | `mkdir(path)` | |
-| `0x28` | `rmdir(path)` | |
-| `0x53` | `symlink(source, dest)` | |
-| `0x8d` | `getdents(fd, output, size)` | |
-| `0xb7` | `getcwd(buf, size)` | Returns 0 on success. |
+| 79 | `getcwd(buf, size)` | Returns the size of the path with its NUL byte. |
+| 80 | `chdir(path)` | |
+| 82 | `rename(source, dest)` | |
+| 83 | `mkdir(path, mode)` | `mode` is ignored. |
+| 84 | `rmdir(path)` | |
+| 86 | `link(source, dest)` | |
+| 87 | `unlink(path)` | |
+| 88 | `symlink(source, dest)` | |
+| 162 | `sync()` | |
+| 165 | `mount(source, target, type, flags, data)` | See [File systems](./file-system.md#file-systems) for the types. `source` is the name of a [block device](./block-devices.md), and is ignored for `tmpfs`. `flags` must be 0. An unknown type or device gives `ENODEV`. |
+| 166 | `umount2(target, flags)` | `flags` must be 0. The stub `umount` calls it. |
+| 217 | `getdents64(fd, output, size)` | |
 
 ### `mmap`
 
@@ -132,7 +132,7 @@ A failed check gives `EFAULT`. If the kernel can't map a page, the call gives
 Only the thread of a process changes its mappings, and a process has one
 thread. So no page goes away between the check and the copy.
 
-A call transfers at most 128 KiB. `read`, `getdents` and `getrandom` check the
+A call transfers at most 128 KiB. `read`, `getdents64` and `getrandom` check the
 whole buffer, up to that size, before they transfer anything. So a `count`
 that is larger than the buffer can give `EFAULT`, where Linux gives a short
 result.

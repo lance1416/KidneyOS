@@ -29,7 +29,7 @@ make smoke-test smoke-programs
 make KIDNEYOS_TEST=<name> smoke-test      # for each boot-time test below
 make PROFILE=release KIDNEYOS_TEST=smep smoke-test
 make PROFILE=release KIDNEYOS_TEST=smap smoke-test
-make SYSCALL_INSN=syscall smoke-programs  # the programs with `syscall`
+make SYSCALL_INSN=int smoke-programs      # the programs with `int 0x80`
 make ktest
 make PROFILE=release smoke-test
 make PROFILE=release ktest

@@ -21,3 +21,9 @@ crates = ["syscalls"]
 [export]
 # Errno isn't used by any stub's signature, which is what cbindgen exports.
 include = ["Errno"]
+
+# The names that C programs use on Linux.
+[export.rename]
+"Dirent64" = "linux_dirent64"
+"Stat" = "stat"
+"Timespec" = "timespec"

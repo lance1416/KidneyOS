@@ -80,6 +80,10 @@ pub enum Error {
     Corrupt(&'static str),
     /// The operation is not permitted.
     NotPermitted,
+    /// The file is not open for this access.
+    AccessDenied,
+    /// The kernel has no memory left.
+    NoMemory,
 }
 
 impl From<BlockError> for Error {
@@ -126,6 +130,8 @@ impl core::fmt::Display for Error {
             Self::Block(error) => write!(f, "{error}"),
             Self::Corrupt(what) => write!(f, "corrupt file system: {what}"),
             Self::NotPermitted => write!(f, "operation not permitted"),
+            Self::AccessDenied => write!(f, "permission denied"),
+            Self::NoMemory => write!(f, "out of memory"),
         }
     }
 }
@@ -160,6 +166,8 @@ impl From<Error> for Errno {
             Error::Io | Error::Corrupt(_) => Errno::EIO,
             Error::Block(error) => error.into(),
             Error::NotPermitted => Errno::EPERM,
+            Error::AccessDenied => Errno::EACCES,
+            Error::NoMemory => Errno::ENOMEM,
         }
     }
 }
@@ -205,11 +213,22 @@ pub enum INodeType {
 }
 
 impl INodeType {
-    pub fn to_u8(self) -> u8 {
+    /// The type in `d_type` of a directory entry.
+    pub fn dirent_type(self) -> u8 {
         match self {
-            Self::File => syscall::S_REGULAR_FILE,
-            Self::Link => syscall::S_SYMLINK,
-            Self::Directory => syscall::S_DIRECTORY,
+            Self::File => syscall::DT_REG,
+            Self::Link => syscall::DT_LNK,
+            Self::Directory => syscall::DT_DIR,
+        }
+    }
+
+    /// The type and the permissions in `st_mode`. KidneyOS has no permissions:
+    /// everything is allowed.
+    pub fn mode(self) -> u32 {
+        match self {
+            Self::File => syscall::S_IFREG | 0o755,
+            Self::Link => syscall::S_IFLNK | 0o777,
+            Self::Directory => syscall::S_IFDIR | 0o755,
         }
     }
 }
@@ -361,6 +380,20 @@ pub trait FileSystem: Sized + Sync + Send {
         parent: &mut Self::FileHandle,
         name: &Path,
     ) -> Result<INodeNum>;
+    /// Moves an entry. If `dest_name` exists, the entry replaces it, and the file
+    /// system must keep the replaced inode until [`Self::release`].
+    ///
+    /// The caller makes sure that a replaced entry is of the same kind (an empty
+    /// directory for a directory, something else for anything else), and that a
+    /// directory doesn't move into itself. Without support for this method, the
+    /// kernel renames files with [`Self::link`] and [`Self::unlink`].
+    fn rename(
+        &mut self,
+        source_parent: &mut Self::FileHandle,
+        source_name: &Path,
+        dest_parent: &mut Self::FileHandle,
+        dest_name: &Path,
+    ) -> Result<()>;
     /// Reads the target of a symbolic link into `buf`, and returns it. Returns
     /// `None` if `buf` is smaller than the link's [`FileInfo::size`].
     fn readlink<'a>(
@@ -417,6 +450,15 @@ pub trait SimpleFileSystem: Sized + Send + Sync {
         Err(Error::Unsupported)
     }
     fn symlink(&mut self, link: &Path, parent: INodeNum, name: &Path) -> Result<INodeNum> {
+        Err(Error::Unsupported)
+    }
+    fn rename(
+        &mut self,
+        source_parent: INodeNum,
+        source_name: &Path,
+        dest_parent: INodeNum,
+        dest_name: &Path,
+    ) -> Result<()> {
         Err(Error::Unsupported)
     }
     /// The target of a symbolic link.
@@ -514,6 +556,15 @@ impl<F: SimpleFileSystem> FileSystem for F {
         name: &Path,
     ) -> Result<INodeNum> {
         SimpleFileSystem::symlink(self, link, parent.0, name)
+    }
+    fn rename(
+        &mut self,
+        source_parent: &mut Self::FileHandle,
+        source_name: &Path,
+        dest_parent: &mut Self::FileHandle,
+        dest_name: &Path,
+    ) -> Result<()> {
+        SimpleFileSystem::rename(self, source_parent.0, source_name, dest_parent.0, dest_name)
     }
     fn readlink<'a>(
         &mut self,

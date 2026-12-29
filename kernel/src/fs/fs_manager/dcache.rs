@@ -1,19 +1,19 @@
 //! The dentry cache: the entries of the directories that the kernel has read.
 //! Each [`FileSystemManager`] has its own.
 //!
-//! Each entry gets an id, and ids only grow. The offset of an open directory
-//! is the id of the next entry to read, so `getdents` does not skip or repeat
+//! Each entry gets an id, and ids only grow. The entries `.` and `..` have the
+//! first two. The offset of an open directory is the id of the next entry to read, so `getdents` does not skip or repeat
 //! entries when others are added or removed.
 //!
 //! [`FileSystemManager`]: super::manager::FileSystemManager
 
 use super::mount::FileSystemID;
 use crate::user_program::abi::{DIRENT_NAME_OFFSET, UserDirentHeader};
-use crate::user_program::syscall::Dirent;
+use crate::user_program::syscall::Dirent64;
 use crate::vfs::{Error, INodeNum, INodeType, OwnedDirEntry, OwnedPath, Path, Result};
 use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
-use core::mem::{align_of, size_of};
+use core::mem::align_of;
 use zerocopy::IntoBytes;
 
 /// A cached directory. It is made when the entries of its parent are read, so
@@ -56,14 +56,26 @@ impl Directory {
     }
 }
 
-/// The entries of one directory.
-#[derive(Default)]
+/// The id of the first entry after `.` and `..`.
+const FIRST_ID: u64 = 2;
+
+/// The entries of one directory, without `.` and `..`.
 pub(super) struct Entries {
     by_id: BTreeMap<u64, OwnedDirEntry>,
     /// The ids by name.
     by_name: BTreeMap<OwnedPath, u64>,
     /// The id of the next new entry.
     next_id: u64,
+}
+
+impl Default for Entries {
+    fn default() -> Self {
+        Self {
+            by_id: BTreeMap::new(),
+            by_name: BTreeMap::new(),
+            next_id: FIRST_ID,
+        }
+    }
 }
 
 impl Entries {
@@ -105,29 +117,45 @@ impl Entries {
     }
 
     /// Writes the entries from id `offset` on into `output`, each one as a
-    /// [`Dirent`] followed by its NUL-terminated name and padded to the
-    /// alignment of a `Dirent`. Moves `offset` past the entries written, and
-    /// returns the number of bytes written.
+    /// [`Dirent64`] followed by its NUL-terminated name and padded to the
+    /// alignment of a `Dirent64`. Moves `offset` past the entries written, and
+    /// returns the number of bytes written. The directory is `inode`, and its
+    /// parent is `parent`.
     ///
     /// Returns [`Error::BufferTooSmall`] if there is an entry but none fits.
-    pub fn getdents(&self, offset: &mut u64, output: &mut [u8]) -> Result<usize> {
+    pub fn getdents(
+        &self,
+        inode: INodeNum,
+        parent: INodeNum,
+        offset: &mut u64,
+        output: &mut [u8],
+    ) -> Result<usize> {
+        let start = *offset;
+        let dots = [(0, inode, "."), (1, parent, "..")]
+            .into_iter()
+            .filter(|&(id, ..)| id >= start)
+            .map(|(id, inode, name)| (id, inode, INodeType::Directory, name));
+        let entries = self
+            .by_id
+            .range(start..)
+            .map(|(&id, entry)| (id, entry.inode, entry.r#type, entry.name.as_ref()));
+
         let mut bytes_written = 0;
-        for (&id, entry) in self.by_id.range(*offset..) {
-            let name = entry.name.as_bytes();
-            let length = (size_of::<Dirent>().max(DIRENT_NAME_OFFSET) + name.len() + 1)
-                .next_multiple_of(align_of::<Dirent>());
+        for (id, inode, r#type, name) in dots.chain(entries) {
+            let name = name.as_bytes();
+            let length =
+                (DIRENT_NAME_OFFSET + name.len() + 1).next_multiple_of(align_of::<Dirent64>());
             if output.len() - bytes_written < length {
                 if bytes_written == 0 {
                     return Err(Error::BufferTooSmall);
                 }
                 break;
             }
-            let reclen = u16::try_from(length).map_err(|_| Error::NameTooLong)?;
             let header = UserDirentHeader {
-                offset: (id + 1).cast_signed(),
-                inode: entry.inode,
-                reclen,
-                r#type: entry.r#type.to_u8(),
+                d_ino: inode.into(),
+                d_off: (id + 1).cast_signed(),
+                d_reclen: u16::try_from(length).map_err(|_| Error::NameTooLong)?,
+                d_type: r#type.dirent_type(),
             };
             let record = &mut output[bytes_written..bytes_written + length];
             let (head, rest) = record.split_at_mut(DIRENT_NAME_OFFSET);
@@ -162,7 +190,7 @@ mod tests {
         entries.add(2, INodeType::File, "b");
         assert_eq!(entries.remove("a").map(|entry| entry.inode), Some(1));
         entries.add(3, INodeType::Directory, "a");
-        assert_eq!(names(&entries), [(1, "b"), (2, "a")]);
+        assert_eq!(names(&entries), [(3, "b"), (4, "a")]);
         assert_eq!(
             entries.get("a").map(|entry| entry.r#type),
             Some(INodeType::Directory)
@@ -176,7 +204,7 @@ mod tests {
         let mut entries = Entries::default();
         entries.add(1, INodeType::File, "a");
         entries.add(2, INodeType::Link, "a");
-        assert_eq!(names(&entries), [(1, "a")]);
+        assert_eq!(names(&entries), [(3, "a")]);
         assert_eq!(entries.get("a").map(|entry| entry.inode), Some(2));
     }
 
@@ -187,20 +215,25 @@ mod tests {
             entries.add(inode, INodeType::File, name);
         }
         let mut output = vec![0; 4096];
+        let mut getdents = |entries: &Entries, offset: &mut u64, size: usize| {
+            entries.getdents(8, 9, offset, &mut output[..size])
+        };
         let mut offset = 0;
-        let one = entries.getdents(&mut offset, &mut output).unwrap() / 3;
-        assert_eq!(offset, 3);
+        // `.`, `..` and three entries, all of the same size.
+        let one = getdents(&entries, &mut offset, 4096).unwrap() / 5;
+        assert_eq!(offset, 5);
         // Entries removed and added while the directory is read.
         entries.remove("a");
         entries.add(4, INodeType::File, "d");
+        offset = 3;
+        assert_eq!(getdents(&entries, &mut offset, 4096), Ok(3 * one));
+        assert_eq!(offset, 6);
+        assert_eq!(getdents(&entries, &mut offset, 4096), Ok(0));
         offset = 1;
-        assert_eq!(entries.getdents(&mut offset, &mut output).unwrap(), 3 * one);
-        assert_eq!(offset, 4);
-        assert_eq!(entries.getdents(&mut offset, &mut output).unwrap(), 0);
-        let mut small = vec![0; one - 1];
-        offset = 0;
+        assert_eq!(getdents(&entries, &mut offset, one), Ok(one));
+        assert_eq!(offset, 2);
         assert_eq!(
-            entries.getdents(&mut offset, &mut small),
+            getdents(&entries, &mut offset, one - 1),
             Err(Error::BufferTooSmall)
         );
     }

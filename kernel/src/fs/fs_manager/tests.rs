@@ -1,8 +1,9 @@
 //! Host tests of the root file system, on TempFS.
 
 use super::*;
-use crate::user_program::syscall::{self, Dirent};
+use crate::user_program::syscall::{self, Dirent64};
 use crate::vfs::tempfs::TempFS;
+use crate::vfs::{DirEntries, FileInfo, INodeNum, SimpleFileSystem};
 use alloc::vec;
 use kidneyos_syscalls::defs::Errno;
 use std::ffi::CStr;
@@ -20,7 +21,7 @@ fn setup() -> (RootFileSystem, FsLocation) {
 /// Creates the file `path` with `contents`, and returns it open.
 fn create(root: &mut RootFileSystem, path: &str, mut contents: &[u8]) -> OpenFile {
     let cwd = root.get_root().unwrap();
-    let file = root.open(cwd, path, Mode::CreateReadWrite).unwrap();
+    let file = root.open(cwd, path, OpenOptions::CREATE).unwrap();
     while !contents.is_empty() {
         let n = root.write(&file, contents).unwrap();
         assert!(n > 0);
@@ -37,7 +38,7 @@ fn make_file(root: &mut RootFileSystem, path: &str, contents: &[u8]) {
 
 /// The contents of the file `path`.
 fn contents(root: &mut RootFileSystem, cwd: FsLocation, path: &str) -> Result<Vec<u8>> {
-    let file = root.open(cwd, path, Mode::ReadWrite)?;
+    let file = root.open(cwd, path, OpenOptions::READ)?;
     let mut data = vec![0; 64];
     let n = root.read(&file, &mut data);
     root.close(file)?;
@@ -47,31 +48,32 @@ fn contents(root: &mut RootFileSystem, cwd: FsLocation, path: &str) -> Result<Ve
 
 /// The records that `getdents` wrote into `bytes`: each name with its
 /// header.
-fn parse_dirents(bytes: &[u8]) -> Vec<(String, Dirent)> {
+fn parse_dirents(bytes: &[u8]) -> Vec<(String, Dirent64)> {
     let mut entries = vec![];
     let mut offset = 0;
     while offset < bytes.len() {
-        // SAFETY: getdents writes whole records, each one a `Dirent` header
+        // SAFETY: getdents writes whole records, each one a `Dirent64` header
         // and then its name.
-        let header: Dirent =
-            unsafe { core::ptr::read_unaligned(bytes[offset..].as_ptr().cast::<Dirent>()) };
-        let name = &bytes[offset + core::mem::offset_of!(Dirent, name)..];
+        let header: Dirent64 =
+            unsafe { core::ptr::read_unaligned(bytes[offset..].as_ptr().cast::<Dirent64>()) };
+        let name = &bytes[offset + core::mem::offset_of!(Dirent64, d_name)..];
         let name = CStr::from_bytes_until_nul(name).unwrap();
         entries.push((name.to_str().unwrap().into(), header));
-        offset += usize::from(header.reclen);
+        offset += usize::from(header.d_reclen);
     }
     entries
 }
 
-/// The names in the directory `path`, sorted.
+/// The names in the directory `path` without `.` and `..`, sorted.
 fn list(root: &mut RootFileSystem, cwd: FsLocation, path: &str) -> Vec<String> {
-    let dir = root.open(cwd, path, Mode::ReadWrite).unwrap();
+    let dir = root.open(cwd, path, OpenOptions::READ).unwrap();
     let mut buffer = vec![0u64; 512];
     let n = root.getdents(&dir, buffer.as_mut_bytes()).unwrap();
     root.close(dir).unwrap();
     let mut names: Vec<String> = parse_dirents(&buffer.as_bytes()[..n])
         .into_iter()
         .map(|(name, _)| name)
+        .filter(|name| name != "." && name != "..")
         .collect();
     names.sort();
     names
@@ -166,7 +168,7 @@ fn dot_dot_crosses_mount_points() {
     root.chdir(&mut wd, "/m/sub").unwrap();
     assert_eq!(contents(&mut root, wd.dir, "../../top").unwrap(), b"top");
     root.chdir(&mut wd, "../..").unwrap();
-    assert_eq!(wd.path, "/");
+    assert_eq!(root.path_of(wd.dir).unwrap(), "/");
     assert_eq!(wd.dir, cwd);
     root.release_cwd(wd);
 }
@@ -179,13 +181,13 @@ fn symlink_loop_is_eloop() {
     root.symlink(cwd, "self", "/self").unwrap();
     for path in ["/a", "/b", "/self", "/a/x"] {
         assert_eq!(
-            errno(root.open(cwd, path, Mode::ReadWrite)),
+            errno(root.open(cwd, path, OpenOptions::READ)),
             Errno::ELOOP,
             "{path}"
         );
     }
     assert_eq!(
-        errno(root.open(cwd, "/a", Mode::CreateReadWrite)),
+        errno(root.open(cwd, "/a", OpenOptions::CREATE)),
         Errno::ELOOP
     );
     // A chain within the limit works.
@@ -197,7 +199,10 @@ fn symlink_loop_is_eloop() {
     }
     assert_eq!(contents(&mut root, cwd, "/l39").unwrap(), b"end");
     root.symlink(cwd, "/l39", "/l40").unwrap();
-    assert_eq!(errno(root.open(cwd, "/l40", Mode::ReadWrite)), Errno::ELOOP);
+    assert_eq!(
+        errno(root.open(cwd, "/l40", OpenOptions::READ)),
+        Errno::ELOOP
+    );
 }
 
 #[test]
@@ -209,7 +214,7 @@ fn unlink() {
     root.write(&file, b"hello").unwrap();
     // ...but not opened.
     assert_eq!(
-        root.open(cwd, "/file", Mode::ReadWrite).unwrap_err(),
+        root.open(cwd, "/file", OpenOptions::READ).unwrap_err(),
         Error::NotFound
     );
     root.close(file).unwrap();
@@ -239,7 +244,7 @@ fn failed_unlink_and_rmdir_keep_the_entry() {
     root.rmdir(cwd, "/dir/").unwrap();
     assert_eq!(list(&mut root, cwd, "/"), ["file"]);
     assert_eq!(
-        errno(root.open(cwd, "/dir", Mode::ReadWrite)),
+        errno(root.open(cwd, "/dir", OpenOptions::READ)),
         Errno::ENOENT
     );
 }
@@ -250,7 +255,7 @@ fn link_and_symlink() {
     let file = create(&mut root, "/file", b"hello");
     for method in [RootFileSystem::link, RootFileSystem::symlink] {
         method(&mut root, cwd, "/file", "/file2").unwrap();
-        let file2 = root.open(cwd, "/file2", Mode::ReadWrite).unwrap();
+        let file2 = root.open(cwd, "/file2", OpenOptions::READ).unwrap();
         let info1 = root.fstat(&file).unwrap();
         let info2 = root.fstat(&file2).unwrap();
         assert_eq!(info1.inode, info2.inode);
@@ -278,7 +283,7 @@ fn link_does_not_follow_the_last_symlink() {
     root.unlink(cwd, "/file").unwrap();
     // `/hard` is a second name of the link, which now leads nowhere.
     assert_eq!(
-        errno(root.open(cwd, "/hard", Mode::ReadWrite)),
+        errno(root.open(cwd, "/hard", OpenOptions::READ)),
         Errno::ENOENT
     );
 }
@@ -305,22 +310,109 @@ fn rename() {
     assert_eq!(list(&mut root, cwd, "/"), ["file2"]);
     // Onto itself: nothing happens.
     root.rename(cwd, "/file2", "/file2").unwrap();
-    make_file(&mut root, "/other", b"");
-    assert_eq!(errno(root.rename(cwd, "/file2", "/other")), Errno::EEXIST);
     assert_eq!(errno(root.rename(cwd, "/missing", "/x")), Errno::ENOENT);
     assert_eq!(errno(root.rename(cwd, "/file2/", "/x")), Errno::ENOTDIR);
-    assert_eq!(errno(root.rename(cwd, "/", "/x")), Errno::EBUSY);
-    assert_eq!(errno(root.rename(cwd, "/file2", "/.")), Errno::EINVAL);
-    assert_eq!(list(&mut root, cwd, "/"), ["file2", "other"]);
+    for (source, dest) in [("/", "/x"), ("/file2", "/."), ("/file2", "/")] {
+        assert_eq!(errno(root.rename(cwd, source, dest)), Errno::EBUSY);
+    }
+    assert_eq!(list(&mut root, cwd, "/"), ["file2"]);
 }
 
 #[test]
-fn rename_of_a_directory_is_eperm() {
+fn rename_replaces_a_file() {
     let (mut root, cwd) = setup();
+    make_file(&mut root, "/new", b"new");
+    let old = create(&mut root, "/old", b"old");
+    let (fs, inode) = root.inode_of(&old).unwrap();
+    root.rename(cwd, "/new", "/old").unwrap();
+    assert_eq!(list(&mut root, cwd, "/"), ["old"]);
+    assert_eq!(contents(&mut root, cwd, "/old").unwrap(), b"new");
+    // The replaced file is freed when it is closed.
+    assert_eq!(root.read_direct(fs, inode, 0, &mut [0; 3]), Ok(3));
+    root.close(old).unwrap();
+    assert_eq!(
+        errno(root.read_direct(fs, inode, 0, &mut [0; 3])),
+        Errno::ENOENT
+    );
+    // Two names of one file: nothing happens.
+    root.link(cwd, "/old", "/link").unwrap();
+    root.rename(cwd, "/old", "/link").unwrap();
+    assert_eq!(list(&mut root, cwd, "/"), ["link", "old"]);
+}
+
+#[test]
+fn rename_moves_a_directory() {
+    let (mut root, cwd) = setup();
+    for dir in ["/a", "/a/dir", "/a/dir/sub", "/b", "/b/empty"] {
+        root.mkdir(cwd, dir).unwrap();
+    }
+    make_file(&mut root, "/a/dir/file", b"x");
+    let mut wd = root.root_cwd().unwrap();
+    root.chdir(&mut wd, "/a/dir/sub").unwrap();
+    // The new parent and the paths follow the move.
+    root.rename(cwd, "/a/dir/", "/b/empty").unwrap();
+    assert_eq!(root.path_of(wd.dir).unwrap(), "/b/empty/sub");
+    assert_eq!(contents(&mut root, wd.dir, "../file").unwrap(), b"x");
+    assert_eq!(list(&mut root, wd.dir, "../.."), ["empty"]);
+    assert_eq!(list(&mut root, cwd, "/a"), Vec::<String>::new());
+    root.release_cwd(wd);
+
+    // Not into itself, and only onto an empty directory.
+    for dest in ["/b/x", "/b/empty/x", "/b/empty/sub/x"] {
+        assert_eq!(errno(root.rename(cwd, "/b", dest)), Errno::EINVAL);
+    }
+    assert_eq!(errno(root.rename(cwd, "/a", "/b")), Errno::ENOTEMPTY);
+    make_file(&mut root, "/file", b"");
+    assert_eq!(errno(root.rename(cwd, "/a", "/file")), Errno::ENOTDIR);
+    assert_eq!(errno(root.rename(cwd, "/file", "/a")), Errno::EISDIR);
+    assert_eq!(list(&mut root, cwd, "/"), ["a", "b", "file"]);
+    // Not a mount point.
+    root.mount(cwd, "/a", TempFS::new()).unwrap();
+    assert_eq!(errno(root.rename(cwd, "/a", "/c")), Errno::EBUSY);
+    assert_eq!(errno(root.rename(cwd, "/file", "/a/f")), Errno::EXDEV);
+}
+
+/// A tmpfs without [`SimpleFileSystem::rename`].
+struct NoRename(TempFS);
+
+impl SimpleFileSystem for NoRename {
+    fn root(&self) -> INodeNum {
+        SimpleFileSystem::root(&self.0)
+    }
+    fn create(&mut self, parent: INodeNum, name: &Path) -> Result<INodeNum> {
+        SimpleFileSystem::create(&mut self.0, parent, name)
+    }
+    fn mkdir(&mut self, parent: INodeNum, name: &Path) -> Result<INodeNum> {
+        SimpleFileSystem::mkdir(&mut self.0, parent, name)
+    }
+    fn readdir(&mut self, dir: INodeNum) -> Result<DirEntries> {
+        SimpleFileSystem::readdir(&mut self.0, dir)
+    }
+    fn stat(&mut self, file: INodeNum) -> Result<FileInfo> {
+        SimpleFileSystem::stat(&mut self.0, file)
+    }
+    fn link(&mut self, source: INodeNum, parent: INodeNum, name: &Path) -> Result<()> {
+        SimpleFileSystem::link(&mut self.0, source, parent, name)
+    }
+    fn unlink(&mut self, parent: INodeNum, name: &Path) -> Result<()> {
+        SimpleFileSystem::unlink(&mut self.0, parent, name)
+    }
+}
+
+#[test]
+fn rename_without_support_of_the_file_system() {
+    let mut root = RootFileSystem::new();
+    root.mount_root(NoRename(TempFS::new())).unwrap();
+    let cwd = root.get_root().unwrap();
+    for file in ["/a", "/b"] {
+        make_file(&mut root, file, b"");
+    }
     root.mkdir(cwd, "/dir").unwrap();
+    root.rename(cwd, "/a", "/dir/c").unwrap();
+    assert_eq!(list(&mut root, cwd, "/dir"), ["c"]);
+    assert_eq!(errno(root.rename(cwd, "/b", "/dir/c")), Errno::EPERM);
     assert_eq!(errno(root.rename(cwd, "/dir", "/dir2")), Errno::EPERM);
-    assert_eq!(errno(root.rename(cwd, "/dir/", "/dir2")), Errno::EPERM);
-    assert_eq!(list(&mut root, cwd, "/"), ["dir"]);
+    assert_eq!(list(&mut root, cwd, "/"), ["b", "dir"]);
 }
 
 #[test]
@@ -329,11 +421,11 @@ fn regular_file_as_a_parent_is_enotdir() {
     make_file(&mut root, "/file", b"");
     assert_eq!(errno(root.mkdir(cwd, "/file/dir")), Errno::ENOTDIR);
     assert_eq!(
-        errno(root.open(cwd, "/file/new", Mode::CreateReadWrite)),
+        errno(root.open(cwd, "/file/new", OpenOptions::CREATE)),
         Errno::ENOTDIR
     );
     assert_eq!(
-        errno(root.open(cwd, "/file/new", Mode::ReadWrite)),
+        errno(root.open(cwd, "/file/new", OpenOptions::READ)),
         Errno::ENOTDIR
     );
     assert_eq!(errno(root.symlink(cwd, "/x", "/file/link")), Errno::ENOTDIR);
@@ -359,16 +451,77 @@ fn bad_symlinks() {
     assert_eq!(errno(root.symlink(cwd, "/x", "/new/")), Errno::ENOTDIR);
     root.symlink(cwd, "/x", "/link").unwrap();
     assert_eq!(errno(root.symlink(cwd, "/y", "/link")), Errno::EEXIST);
-    // It leads nowhere, and O_CREAT does not make its target.
+    // It leads nowhere.
     assert_eq!(
-        errno(root.open(cwd, "/link", Mode::ReadWrite)),
+        errno(root.open(cwd, "/link", OpenOptions::READ)),
         Errno::ENOENT
     );
-    assert_eq!(
-        errno(root.open(cwd, "/link", Mode::CreateReadWrite)),
-        Errno::EEXIST
-    );
     assert_eq!(list(&mut root, cwd, "/"), ["link"]);
+}
+
+#[test]
+fn open_create_makes_the_target_of_a_symlink() {
+    let (mut root, cwd) = setup();
+    root.mkdir(cwd, "/dir").unwrap();
+    // Relative to the directory of the link.
+    root.symlink(cwd, "target", "/dir/link").unwrap();
+    root.symlink(cwd, "/dir/link", "/link").unwrap();
+    make_file(&mut root, "/link", b"x");
+    assert_eq!(list(&mut root, cwd, "/dir"), ["link", "target"]);
+    assert_eq!(contents(&mut root, cwd, "/dir/target").unwrap(), b"x");
+    // `O_EXCL` doesn't follow it.
+    root.symlink(cwd, "missing", "/new").unwrap();
+    let exclusive = OpenOptions {
+        create: Create::New,
+        ..OpenOptions::CREATE
+    };
+    assert_eq!(errno(root.open(cwd, "/new", exclusive)), Errno::EEXIST);
+    let file = root.open(cwd, "/missing", exclusive).unwrap();
+    root.close(file).unwrap();
+}
+
+#[test]
+fn open_checks_the_access() {
+    let (mut root, cwd) = setup();
+    make_file(&mut root, "/file", b"hello");
+    let read = root.open(cwd, "/file", OpenOptions::READ).unwrap();
+    assert_eq!(errno(root.write(&read, b"x")), Errno::EBADF);
+    assert_eq!(errno(root.ftruncate(&read, 0)), Errno::EINVAL);
+    root.close(read).unwrap();
+
+    let write_only = |append, truncate| OpenOptions {
+        access: FileAccess {
+            read: false,
+            write: true,
+            append,
+        },
+        truncate,
+        ..OpenOptions::READ
+    };
+    let append = root.open(cwd, "/file", write_only(true, false)).unwrap();
+    assert_eq!(errno(root.read(&append, &mut [0; 1])), Errno::EBADF);
+    assert_eq!(errno(root.file_mapping(&append, 0)), Errno::EACCES);
+    assert_eq!(root.write(&append, b" wor"), Ok(4));
+    root.lseek(&append, SeekFrom::Start, 0).unwrap();
+    assert_eq!(root.write(&append, b"ld"), Ok(2));
+    assert_eq!(root.lseek(&append, SeekFrom::Current, 0), Ok(11));
+    root.close(append).unwrap();
+    assert_eq!(contents(&mut root, cwd, "/file").unwrap(), b"hello world");
+
+    let truncated = root.open(cwd, "/file", write_only(false, true)).unwrap();
+    assert_eq!(root.fstat(&truncated).unwrap().size, 0);
+    root.close(truncated).unwrap();
+
+    let directory = OpenOptions {
+        directory: true,
+        ..OpenOptions::READ
+    };
+    assert_eq!(errno(root.open(cwd, "/file", directory)), Errno::ENOTDIR);
+    let dir = root.open(cwd, "/", directory).unwrap();
+    // The offset of a directory can be read.
+    assert_eq!(root.lseek(&dir, SeekFrom::Current, 0), Ok(0));
+    assert_eq!(errno(root.lseek(&dir, SeekFrom::End, 0)), Errno::EINVAL);
+    root.close(dir).unwrap();
 }
 
 #[test]
@@ -376,26 +529,30 @@ fn open_create_of_a_directory_is_eisdir() {
     let (mut root, cwd) = setup();
     root.mkdir(cwd, "/dir").unwrap();
     assert_eq!(
-        errno(root.open(cwd, "/dir", Mode::CreateReadWrite)),
+        errno(root.open(cwd, "/dir", OpenOptions::CREATE)),
         Errno::EISDIR
     );
     assert_eq!(
-        errno(root.open(cwd, "/", Mode::CreateReadWrite)),
+        errno(root.open(cwd, "/", OpenOptions::CREATE)),
         Errno::EISDIR
     );
     assert_eq!(
-        errno(root.open(cwd, "/new/", Mode::CreateReadWrite)),
+        errno(root.open(cwd, "/new/", OpenOptions::CREATE)),
         Errno::EISDIR
     );
     assert_eq!(
-        errno(root.open(cwd, "/dir/.", Mode::CreateReadWrite)),
+        errno(root.open(cwd, "/dir/.", OpenOptions::CREATE)),
         Errno::EISDIR
     );
-    // A directory opened for reading can't be read or written as a file.
-    let dir = root.open(cwd, "/dir", Mode::ReadWrite).unwrap();
+    // Nor can a directory be opened for writing.
+    assert_eq!(
+        errno(root.open(cwd, "/dir", OpenOptions::READ_WRITE)),
+        Errno::EISDIR
+    );
+    // A directory can't be read as a file.
+    let dir = root.open(cwd, "/dir", OpenOptions::READ).unwrap();
     assert_eq!(errno(root.read(&dir, &mut [0; 4])), Errno::EISDIR);
-    assert_eq!(errno(root.write(&dir, b"x")), Errno::EISDIR);
-    assert_eq!(errno(root.ftruncate(&dir, 0)), Errno::EISDIR);
+    assert_eq!(errno(root.ftruncate(&dir, 0)), Errno::EINVAL);
     root.close(dir).unwrap();
     assert_eq!(list(&mut root, cwd, "/"), ["dir"]);
 }
@@ -418,13 +575,10 @@ fn chdir_errors_keep_the_working_directory() {
     root.mkdir(cwd, "/dir").unwrap();
     let mut wd = root.root_cwd().unwrap();
     root.chdir(&mut wd, "/dir").unwrap();
-    let before = wd.clone();
+    let before = wd.dir;
     assert_eq!(errno(root.chdir(&mut wd, "missing")), Errno::ENOENT);
     assert_eq!(errno(root.chdir(&mut wd, "")), Errno::ENOENT);
-    assert_eq!(
-        (wd.dir, wd.path.as_str()),
-        (before.dir, before.path.as_str())
-    );
+    assert_eq!(wd.dir, before);
     // The working directory still holds its reference: the file system
     // with it can't be unmounted.
     root.mkdir(cwd, "/m").unwrap();
@@ -455,7 +609,7 @@ fn working_directory_path_has_no_links() {
         ("/..", "/"),
     ] {
         root.chdir(&mut wd, path).unwrap();
-        assert_eq!(wd.path, expected, "{path}");
+        assert_eq!(root.path_of(wd.dir).unwrap(), expected, "{path}");
     }
     root.release_cwd(wd);
 }
@@ -467,13 +621,17 @@ fn removed_working_directory() {
     let mut wd = root.root_cwd().unwrap();
     root.chdir(&mut wd, "/dir").unwrap();
     root.rmdir(cwd, "/dir").unwrap();
-    // Nothing can be made in it, and it lists nothing.
+    // Nothing can be made in it, and it can't be listed.
     assert_eq!(
-        errno(root.open(wd.dir, "new", Mode::CreateReadWrite)),
+        errno(root.open(wd.dir, "new", OpenOptions::CREATE)),
         Errno::ENOENT
     );
     assert_eq!(errno(root.mkdir(wd.dir, "new")), Errno::ENOENT);
-    assert_eq!(list(&mut root, wd.dir, "."), Vec::<String>::new());
+    let dir = root.open(wd.dir, ".", OpenOptions::READ).unwrap();
+    assert_eq!(errno(root.getdents(&dir, &mut [0; 64])), Errno::ENOENT);
+    root.close(dir).unwrap();
+    // It has no path.
+    assert_eq!(errno(root.path_of(wd.dir)), Errno::ENOENT);
     // `..` still leads out.
     root.chdir(&mut wd, "..").unwrap();
     assert_eq!(wd.dir, cwd);
@@ -492,37 +650,41 @@ fn dirents() {
     make_file(&mut root, "/file2", b"test");
     root.mkdir(cwd, "/dir").unwrap();
     let mut dirents = vec![0u64; 1024];
-    let dir = root.open(cwd, "/", Mode::ReadWrite).unwrap();
+    let dir = root.open(cwd, "/", OpenOptions::READ).unwrap();
     let n = root.getdents(&dir, dirents.as_mut_bytes()).unwrap();
     let mut entries = parse_dirents(&dirents.as_bytes()[..n]);
-    // The offset of the second entry leads to the third one.
-    root.lseek(&dir, SeekFrom::Start, entries[1].1.offset)
+    // `.`, `..` and three entries. The offset of the fourth one leads to the
+    // last one.
+    assert_eq!(entries.len(), 5);
+    root.lseek(&dir, SeekFrom::Start, entries[3].1.d_off)
         .unwrap();
     let n = root.getdents(&dir, dirents.as_mut_bytes()).unwrap();
     let rest = parse_dirents(&dirents.as_bytes()[..n]);
     assert_eq!(rest.len(), 1);
     let header = rest[0].1;
-    assert_eq!(header.inode, entries[2].1.inode);
-    assert_eq!(usize::from(header.reclen), n);
+    assert_eq!(header.d_ino, entries[4].1.d_ino);
+    assert_eq!(usize::from(header.d_reclen), n);
     // The offset of the last entry leads to the end.
-    root.lseek(&dir, SeekFrom::Start, header.offset).unwrap();
+    root.lseek(&dir, SeekFrom::Start, header.d_off).unwrap();
     assert_eq!(root.getdents(&dir, dirents.as_mut_bytes()), Ok(0));
     root.close(dir).unwrap();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let names: Vec<_> = entries
         .iter()
-        .map(|(name, h)| (name.as_str(), h.r#type))
+        .map(|(name, h)| (name.as_str(), h.d_type))
         .collect();
     assert_eq!(
         names,
         [
-            ("dir", syscall::S_DIRECTORY),
-            ("file", syscall::S_REGULAR_FILE),
-            ("file2", syscall::S_REGULAR_FILE)
+            (".", syscall::DT_DIR),
+            ("..", syscall::DT_DIR),
+            ("dir", syscall::DT_DIR),
+            ("file", syscall::DT_REG),
+            ("file2", syscall::DT_REG)
         ]
     );
     // A regular file is not a directory.
-    let file = root.open(cwd, "/file", Mode::ReadWrite).unwrap();
+    let file = root.open(cwd, "/file", OpenOptions::READ).unwrap();
     assert_eq!(
         errno(root.getdents(&file, dirents.as_mut_bytes())),
         Errno::ENOTDIR
@@ -533,13 +695,10 @@ fn dirents() {
 #[test]
 fn dirents_small_buffer() {
     let (mut root, cwd) = setup();
-    for name in ["/a", "/b"] {
-        make_file(&mut root, name, b"");
-    }
-    let dir = root.open(cwd, "/", Mode::ReadWrite).unwrap();
-    // Each record is a Dirent header, a one-byte name and its NUL, rounded
-    // up to the alignment of a Dirent.
-    let reclen = (size_of::<Dirent>() + 2).next_multiple_of(align_of::<Dirent>());
+    make_file(&mut root, "/a", b"");
+    let dir = root.open(cwd, "/", OpenOptions::READ).unwrap();
+    // `.`, `..` and `a` have records of the same size.
+    let reclen = size_of::<Dirent64>();
     // Too small for one record: an error, and nothing is written.
     let mut buffer = vec![0xAAu8; reclen - 1];
     assert_eq!(root.getdents(&dir, &mut buffer), Err(Error::BufferTooSmall));
@@ -549,7 +708,8 @@ fn dirents_small_buffer() {
     let mut buffer = vec![0xAAu8; reclen + reclen / 2];
     assert_eq!(root.getdents(&dir, &mut buffer).unwrap(), reclen);
     assert!(buffer[reclen..].iter().all(|&byte| byte == 0xAA));
-    // The second record comes next, then the end.
+    // The other two records come next, then the end.
+    assert_eq!(root.getdents(&dir, &mut buffer).unwrap(), reclen);
     assert_eq!(root.getdents(&dir, &mut buffer).unwrap(), reclen);
     assert_eq!(root.getdents(&dir, &mut buffer).unwrap(), 0);
     root.close(dir).unwrap();
@@ -559,12 +719,17 @@ fn dirents_small_buffer() {
 fn ftruncate() {
     let (mut root, cwd) = setup();
     let file = create(&mut root, "/file", b"test");
+    root.ftruncate(&file, 2).unwrap();
+    // The offset stays, and an empty write past the end changes nothing.
+    assert_eq!(root.lseek(&file, SeekFrom::Current, 0), Ok(4));
+    assert_eq!(root.write(&file, b""), Ok(0));
+    assert_eq!(root.fstat(&file).unwrap().size, 2);
     root.ftruncate(&file, 10).unwrap();
     assert_eq!(root.fstat(&file).unwrap().size, 10);
     root.close(file).unwrap();
     assert_eq!(
         contents(&mut root, cwd, "/file").unwrap(),
-        b"test\0\0\0\0\0\0"
+        b"te\0\0\0\0\0\0\0\0"
     );
     assert_eq!(errno(root.ftruncate(&OpenFile::Console, 0)), Errno::EINVAL);
 }

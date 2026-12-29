@@ -9,6 +9,7 @@
 //! the wait queues.
 
 use crate::interrupts::mutex_irq::SpinLockIrq;
+use crate::mem::frame::can_grow;
 use crate::sync::wait_queue::WaitQueue;
 use crate::vfs::{Error, Result};
 use alloc::collections::VecDeque;
@@ -60,6 +61,14 @@ impl PipeBuffer {
             return None;
         }
         let count = room.min(buf.len());
+        // A `VecDeque` at least doubles its buffer when it grows.
+        let len = self.data.len() + count;
+        let growth = len.max(2 * self.data.capacity());
+        if len > self.data.capacity()
+            && (!can_grow(growth) || self.data.try_reserve(count).is_err())
+        {
+            return Some(Err(Error::NoMemory));
+        }
         self.data.extend(&buf[..count]);
         Some(Ok(count))
     }
@@ -124,8 +133,8 @@ impl PipeReadEnd {
 
 impl PipeWriteEnd {
     /// Writes all of `buf`, and blocks while the pipe is full. If no read end is
-    /// open, returns the number of bytes that it wrote, or
-    /// [`Error::PipeClosed`] if it wrote none.
+    /// open or there is no memory, returns the number of bytes that it wrote, or
+    /// the error if it wrote none.
     pub fn write(&self, buf: &[u8]) -> Result<usize> {
         let pipe = &self.0;
         let mut written = 0;

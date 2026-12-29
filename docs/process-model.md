@@ -27,7 +27,8 @@ There is no `fork`. A process starts a program with `spawn(path, argv, envp)`:
 - `path` is relative to the caller's working directory. The kernel reads the
   file and loads it as an ELF program into a new address space.
 - The child gets a copy of the caller's file descriptor table (the same open
-  files, at the same numbers) and the same working directory.
+  files, at the same numbers, without those that have `O_CLOEXEC`) and the
+  same working directory.
 - `spawn` returns the child's pid. It fails with `-ENOENT` if there is no such
   file, `-ENOEXEC` if it is not a program that KidneyOS can load, `-ENOMEM` if
   there is no memory for the program or the child's kernel stack, and
@@ -36,10 +37,11 @@ There is no `fork`. A process starts a program with `spawn(path, argv, envp)`:
   [Arguments and environment](#arguments-and-environment)).
 
 `execve(path, argv, envp)` replaces the program of the running process with
-the one at `path`. The process keeps its pid, its open files and its working
-directory, and its floating-point registers get their initial values. It loads the new program into a new address space, and replaces
-the old one only when the load succeeds. So it returns, on failure, to the old
-program with its memory unchanged.
+the one at `path`. The process keeps its pid, its working directory, and its
+open files without those that have `O_CLOEXEC`. Its floating-point registers
+get their initial values. `execve` loads the new program into a new address
+space, and replaces the old one only when the load succeeds. So it returns, on
+failure, to the old program with its memory unchanged.
 
 ## Arguments and environment
 

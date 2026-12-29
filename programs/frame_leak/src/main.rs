@@ -5,7 +5,7 @@
 //! `frame_leak_round` to a file and runs it.
 
 use core::ffi::c_char;
-use kidneyos_syscalls::O_CREATE;
+use kidneyos_syscalls::{O_CREAT, O_WRONLY};
 
 // `programs.mk` builds it first.
 const ROUND_PROGRAM: &[u8] =
@@ -16,7 +16,7 @@ const ROUND_PATH: *const c_char = c"/frame_leak_round".as_ptr();
 kidneyos_syscalls::entry_point!(main);
 
 extern "C" fn main() -> ! {
-    let fd = kidneyos_syscalls::open(ROUND_PATH, O_CREATE);
+    let fd = kidneyos_syscalls::open(ROUND_PATH, O_CREAT | O_WRONLY, 0o666);
     if fd < 0 {
         kidneyos_syscalls::exit(0x100);
     }

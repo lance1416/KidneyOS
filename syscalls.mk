@@ -6,9 +6,9 @@ SYSCALL_INCLUDE := $(PROJECT_DIR)/syscalls/include
 SYSCALL_SOURCES := $(addprefix $(PROJECT_DIR)/syscalls/,Cargo.toml build.rs bindgen.toml) \
 	$(wildcard $(PROJECT_DIR)/syscalls/src/*.rs)
 
-# The instruction that the syscall stubs use: int (`int 0x80`) or syscall. The
+# The instruction that the syscall stubs use: syscall or int (`int 0x80`). The
 # stamp file changes with it, so that the stubs and the programs are rebuilt.
-SYSCALL_INSN ?= int
+SYSCALL_INSN ?= syscall
 ifeq ($(filter int syscall,$(SYSCALL_INSN)),)
 $(error Unknown SYSCALL_INSN: $(SYSCALL_INSN) (expected int or syscall))
 endif
@@ -17,7 +17,7 @@ $(shell mkdir -p $(PROJECT_DIR)/build && \
 	{ [ "$$(cat $(SYSCALL_INSN_STAMP) 2>/dev/null)" = $(SYSCALL_INSN) ] || \
 	echo $(SYSCALL_INSN) > $(SYSCALL_INSN_STAMP); })
 SYSCALL_SOURCES += $(SYSCALL_INSN_STAMP)
-SYSCALL_FEATURES := $(if $(filter syscall,$(SYSCALL_INSN)),--features syscall-insn)
+SYSCALL_FEATURES := $(if $(filter int,$(SYSCALL_INSN)),--features int80)
 
 # The path of the rlib depends on the cargo version, so it is taken from cargo's
 # JSON messages.

@@ -15,7 +15,7 @@ static uint8_t expected(uintptr_t index) {
 }
 
 int main(void) {
-    int fd = open("/lazy", O_CREATE);
+    int fd = open("/lazy", O_CREAT | O_WRONLY, 0666);
     if (fd < 0) return __LINE__;
     for (uintptr_t i = 0; i < PAGE_SIZE; i++) page[i] = expected(i);
     for (int copy = 0; copy < PAGES; copy++) {
@@ -23,14 +23,14 @@ int main(void) {
     }
     if (close(fd) != 0) return __LINE__;
 
-    fd = open("/lazy", 0);
+    fd = open("/lazy", O_RDONLY, 0);
     if (fd < 0) return __LINE__;
     uint8_t *addr = (uint8_t *)0x13579000;
     uint8_t *map = mmap(addr, PAGES * PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
     if (map != addr) return __LINE__;
 
     // write() from the first page, which is not mapped yet.
-    int out = open("/lazy_out", O_CREATE);
+    int out = open("/lazy_out", O_CREAT | O_WRONLY, 0666);
     if (out < 0) return __LINE__;
     if (write(out, map, PAGE_SIZE) != PAGE_SIZE) return __LINE__;
 
@@ -53,7 +53,7 @@ int main(void) {
 
     // The data that write() took from the first page.
     if (close(out) != 0) return __LINE__;
-    out = open("/lazy_out", 0);
+    out = open("/lazy_out", O_RDONLY, 0);
     if (out < 0) return __LINE__;
     if (read(out, page, PAGE_SIZE) != PAGE_SIZE) return __LINE__;
     for (uintptr_t i = 0; i < PAGE_SIZE; i++) {

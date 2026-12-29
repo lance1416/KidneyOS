@@ -11,9 +11,9 @@
 //! Exits with 0 if a call was preempted, with 1 if none was, and with the
 //! number of the check (10 and up) if a step failed.
 
-use core::ffi::c_char;
+use core::ffi::{c_char, c_void};
 use core::ptr::addr_of_mut;
-use kidneyos_syscalls::{CLOCK_MONOTONIC, O_CREATE, SEEK_SET, Timespec};
+use kidneyos_syscalls::{CLOCK_MONOTONIC, O_CREAT, O_RDWR, SEEK_SET, Timespec};
 
 // `programs.mk` builds it first.
 const CHILD_PROGRAM: &[u8] = include_bytes!(
@@ -53,22 +53,21 @@ fn now() -> i64 {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    let monotonic = i32::try_from(CLOCK_MONOTONIC).unwrap_or(-1);
-    let result = kidneyos_syscalls::clock_gettime(monotonic, &raw mut time);
+    let result = kidneyos_syscalls::clock_gettime(CLOCK_MONOTONIC, &raw mut time);
     check(10, result == 0);
     time.tv_sec * 1_000_000_000 + time.tv_nsec
 }
 
 /// Fills `RANDOM` with one `getrandom` call.
 fn fill() {
-    let random = addr_of_mut!(RANDOM).cast::<i8>();
+    let random = addr_of_mut!(RANDOM).cast::<c_void>();
     let filled = kidneyos_syscalls::getrandom(random, RANDOM_SIZE, 0);
     check(15, usize::try_from(filled) == Ok(RANDOM_SIZE));
 }
 
 /// Writes `data` to the new file `path`.
 fn create(path: *const c_char, data: &[u8]) -> bool {
-    let fd = kidneyos_syscalls::open(path, O_CREATE);
+    let fd = kidneyos_syscalls::open(path, O_CREAT | O_RDWR, 0o666);
     let written = kidneyos_syscalls::write(fd, data.as_ptr(), data.len());
     fd >= 0 && kidneyos_syscalls::close(fd) == 0 && usize::try_from(written) == Ok(data.len())
 }
@@ -78,7 +77,7 @@ extern "C" fn main() -> ! {
     let mut fds = [0; 2];
     check(12, kidneyos_syscalls::pipe(fds.as_mut_ptr()) == 0);
     check(13, kidneyos_syscalls::dup2(fds[1], TIMES_FD) == TIMES_FD);
-    let stop = kidneyos_syscalls::open(STOP_PATH, O_CREATE);
+    let stop = kidneyos_syscalls::open(STOP_PATH, O_CREAT | O_RDWR, 0o666);
     check(
         13,
         stop >= 0 && kidneyos_syscalls::dup2(stop, STOP_FD) == STOP_FD,

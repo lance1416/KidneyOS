@@ -50,6 +50,8 @@ fn pattern(seed: usize, len: usize) -> Vec<u8> {
 /// Creates, changes and deletes files and directories in `fs`, whose root
 /// directory must be empty. It needs 200 KiB and 40 inodes.
 ///
+/// It does not test `rename`, which is optional.
+///
 /// `reopen` opens the file system again after a `sync`, and the changes must
 /// still be there. For a file system in memory, it returns its argument.
 pub fn writable_test<F: SimpleFileSystem>(mut fs: F, reopen: impl Fn(F) -> F) {

@@ -10,7 +10,46 @@
 
 #include <stdint.h>
 
-#define O_CREATE 64
+#define O_RDONLY 0
+
+#define O_WRONLY 1
+
+#define O_RDWR 2
+
+/**
+ * The bits of `O_RDONLY`, `O_WRONLY` and `O_RDWR`.
+ */
+#define O_ACCMODE 3
+
+/**
+ * Create the file if it doesn't exist.
+ */
+#define O_CREAT 64
+
+/**
+ * With `O_CREAT`: fail if the file exists.
+ */
+#define O_EXCL 128
+
+/**
+ * Remove the contents of the file.
+ */
+#define O_TRUNC 512
+
+/**
+ * Move the offset to the end of the file before each write.
+ */
+#define O_APPEND 1024
+
+/**
+ * Fail if the file is not a directory.
+ */
+#define O_DIRECTORY 65536
+
+/**
+ * Close the descriptor in a program that `execve` or `spawn` starts.
+ */
+#define O_CLOEXEC 524288
 
 #define SEEK_SET 0
 
@@ -18,92 +57,120 @@
 
 #define SEEK_END 2
 
-#define SYS_EXIT 1
+#define SYS_READ 0
 
-#define SYS_FORK 2
+#define SYS_WRITE 1
 
-#define SYS_READ 3
+#define SYS_OPEN 2
 
-#define SYS_WRITE 4
+#define SYS_CLOSE 3
 
-#define SYS_OPEN 5
+#define SYS_FSTAT 5
 
-#define SYS_CLOSE 6
+#define SYS_LSEEK 8
 
-#define SYS_WAITPID 7
+#define SYS_MMAP 9
 
-#define SYS_LINK 9
+#define SYS_MUNMAP 11
 
-#define SYS_UNLINK 10
+#define SYS_PIPE 22
 
-#define SYS_EXECVE 11
+#define SYS_SCHED_YIELD 24
 
-#define SYS_CHDIR 12
+#define SYS_DUP 32
 
-#define SYS_GETPID 20
+#define SYS_DUP2 33
 
-#define SYS_MOUNT 21
+#define SYS_NANOSLEEP 35
 
-#define SYS_UNMOUNT 22
+#define SYS_GETPID 39
 
-#define SYS_SYNC 36
+#define SYS_FORK 57
 
-#define SYS_RENAME 38
+#define SYS_EXECVE 59
 
-#define SYS_MKDIR 39
+#define SYS_EXIT 60
 
-#define SYS_RMDIR 40
+#define SYS_WAIT4 61
 
-#define SYS_DUP 41
+#define SYS_FTRUNCATE 77
 
-#define SYS_PIPE 42
+#define SYS_GETCWD 79
 
-#define SYS_DUP2 63
+#define SYS_CHDIR 80
 
-#define SYS_GETPPID 64
+#define SYS_RENAME 82
 
-#define SYS_SYMLINK 83
+#define SYS_MKDIR 83
 
-#define SYS_MMAP 90
+#define SYS_RMDIR 84
 
-#define SYS_MUNMAP 91
+#define SYS_LINK 86
 
-#define SYS_FTRUNCATE 93
+#define SYS_UNLINK 87
 
-#define SYS_FSTAT 108
+#define SYS_SYMLINK 88
 
-/**
- * Passes the offset by value, unlike `_llseek` of i386 Linux.
- */
-#define SYS_LSEEK 140
+#define SYS_GETPPID 110
 
-#define SYS_GETDENTS 141
+#define SYS_SYNC 162
 
-#define SYS_NANOSLEEP 162
+#define SYS_MOUNT 165
 
-#define SYS_SCHED_YIELD 158
+#define SYS_UMOUNT2 166
 
-#define SYS_GETCWD 183
+#define SYS_GETDENTS64 217
 
-#define SYS_CLOCK_GETTIME 265
+#define SYS_CLOCK_GETTIME 228
 
-#define SYS_GETRANDOM 355
+#define SYS_DUP3 292
 
-/**
- * A call that only KidneyOS has.
- */
-#define SYS_SPAWN 512
+#define SYS_PIPE2 293
+
+#define SYS_GETRANDOM 318
 
 /**
  * A call that only KidneyOS has.
  */
-#define SYS_FRAMES_IN_USE 513
+#define SYS_SPAWN 1000
 
-#define S_REGULAR_FILE 1
+/**
+ * A call that only KidneyOS has.
+ */
+#define SYS_FRAMES_IN_USE 1001
 
-#define S_SYMLINK 2
+/**
+ * The bits of the type.
+ */
+#define S_IFMT 61440
 
-#define S_DIRECTORY 3
+/**
+ * A pipe.
+ */
+#define S_IFIFO 4096
+
+/**
+ * A character device: the console.
+ */
+#define S_IFCHR 8192
+
+#define S_IFDIR 16384
+
+#define S_IFREG 32768
+
+/**
+ * A symbolic link.
+ */
+#define S_IFLNK 40960
+
+#define DT_DIR 4
+
+#define DT_REG 8
+
+/**
+ * A symbolic link.
+ */
+#define DT_LNK 10
 
 #define CLOCK_REALTIME 0
 
@@ -131,6 +198,12 @@
  * No effect: no child continues.
  */
 #define WCONTINUED 8
+
+#define GRND_NONBLOCK 1
+
+#define GRND_RANDOM 2
+
+#define GRND_INSECURE 4
 
 #define PROT_READ 1
 
@@ -203,6 +276,10 @@ enum Errno
    * Out of memory.
    */
   ENOMEM = 12,
+  /**
+   * Permission denied.
+   */
+  EACCES = 13,
   /**
    * Bad address.
    */
@@ -287,52 +364,83 @@ typedef int32_t Errno;
 #endif // __STDC_VERSION__ >= 202311L
 
 /**
- * Information about a file, for `fstat`.
+ * A time, for `clock_gettime` and `nanosleep`.
  */
-typedef struct Stat {
-  uint32_t inode;
-  uint32_t nlink;
-  uint64_t size;
+typedef struct timespec {
+  int64_t tv_sec;
+  int64_t tv_nsec;
+} timespec;
+
+/**
+ * Information about a file, for `fstat`: `struct stat` of x86_64 Linux.
+ */
+typedef struct stat {
   /**
-   * The type of the file (`S_*`).
+   * The file system of the file.
    */
-  uint8_t type;
+  uint64_t st_dev;
+  uint64_t st_ino;
+  /**
+   * The number of hard links.
+   */
+  uint64_t st_nlink;
+  /**
+   * The type (`S_IF*`) and the permissions of the file.
+   */
+  uint32_t st_mode;
+  uint32_t st_uid;
+  uint32_t st_gid;
   /**
    * Always zero.
    */
-  uint8_t _padding[7];
-} Stat;
+  uint32_t __pad0;
+  /**
+   * The device, for a device file.
+   */
+  uint64_t st_rdev;
+  /**
+   * The size in bytes.
+   */
+  int64_t st_size;
+  int64_t st_blksize;
+  /**
+   * The size in blocks of 512 bytes.
+   */
+  int64_t st_blocks;
+  /**
+   * KidneyOS keeps no file times: they are zero.
+   */
+  struct timespec st_atim;
+  struct timespec st_mtim;
+  struct timespec st_ctim;
+  /**
+   * Always zero.
+   */
+  int64_t __unused[3];
+} stat;
 
 /**
- * A directory entry, for `getdents`.
+ * A directory entry, for `getdents64`: `struct linux_dirent64` of Linux.
  */
-typedef struct Dirent {
+typedef struct linux_dirent64 {
+  uint64_t d_ino;
   /**
    * The offset of the next entry, for `lseek` with `SEEK_SET`.
    */
-  int64_t offset;
-  uint32_t inode;
+  int64_t d_off;
   /**
    * The size of this entry in bytes, with its name.
    */
-  uint16_t reclen;
+  uint16_t d_reclen;
   /**
-   * The type of the file (`S_*`).
+   * The type of the file (`DT_*`).
    */
-  uint8_t type;
+  uint8_t d_type;
   /**
    * The file name, which ends with a NUL byte.
    */
-  uint8_t name[0];
-} Dirent;
-
-/**
- * A time, for `clock_gettime` and `nanosleep`.
- */
-typedef struct Timespec {
-  int64_t tv_sec;
-  int64_t tv_nsec;
-} Timespec;
+  uint8_t d_name[0];
+} linux_dirent64;
 
 typedef uint16_t Pid;
 
@@ -343,14 +451,15 @@ void exit(int32_t code);
  */
 int32_t fork(void);
 
-int32_t read(int32_t fd, uint8_t *buffer, uintptr_t count);
+intptr_t read(int32_t fd, uint8_t *buffer, uintptr_t count);
 
-int32_t write(int32_t fd, const uint8_t *buffer, uintptr_t count);
+intptr_t write(int32_t fd, const uint8_t *buffer, uintptr_t count);
 
 /**
- * Opens a file for reading and writing. `flags` is 0 or `O_CREATE`.
+ * Opens the file `path` and returns its descriptor. `flags` has `O_*`
+ * values. `mode` is ignored: KidneyOS has no file permissions.
  */
-int32_t open(const char *name, uintptr_t flags);
+int32_t open(const char *path, int32_t flags, uint32_t mode);
 
 int32_t close(int32_t fd);
 
@@ -360,16 +469,19 @@ int32_t close(int32_t fd);
 int64_t lseek(int32_t fd, int64_t offset, int32_t whence);
 
 /**
- * Writes the path of the working directory to `buf`. Fails with `ERANGE` if
- * it doesn't fit.
+ * Writes the path of the working directory to `buf`, and returns its size
+ * with the NUL byte. Fails with `ERANGE` if it doesn't fit.
  */
-int32_t getcwd(int8_t *buf, uintptr_t size);
+int32_t getcwd(char *buf, uintptr_t size);
 
 int32_t chdir(const char *path);
 
-int32_t mkdir(const char *path);
+/**
+ * `mode` is ignored: KidneyOS has no file permissions.
+ */
+int32_t mkdir(const char *path, uint32_t mode);
 
-int32_t fstat(int32_t fd, struct Stat *statbuf);
+int32_t fstat(int32_t fd, struct stat *statbuf);
 
 int32_t unlink(const char *path);
 
@@ -385,20 +497,32 @@ int32_t rmdir(const char *path);
  * Fills `output` with the next entries of a directory, and returns the
  * number of bytes used (0 at the end).
  */
-int32_t getdents(int32_t fd, struct Dirent *output, uintptr_t size);
+intptr_t getdents64(int32_t fd, struct linux_dirent64 *output, uintptr_t size);
 
-int32_t ftruncate(int32_t fd, uint64_t size);
+int32_t ftruncate(int32_t fd, int64_t size);
 
 int32_t sync(void);
 
-int32_t unmount(const char *path);
+/**
+ * Unmounts the file system at `target`.
+ */
+int32_t umount(const char *target);
 
 /**
- * Mounts a file system at `target`. The types are `"tmpfs"`, whose
- * `device` is the empty string, and `"fat"` and `"vsfs"`, whose `device`
- * is the name of a block device, for example `"hda1"`.
+ * [`umount`]. `flags` must be 0.
  */
-int32_t mount(const char *device, const char *target, const char *filesystem_type);
+int32_t umount2(const char *target, int32_t flags);
+
+/**
+ * Mounts a file system at `target`. The types are `"tmpfs"`, which has no
+ * `source`, and `"fat"` and `"vsfs"`, whose `source` is the name of a block
+ * device, for example `"hda1"`. `flags` must be 0, and `data` is ignored.
+ */
+int32_t mount(const char *source,
+              const char *target,
+              const char *filesystem_type,
+              uintptr_t flags,
+              const void *data);
 
 /**
  * Waits for the child `pid` (any child, if it is -1 or 0) to exit, and
@@ -427,10 +551,21 @@ int32_t dup(int32_t fd);
 int32_t dup2(int32_t old_fd, int32_t new_fd);
 
 /**
+ * [`dup2`], with `O_CLOEXEC` or 0 in `flags`. Fails with `EINVAL` if the
+ * descriptors are the same.
+ */
+int32_t dup3(int32_t old_fd, int32_t new_fd, int32_t flags);
+
+/**
  * Makes a pipe, and writes its read end to `fds[0]` and its write end to
  * `fds[1]`.
  */
 int32_t pipe(int32_t *fds);
+
+/**
+ * [`pipe`], with `O_CLOEXEC` or 0 in `flags`.
+ */
+int32_t pipe2(int32_t *fds, int32_t flags);
 
 /**
  * Replaces the program of the process. Returns only if it fails. `argv` and
@@ -442,24 +577,24 @@ int32_t execve(const char *filename, const char *const *argv, const char *const 
  * Sleeps for `duration`. `remainder` is not used: nothing interrupts the
  * call.
  */
-int32_t nanosleep(const struct Timespec *duration, struct Timespec *remainder);
+int32_t nanosleep(const struct timespec *duration, struct timespec *remainder);
 
 Pid getpid(void);
 
 Pid getppid(void);
 
-int32_t scheduler_yield(void);
+int32_t sched_yield(void);
 
 /**
  * Writes the time of the clock `clock_id` (`CLOCK_*`) to `timespec`.
  */
-int32_t clock_gettime(int32_t clock_id, struct Timespec *timespec);
+int32_t clock_gettime(int32_t clock_id, struct timespec *timespec);
 
 /**
  * Fills `buf` with random bytes, and returns their number, which can be less
- * than `size`. `flags` is ignored.
+ * than `size`. `flags` can have `GRND_*` values, which have no effect.
  */
-int32_t getrandom(int8_t *buf, uintptr_t size, uintptr_t flags);
+intptr_t getrandom(void *buf, uintptr_t size, uint32_t flags);
 
 /**
  * Maps `length` bytes of the file `fd` from `offset` on, which is a
