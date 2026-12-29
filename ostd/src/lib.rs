@@ -9,6 +9,7 @@ pub mod console;
 #[doc(hidden)]
 pub use pastey as __pastey;
 
+pub mod io;
 pub mod macros;
 pub mod mem;
 pub mod multiboot2;

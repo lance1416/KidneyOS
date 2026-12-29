@@ -1,14 +1,11 @@
 //! The clocks of `clock_gettime`.
 
+use crate::arch::read_tsc;
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts, pic};
-use core::arch::asm;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use kidneyos_syscalls::Timespec;
-use ostd::{
-    println,
-    serial::{inb, outb},
-};
+use ostd::{io::IoPort, println};
 
 /// The rate of the time stamp counter (TSC) in Hz.
 static TSC_RATE: AtomicU64 = AtomicU64::new(0);
@@ -118,23 +115,6 @@ fn is_leap_year(year: u64) -> bool {
     (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
 }
 
-/// The TSC, read after all earlier instructions.
-fn read_tsc() -> u64 {
-    let high: u64;
-    let low: u64;
-    // SAFETY: Only writes rax and rdx, whose upper halves become 0.
-    unsafe {
-        asm!(
-            "lfence",
-            "rdtsc",
-            out("rax") low,
-            out("rdx") high,
-            options(nomem, nostack, preserves_flags),
-        );
-    }
-    high << 32 | low
-}
-
 /// The registers of the RTC.
 struct RtcRegisters {
     seconds: u8,
@@ -191,11 +171,10 @@ impl RtcRegisters {
 /// Interrupts must be masked, so that no other thread selects a register in
 /// between.
 fn read_rtc(register: u8) -> u8 {
-    // SAFETY: Selecting and reading an RTC register doesn't affect memory.
-    unsafe {
-        outb(0x70, register);
-        inb(0x71)
-    }
+    const SELECT: IoPort = IoPort::new(0x70);
+    const DATA: IoPort = IoPort::new(0x71);
+    SELECT.write(register);
+    DATA.read()
 }
 
 /// The time of the RTC in seconds since 1970-01-01 00:00:00 UTC, or `None` if

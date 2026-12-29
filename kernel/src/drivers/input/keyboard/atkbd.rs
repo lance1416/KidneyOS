@@ -6,7 +6,7 @@ use crate::drivers::input::INPUT_WAITERS;
 use crate::system::input_buffer;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
-use ostd::{println, serial::inb};
+use ostd::{io::IoPort, println};
 
 /// Whether the interrupt handler prints each byte of the scancodes, for
 /// `KIDNEYOS_TEST=printstorm`.
@@ -24,8 +24,8 @@ pub fn printed_scancodes() -> usize {
     PRINTED_SCANCODES.load(Relaxed)
 }
 
-const DATA_PORT: u16 = 0x60;
-const STATUS_PORT: u16 = 0x64;
+const DATA_PORT: IoPort = IoPort::new(0x60);
+const STATUS_PORT: IoPort = IoPort::new(0x64);
 /// Status bit: the controller has a byte for the CPU.
 const STATUS_OUTPUT_FULL: u8 = 1 << 0;
 
@@ -188,12 +188,10 @@ fn decode(position: u8, byte: u8) -> (u8, Option<u16>) {
 
 /// Handles IRQ 1, which the controller raises for each byte.
 pub fn on_keyboard_interrupt() {
-    // SAFETY: A read of the status changes nothing.
-    if unsafe { inb(STATUS_PORT) } & STATUS_OUTPUT_FULL == 0 {
+    if STATUS_PORT.read() & STATUS_OUTPUT_FULL == 0 {
         return;
     }
-    // SAFETY: Takes the byte that the controller has.
-    let byte = unsafe { inb(DATA_PORT) };
+    let byte = DATA_PORT.read();
 
     if PRINT_SCANCODES.load(Relaxed) {
         let n = PRINTED_SCANCODES.fetch_add(1, Relaxed);

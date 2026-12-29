@@ -20,6 +20,7 @@ mod kmain;
 mod ktests;
 #[cfg(target_os = "none")]
 mod paging;
+mod rdrand;
 #[cfg(any(test, target_os = "none"))]
 mod syscall_entry;
 mod user_copy;
@@ -31,6 +32,7 @@ pub use paging::{
     flush_tlb_page, load_kernel_page_tables, load_page_tables, loaded_page_tables,
     map_kernel_frames, share_kernel_half, unmap_kernel_pages,
 };
+pub use rdrand::getrandom;
 pub use user_copy::{copy_from_user, copy_to_user};
 
 use core::{
@@ -100,6 +102,23 @@ pub fn wait_for_interrupt() {
     // SAFETY: Only waits; the IDT handles every interrupt.
     unsafe { asm!("sti", "hlt", "cli", options(nostack)) };
     compiler_fence(Ordering::SeqCst);
+}
+
+/// The time stamp counter (TSC), read after all earlier instructions.
+pub fn read_tsc() -> u64 {
+    let high: u64;
+    let low: u64;
+    // SAFETY: Only writes rax and rdx, whose upper halves become 0.
+    unsafe {
+        asm!(
+            "lfence",
+            "rdtsc",
+            out("rax") low,
+            out("rdx") high,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    high << 32 | low
 }
 
 /// Halts the CPU forever.

@@ -9,7 +9,7 @@ use crate::interrupts::timer::sleep;
 use crate::sync::wait_queue::WaitQueue;
 use core::sync::atomic::{AtomicU8, Ordering};
 use core::time::Duration;
-use ostd::serial::{inb, insw, outb, outsw};
+use ostd::io::IoPort;
 
 // Status register bits.
 
@@ -77,7 +77,7 @@ const IRQ_DONE: u8 = 2;
 /// sleep lock of the channel, which an interrupt handler can't take.
 pub struct ChannelInterrupt {
     /// The port of the status register.
-    reg_status: u16,
+    reg_status: IoPort,
     /// `IRQ_IDLE`, `IRQ_EXPECTED` or `IRQ_DONE`.
     state: AtomicU8,
     /// The thread waiting for the interrupt.
@@ -91,7 +91,7 @@ pub static CHANNEL_INTERRUPTS: [ChannelInterrupt; 2] =
 impl ChannelInterrupt {
     const fn new(channel_num: u8) -> Self {
         Self {
-            reg_status: reg_base(channel_num) + 7,
+            reg_status: IoPort::new(reg_base(channel_num) + 7),
             state: AtomicU8::new(IRQ_IDLE),
             waiters: WaitQueue::new(),
         }
@@ -99,11 +99,8 @@ impl ChannelInterrupt {
 
     /// Acknowledges the interrupt and wakes the thread that waits for it.
     /// Returns false if no command waits.
-    ///
-    /// # Safety
-    ///
-    /// The caller must be the handler of this channel's interrupt.
-    pub unsafe fn handle(&self) -> bool {
+    /// Only the handler of this channel's interrupt calls it.
+    pub fn handle(&self) -> bool {
         if self
             .state
             .compare_exchange(IRQ_EXPECTED, IRQ_DONE, Ordering::AcqRel, Ordering::Acquire)
@@ -111,9 +108,8 @@ impl ChannelInterrupt {
         {
             return false;
         }
-        // SAFETY: This channel raised the interrupt, and the read only
-        // acknowledges it.
-        unsafe { inb(self.reg_status) };
+        // This acknowledges the interrupt.
+        self.reg_status.read();
         self.waiters.wake_all();
         true
     }
@@ -173,46 +169,46 @@ pub struct AtaChannel {
 
 // The register ports. Reference: https://wiki.osdev.org/ATA_PIO_Mode#Registers
 impl AtaChannel {
-    const fn reg_data(&self) -> u16 {
-        self.reg_base
+    const fn reg_data(&self) -> IoPort {
+        IoPort::new(self.reg_base)
     }
-    const fn reg_error(&self) -> u16 {
-        self.reg_base + 1
+    const fn reg_error(&self) -> IoPort {
+        IoPort::new(self.reg_base + 1)
     }
     /// The sector count.
-    const fn reg_nsect(&self) -> u16 {
-        self.reg_base + 2
+    const fn reg_nsect(&self) -> IoPort {
+        IoPort::new(self.reg_base + 2)
     }
     /// LBA bits 0-7.
-    const fn reg_lbal(&self) -> u16 {
-        self.reg_base + 3
+    const fn reg_lbal(&self) -> IoPort {
+        IoPort::new(self.reg_base + 3)
     }
     /// LBA bits 8-15.
-    const fn reg_lbam(&self) -> u16 {
-        self.reg_base + 4
+    const fn reg_lbam(&self) -> IoPort {
+        IoPort::new(self.reg_base + 4)
     }
     /// LBA bits 16-23.
-    const fn reg_lbah(&self) -> u16 {
-        self.reg_base + 5
+    const fn reg_lbah(&self) -> IoPort {
+        IoPort::new(self.reg_base + 5)
     }
     /// The device, and LBA bits 24-27.
-    const fn reg_device(&self) -> u16 {
-        self.reg_base + 6
+    const fn reg_device(&self) -> IoPort {
+        IoPort::new(self.reg_base + 6)
     }
     /// The status. A read acknowledges an interrupt.
-    const fn reg_status(&self) -> u16 {
-        self.reg_base + 7
+    const fn reg_status(&self) -> IoPort {
+        IoPort::new(self.reg_base + 7)
     }
-    const fn reg_command(&self) -> u16 {
-        self.reg_base + 7
+    const fn reg_command(&self) -> IoPort {
+        IoPort::new(self.reg_base + 7)
     }
     /// The status. A read does not acknowledge an interrupt.
-    const fn reg_alt_status(&self) -> u16 {
-        self.reg_base + CTL_OFFSET
+    const fn reg_alt_status(&self) -> IoPort {
+        IoPort::new(self.reg_base + CTL_OFFSET)
     }
     /// The device control.
-    const fn reg_ctl(&self) -> u16 {
-        self.reg_base + CTL_OFFSET
+    const fn reg_ctl(&self) -> IoPort {
+        IoPort::new(self.reg_base + CTL_OFFSET)
     }
 }
 
@@ -229,20 +225,8 @@ impl AtaChannel {
         &CHANNEL_INTERRUPTS[usize::from(self.channel_num)]
     }
 
-    fn read_reg(&self, port: u16) -> u8 {
-        // SAFETY: `port` is a register of this channel. The read does not change
-        // memory.
-        unsafe { inb(port) }
-    }
-
-    fn write_reg(&self, port: u16, value: u8) {
-        // SAFETY: `port` is a register of this channel, and the caller holds the
-        // lock of the channel. In PIO mode, the device does not access memory.
-        unsafe { outb(port, value) }
-    }
-
     fn alt_status(&self) -> u8 {
-        self.read_reg(self.reg_alt_status())
+        self.reg_alt_status().read()
     }
 
     /// Finds the devices of the channel, and resets them. Returns which of devices
@@ -254,10 +238,10 @@ impl AtaChannel {
         self.present = [0, 1].map(|dev_num| {
             self.select_device(dev_num);
             for (nsect, lbal) in [(0x55, 0xAA), (0xAA, 0x55), (0x55, 0xAA)] {
-                self.write_reg(self.reg_nsect(), nsect);
-                self.write_reg(self.reg_lbal(), lbal);
+                self.reg_nsect().write(nsect);
+                self.reg_lbal().write(lbal);
             }
-            self.read_reg(self.reg_nsect()) == 0x55 && self.read_reg(self.reg_lbal()) == 0xAA
+            self.reg_nsect().read() == 0x55 && self.reg_lbal().read() == 0xAA
         });
         // The driver does not use a device that is not ready after this.
         let _ = self.reset_devices();
@@ -271,9 +255,9 @@ impl AtaChannel {
     pub fn reset_devices(&mut self) -> Result<(), BlockError> {
         // SRST must stay set for 5 us, and the devices can take 2 ms to set BSY.
         // Interrupts are off, because the reset raises one.
-        self.write_reg(self.reg_ctl(), CTL_NIEN | CTL_SRST);
+        self.reg_ctl().write(CTL_NIEN | CTL_SRST);
         sleep(Duration::from_micros(10));
-        self.write_reg(self.reg_ctl(), CTL_NIEN);
+        self.reg_ctl().write(CTL_NIEN);
         sleep(Duration::from_millis(150));
 
         let mut result = Ok(());
@@ -285,7 +269,7 @@ impl AtaChannel {
             self.select_device(1);
             // Device 1 shows its signature after the reset.
             let ready = poll(BUSY_TIMEOUT, || {
-                self.read_reg(self.reg_nsect()) == 1 && self.read_reg(self.reg_lbal()) == 1
+                self.reg_nsect().read() == 1 && self.reg_lbal().read() == 1
             })
             .and_then(|()| self.wait_while_busy().map(drop));
             result = result.and(ready);
@@ -295,10 +279,10 @@ impl AtaChannel {
         for dev_num in [0, 1] {
             if self.present[usize::from(dev_num)] {
                 self.select_device(dev_num);
-                self.read_reg(self.reg_status());
+                self.reg_status().read();
             }
         }
-        self.write_reg(self.reg_ctl(), 0);
+        self.reg_ctl().write(0);
         result
     }
 
@@ -307,10 +291,10 @@ impl AtaChannel {
         self.select_device(dev_num);
         DeviceCheck::from_registers(
             dev_num,
-            self.read_reg(self.reg_error()),
-            self.read_reg(self.reg_lbam()),
-            self.read_reg(self.reg_lbah()),
-            self.read_reg(self.reg_status()),
+            self.reg_error().read(),
+            self.reg_lbam().read(),
+            self.reg_lbah().read(),
+            self.reg_status().read(),
         )
     }
 
@@ -318,7 +302,7 @@ impl AtaChannel {
     /// the 400 ns that it needs to show its status.
     fn select_device(&self, dev_num: u8) {
         let dev = DEV_MBS | if dev_num == 1 { DEV_DRV } else { 0 };
-        self.write_reg(self.reg_device(), dev);
+        self.reg_device().write(dev);
         for _ in 0..4 {
             self.alt_status();
         }
@@ -342,11 +326,11 @@ impl AtaChannel {
         }
         self.select_device_wait(dev_num)?;
         let device = DEV_MBS | DEV_LBA | if dev_num == 1 { DEV_DRV } else { 0 };
-        self.write_reg(self.reg_device(), device | (sector >> 24) as u8);
-        self.write_reg(self.reg_nsect(), 1);
-        self.write_reg(self.reg_lbal(), sector as u8);
-        self.write_reg(self.reg_lbam(), (sector >> 8) as u8);
-        self.write_reg(self.reg_lbah(), (sector >> 16) as u8);
+        self.reg_device().write(device | (sector >> 24) as u8);
+        self.reg_nsect().write(1);
+        self.reg_lbal().write(sector as u8);
+        self.reg_lbam().write((sector >> 8) as u8);
+        self.reg_lbah().write((sector >> 16) as u8);
         Ok(())
     }
 
@@ -354,7 +338,7 @@ impl AtaChannel {
         self.interrupt()
             .state
             .store(IRQ_EXPECTED, Ordering::Release);
-        self.write_reg(self.reg_command(), command);
+        self.reg_command().write(command);
     }
 
     /// Waits for the interrupt of the last command.
@@ -378,7 +362,7 @@ impl AtaChannel {
     /// Waits until BSY and DRQ are clear.
     fn wait_until_idle(&self) -> Result<(), BlockError> {
         poll(IDLE_TIMEOUT, || {
-            self.read_reg(self.reg_status()) & (STA_BSY | STA_DRQ) == 0
+            self.reg_status().read() & (STA_BSY | STA_DRQ) == 0
         })
     }
 
@@ -403,15 +387,11 @@ impl AtaChannel {
     }
 
     fn read_data(&self, buf: &mut [u8; BLOCK_SECTOR_SIZE]) {
-        // SAFETY: `buf` has room for `BLOCK_SECTOR_SIZE / 2` words, and the port
-        // is the data register of this channel.
-        unsafe { insw(self.reg_data(), buf.as_mut_ptr(), BLOCK_SECTOR_SIZE / 2) };
+        self.reg_data().read_words(buf.as_chunks_mut().0);
     }
 
     fn write_data(&self, buf: &[u8; BLOCK_SECTOR_SIZE]) {
-        // SAFETY: `buf` has `BLOCK_SECTOR_SIZE / 2` words, and the port is the
-        // data register of this channel.
-        unsafe { outsw(self.reg_data(), buf.as_ptr(), BLOCK_SECTOR_SIZE / 2) };
+        self.reg_data().write_words(buf.as_chunks().0);
     }
 
     /// Sends IDENTIFY DEVICE to device `dev_num`, and returns the answer. Returns

@@ -1,10 +1,9 @@
 //! The arguments and environment of a new program, and its initial stack.
 
+use crate::arch::{getrandom, read_tsc};
 use crate::fs::syscalls::PATH_MAX;
 use crate::mem::user::{UserCStr, UserPtr, read_cstr};
-use crate::user_program::random::getrandom;
 use alloc::vec::Vec;
-use core::arch::x86_64::_rdtsc;
 use kidneyos_syscalls::defs::{
     AT_EGID, AT_ENTRY, AT_EUID, AT_EXECFN, AT_GID, AT_NULL, AT_PAGESZ, AT_PHDR, AT_PHENT, AT_PHNUM,
     AT_RANDOM, AT_SECURE, AT_UID, Errno,
@@ -171,8 +170,7 @@ pub fn random_seed() -> [u8; 16] {
     let mut seed = [0; 16];
     if getrandom(&mut seed).is_none() {
         for word in seed.as_chunks_mut::<8>().0 {
-            // SAFETY: Every x86-64 CPU has the time stamp counter.
-            *word = mix(unsafe { _rdtsc() }).to_le_bytes();
+            *word = mix(read_tsc()).to_le_bytes();
         }
     }
     seed

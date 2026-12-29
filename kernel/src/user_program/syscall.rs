@@ -1,5 +1,6 @@
 //! The system call dispatcher. See `docs/syscalls.md`.
 
+use crate::arch::getrandom;
 use crate::fs::syscalls::{
     self, chdir, close, dup, dup2, dup3, fstat, ftruncate, getcwd, getdents64, link, lseek, mkdir,
     mmap, mount, munmap, open, pipe2, read, rename, rmdir, symlink, sync, umount2, unlink, write,
@@ -10,7 +11,6 @@ use crate::threading::process::{self, Pid, WaitFor};
 use crate::threading::process_functions;
 use crate::threading::scheduling::scheduler_yield_and_continue;
 use crate::user_program::args::ProgramArgs;
-use crate::user_program::random::getrandom;
 use crate::user_program::time;
 use alloc::vec::Vec;
 pub use kidneyos_syscalls::defs::*;
