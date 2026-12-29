@@ -12,15 +12,12 @@
 use super::gdt::{
     DOUBLE_FAULT_IST, KERNEL_CODE_SELECTOR, MACHINE_CHECK_IST, NMI_IST, image_guard_pages,
 };
-use super::user_copy;
+use super::{kmain, user_copy};
 use crate::{
-    drivers::{ata::ata_interrupt, input::keyboard},
-    interrupts::{handlers, intr_disable, intr_enable, pic, timer},
+    interrupts::{intr_disable, intr_enable, pic, timer},
+    kernel::{Exception, PageFault, kernel},
     sync::held_spinlocks,
-    system::system_initialized,
     task::kernel_stack,
-    threading::{process::Signal, scheduling},
-    user_program::syscall,
 };
 use core::{
     arch::{asm, global_asm},
@@ -298,12 +295,15 @@ extern "C" fn interrupt_dispatch(frame: &mut TrapFrame) {
         // An exception in user mode kills the process. The error code of a
         // general protection fault is a selector, or an IDT vector << 3 with
         // bit 1 set.
-        0..32 if from_user_mode(frame) => handlers::user_exception(
-            exception_signal(vector),
-            exception_name(vector),
-            frame.error_code,
-            to_usize(frame.rip),
-        ),
+        0..32 if from_user_mode(frame) => {
+            intr_enable();
+            kernel().user_exception(&Exception {
+                vector,
+                name: exception_name(vector),
+                error_code: frame.error_code,
+                ip: to_usize(frame.rip),
+            })
+        }
         BREAKPOINT => println!("breakpoint at rip {:#X}", frame.rip),
         0..32 => fatal(frame, exception_name(vector)),
         SYSCALL => system_call(frame),
@@ -332,22 +332,18 @@ const RFLAGS_IF: u64 = 1 << 9;
 /// The system call runs with interrupts enabled if the caller had them
 /// enabled. They are disabled again when this returns.
 pub(super) fn system_call(frame: &mut TrapFrame) {
-    let call = syscall::SyscallArgs {
-        number: to_usize(frame.rax),
-        args: [
-            frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9,
-        ]
-        .map(to_usize),
-    };
+    let args = [
+        frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9,
+    ];
     if frame.rflags & RFLAGS_IF != 0 {
         intr_enable();
     }
-    let result = syscall::handler(&call);
+    let result = kernel().system_call(to_usize(frame.rax), args.map(to_usize));
     intr_disable();
     frame.rax = result.cast_unsigned() as u64;
 }
 
-/// Handles IRQ `irq`: the timer, the keyboard or the disks.
+/// Handles IRQ `irq`: the timer, or a device of the kernel.
 fn irq(irq: u8) {
     if pic::is_spurious(irq) {
         if irq == 15 {
@@ -359,21 +355,21 @@ fn irq(irq: u8) {
     }
     match irq {
         0 => timer::step_sys_clock(),
-        1 => keyboard::atkbd::on_keyboard_interrupt(),
-        14 | 15 => ata_interrupt::on_ide_interrupt(irq),
-        _ => {}
+        _ => {
+            if irq == 1 {
+                kmain::on_keyboard_interrupt();
+            }
+            kernel().interrupt(irq);
+        }
     }
     // SAFETY: This IRQ is being handled, and isn't spurious.
     unsafe { pic::send_eoi(irq) };
 
-    // The timer preempts the running thread. A keyboard or disk interrupt can
-    // make a waiting thread ready. Interrupts are enabled only after the
-    // threads have started, so there is a scheduler.
-    if matches!(irq, 0 | 1 | 14 | 15) {
-        // The interrupted thread may hold ticket locks, so keep its count.
-        let _count = held_spinlocks::PreemptedCount::save();
-        scheduling::scheduler_yield_and_continue();
-    }
+    // The timer preempts the running thread. Another interrupt can make a
+    // waiting thread ready.
+    // The interrupted thread may hold ticket locks, so keep its count.
+    let _count = held_spinlocks::PreemptedCount::save();
+    kernel().preempt();
 }
 
 fn cr2() -> u64 {
@@ -405,20 +401,20 @@ fn double_fault(frame: &TrapFrame) -> ! {
 fn page_fault(frame: &mut TrapFrame) {
     let cr2 = cr2();
 
-    // A fault on a user address, from user mode or from the kernel, installs a
-    // page from the process's VMAs. If it can't, it kills the process, or ends
-    // the user copy that faulted.
-    if (from_user_mode(frame) || cr2 < USER_TOP as u64) && system_initialized() {
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "the error code's flags are in the low 32 bits"
-        )]
-        let handled = handlers::page_fault(
-            to_usize(cr2),
-            frame.error_code as u32,
-            to_usize(frame.rip),
-            frame.rflags & RFLAGS_IF != 0,
-        );
+    // The kernel can install the page. If it can't, it kills the process, or
+    // the user copy that faulted ends.
+    if from_user_mode(frame) || cr2 < USER_TOP as u64 {
+        let fault = PageFault {
+            address: to_usize(cr2),
+            ip: to_usize(frame.rip),
+            error_code: frame.error_code,
+        };
+        // Installing a page can sleep.
+        if frame.rflags & RFLAGS_IF != 0 {
+            intr_enable();
+        }
+        let handled = kernel().page_fault(&fault);
+        intr_disable();
         if handled || user_copy::end_copy(frame) {
             return;
         }
@@ -468,20 +464,6 @@ fn fatal(frame: &TrapFrame, what: &str) -> ! {
     );
     eprintln!("{frame:#X?}");
     panic!("{what}");
-}
-
-/// The signal that Linux sends for an exception in user mode.
-fn exception_signal(vector: u8) -> Signal {
-    match vector {
-        // Divide error, and x87 and SIMD floating-point exceptions.
-        DIVIDE_ERROR | 16 | 19 => Signal::Sigfpe,
-        1 | BREAKPOINT => Signal::Sigtrap,
-        // Invalid opcode.
-        6 => Signal::Sigill,
-        // Segment not present, stack-segment fault and alignment check.
-        11 | 12 | 17 => Signal::Sigbus,
-        _ => Signal::Sigsegv,
-    }
 }
 
 fn exception_name(vector: u8) -> &'static str {

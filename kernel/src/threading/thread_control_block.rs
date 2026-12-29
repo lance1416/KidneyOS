@@ -21,7 +21,7 @@ pub enum ThreadStatus {
     Running,
     /// It can run, and is in the scheduler's ready queue.
     Ready,
-    /// It sleeps until [`thread_wakeup`](super::thread_sleep::thread_wakeup), in
+    /// It sleeps until [`wake_thread`](super::thread_sleep::wake_thread), in
     /// the scheduler's blocked set.
     Blocked,
     /// It has exited. The next thread that runs frees it.

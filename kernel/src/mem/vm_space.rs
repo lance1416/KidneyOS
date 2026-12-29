@@ -208,10 +208,12 @@ mod ktests {
             let space = VmSpace::new().expect("memory");
             // A thread switch would load others.
             let _interrupts = hold_interrupts(IntrLevel::IntrOff);
+            let root = crate::arch::loaded_page_tables();
             space.activate();
             assert!(space.is_active());
             drop(space);
-            crate::threading::current_address_space().load();
+            // SAFETY: They were loaded before.
+            unsafe { crate::arch::load_page_tables(root) };
         }
     }
 }

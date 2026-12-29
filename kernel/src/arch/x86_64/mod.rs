@@ -28,6 +28,8 @@ mod user_copy;
 pub use context::{FpuState, StartContext, context_switch, switch_fpu};
 pub use gdt::set_kernel_stack;
 #[cfg(target_os = "none")]
+pub use kmain::printstorm_test;
+#[cfg(target_os = "none")]
 pub use paging::{
     flush_tlb_page, load_kernel_page_tables, load_page_tables, loaded_page_tables,
     map_kernel_frames, share_kernel_half, unmap_kernel_pages,

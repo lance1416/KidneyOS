@@ -5,7 +5,7 @@ use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
 use crate::system::threads;
 use crate::threading::process::Tid;
 
-/// Blocks the running thread until [`thread_wakeup`] is called for it. Returns at
+/// Blocks the running thread until [`wake_thread`] is called for it. Returns at
 /// once if it was called since the thread last slept, so no wakeup is lost.
 ///
 /// It may return early: check the condition again afterwards.
@@ -14,12 +14,7 @@ pub fn thread_sleep() {
 }
 
 /// Makes the thread `tid` runnable if it is blocked, and otherwise makes its
-/// next [`thread_sleep`] return at once. Does nothing if it doesn't exist.
-pub fn thread_wakeup(tid: Tid) {
-    wake_thread(tid);
-}
-
-/// Like [`thread_wakeup`], but returns whether the thread exists.
+/// next [`thread_sleep`] return at once. Returns whether the thread exists.
 pub fn wake_thread(tid: Tid) -> bool {
     let _guard = hold_interrupts(IntrLevel::IntrOff);
     let threads = threads();

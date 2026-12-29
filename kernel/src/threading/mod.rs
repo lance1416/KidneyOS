@@ -2,7 +2,7 @@
 
 mod context_switch;
 #[cfg(target_os = "none")]
-mod ktests;
+pub mod ktests;
 pub mod process;
 pub mod process_functions;
 pub mod scheduling;

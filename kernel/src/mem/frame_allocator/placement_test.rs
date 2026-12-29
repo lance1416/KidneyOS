@@ -1,7 +1,7 @@
 //! The checks that every placement policy must pass.
 
 use super::CoreMapEntry;
-use super::placement_algorithms::PlacementAlgorithm;
+use super::PlacementAlgorithm;
 use core::ops::Range;
 
 const FRAMES: usize = 64;

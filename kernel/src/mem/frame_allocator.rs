@@ -4,11 +4,12 @@ pub mod placement_algorithms;
 #[cfg(test)]
 mod placement_test;
 
-use self::placement_algorithms::PlacementAlgorithm;
+pub use placement_algorithms::KernelPlacement;
 
 use super::FrameAllocator;
 use alloc::boxed::Box;
 use core::alloc::AllocError;
+use core::ops::Range;
 use core::ptr::NonNull;
 use ostd::{bit_array::BitArray, bitfield, mem::PAGE_FRAME_SIZE};
 
@@ -29,6 +30,21 @@ impl CoreMapEntry {
     pub fn hole() -> Self {
         Self::default().with_allocated(true).with_pinned(true)
     }
+}
+
+/// A policy that chooses the frames of an allocation.
+pub trait PlacementAlgorithm: Default {
+    /// Returns the indexes in `core_map` of `frames_requested` adjacent free
+    /// frames.
+    ///
+    /// # Errors
+    ///
+    /// If there is no such range.
+    fn place(
+        &mut self,
+        core_map: &[CoreMapEntry],
+        frames_requested: usize,
+    ) -> Result<Range<usize>, AllocError>;
 }
 
 pub struct FrameAllocatorSolution<A: PlacementAlgorithm> {
@@ -154,7 +170,6 @@ mod tests {
     use super::*;
 
     use crate::mem::frame_allocator::placement_algorithms::{BestFit, FirstFit, NextFit};
-    use core::ops::Range;
     use std::{
         alloc::{Allocator, Global, Layout},
         error::Error,

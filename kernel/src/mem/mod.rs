@@ -4,7 +4,7 @@
 pub mod address_space;
 mod dummy_allocator;
 pub mod frame;
-mod frame_allocator;
+pub mod frame_allocator;
 mod kernel_allocator;
 mod subblock_allocator;
 pub mod user;

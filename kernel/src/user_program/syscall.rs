@@ -391,39 +391,20 @@ kernel_test! {
     /// The buffers of `write` and `getrandom` give `ENOMEM` when no frame is
     /// free.
     fn syscall_buffers_without_memory() {
-        use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
+        use crate::ktest::with_full_memory;
 
         /// A user address. The calls fail before they use it.
         const BUFFER: usize = 0x40_0000;
         const COUNT: usize = 128 << 10;
 
-        let allocator = crate::kernel_allocator();
-        // No interrupt handler allocates while memory is full.
-        let _interrupts = hold_interrupts(IntrLevel::IntrOff);
-        let mut taken = [None; 64];
-        let mut taken_count = 0;
-        let mut frames = 1 << 20;
-        while frames > 0 && taken_count < taken.len() {
-            match allocator.frame_alloc(frames) {
-                Ok(start) => {
-                    taken[taken_count] = Some(start);
-                    taken_count += 1;
-                }
-                Err(_) => frames /= 2,
-            }
-        }
-
-        let write = crate::fs::syscalls::write(1, BUFFER, COUNT);
-        let random = dispatch(&SyscallArgs {
-            number: SYS_GETRANDOM,
-            args: [BUFFER, COUNT, 0, 0, 0, 0],
+        let (write, random) = with_full_memory(|| {
+            let write = crate::fs::syscalls::write(1, BUFFER, COUNT);
+            let random = dispatch(&SyscallArgs {
+                number: SYS_GETRANDOM,
+                args: [BUFFER, COUNT, 0, 0, 0, 0],
+            });
+            (write, random)
         });
-
-        for start in taken.into_iter().flatten() {
-            // SAFETY: The frames came from `frame_alloc`, and nothing uses them.
-            unsafe { allocator.frame_dealloc(start) };
-        }
-        assert_eq!(frames, 0, "memory is full");
         assert_eq!(write, Err(Errno::ENOMEM));
         assert_eq!(random, Err(Errno::ENOMEM));
     }

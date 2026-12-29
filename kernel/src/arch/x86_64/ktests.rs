@@ -1,17 +1,11 @@
-//! Kernel tests of context switches, the timer interrupt and the kernel's page
-//! tables.
+//! Kernel tests of the timer interrupt and the kernel's page tables.
 
 use super::{cpu, gdt, interrupts_enabled, paging};
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts, timer};
 use crate::kernel_allocator;
 use crate::mem::frame::Frame;
 use crate::mem::vm_space::VmSpace;
-use crate::threading::scheduling::scheduler_yield_and_continue;
-use core::{
-    hint::black_box,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
-};
+use core::{sync::atomic::AtomicU64, time::Duration};
 use ostd::{mem::PAGE_FRAME_SIZE, paging::PageFlags, sizes::GB};
 
 // Unmapped kernel addresses, one for each test that maps a page.
@@ -23,48 +17,6 @@ kernel_test! {
     /// The runner calls tests in thread context with interrupts enabled.
     fn interrupts_are_enabled() {
         assert!(interrupts_enabled());
-    }
-}
-
-/// How many rounds `context_switch_ping_pong` does.
-const PING_PONG_ROUNDS: u64 = 100;
-/// How often it yields in one round before it fails.
-const PING_PONG_MAX_YIELDS: u32 = 100_000;
-/// Whose turn it is: odd for the partner, even for the test.
-static PING_PONG_TURN: AtomicU64 = AtomicU64::new(0);
-
-/// The partner thread of `context_switch_ping_pong`, which kmain.rs starts. It
-/// ends after the last round.
-pub fn context_switch_partner() -> i32 {
-    loop {
-        let turn = PING_PONG_TURN.load(Ordering::Acquire);
-        if turn % 2 == 1 {
-            PING_PONG_TURN.store(turn + 1, Ordering::Release);
-        } else if turn >= 2 * PING_PONG_ROUNDS {
-            return 0;
-        }
-        scheduler_yield_and_continue();
-    }
-}
-
-kernel_test! {
-    /// Passes the turn to the partner thread and back, with two context
-    /// switches in each round.
-    fn context_switch_ping_pong() {
-        let kept = black_box(0x5EED_0000_u64);
-        for round in 0..PING_PONG_ROUNDS {
-            PING_PONG_TURN.store(2 * round + 1, Ordering::Release);
-            let mut yields = 0;
-            while PING_PONG_TURN.load(Ordering::Acquire) != 2 * round + 2 {
-                yields += 1;
-                assert!(
-                    yields < PING_PONG_MAX_YIELDS,
-                    "round {round}: the partner thread didn't take its turn"
-                );
-                scheduler_yield_and_continue();
-            }
-            assert_eq!(black_box(kept) + round, 0x5EED_0000 + round);
-        }
     }
 }
 
@@ -216,11 +168,13 @@ kernel_test! {
         let read = {
             // A context switch would load another CR3.
             let _interrupts = hold_interrupts(IntrLevel::IntrOff);
+            let root = paging::loaded_page_tables();
             other.activate();
             // SAFETY: The page is mapped in the kernel half, which `other`
             // shares.
             let read = unsafe { pointer.read_volatile() };
-            crate::threading::current_address_space().load();
+            // SAFETY: They were loaded before.
+            unsafe { paging::load_page_tables(root) };
             read
         };
         assert_eq!(read, 0x0EE0_F1A3, "the remapped page shows its new frame");

@@ -8,19 +8,16 @@ use super::{
     syscall_entry,
 };
 use crate::{
-    INIT_PROGRAMS,
-    drivers::input::keyboard::atkbd,
     interrupts::{IntrLevel, mutex_irq::hold_interrupts, pic, timer},
-    kernel_allocator, ktest,
-    mem::address_space::AddressSpace,
-    start_kernel, task,
-    threading::thread_functions::ThreadFunction,
-    user_program::time,
+    kernel::kernel,
+    kernel_allocator,
+    ktest::TEST,
+    task,
 };
 use core::{
     fmt,
     hint::spin_loop,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::atomic::{AtomicUsize, Ordering},
 };
 use ostd::{
     console,
@@ -30,9 +27,6 @@ use ostd::{
     println,
     serial::{inb, outb},
 };
-
-/// The boot-time test to run, if any (see `docs/testing.md`).
-const TEST: Option<&str> = ktest::TEST;
 
 /// The unmapped address that `KIDNEYOS_TEST=pagefault` writes to. It must be
 /// canonical, or the write raises #GP.
@@ -110,22 +104,13 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         Some("pagefault") => page_fault_test(),
         Some("smep") => smep_test(),
         Some("smap") => smap_test(),
-        // They choose kernel threads below.
-        Some("sleep" | "printstorm" | "ktest" | "sleeplock" | "masklock" | "stackoverflow") => {}
-        // The IDE driver's thread runs it (drivers/ata/ata_core.rs).
-        Some("ata") => {}
-        // They only choose the init programs (see the Makefile).
-        Some("usergp" | "protfault" | "badsyscall") => {}
-        Some(test) => panic!("unknown KIDNEYOS_TEST {test:?}"),
+        // The kernel runs the other tests.
+        Some(_) => {}
     }
 
     // SAFETY: Single core, interrupts disabled. The regions are free memory in
     // the direct map, and nothing else hands them out.
     unsafe { kernel_allocator().init(paging::take_free_regions().as_slice()) };
-
-    // The address space of the kernel threads: only the kernel half.
-    let kernel_space = AddressSpace::new().expect("memory for the kernel's address space");
-    kernel_space.load();
 
     task::adopt_boot_code();
 
@@ -137,22 +122,8 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         pic::init_pit();
     }
     println!("PIT set up!");
-    time::init();
 
-    let kernel_threads: &[ThreadFunction] = match TEST {
-        Some("sleep") => &[timer::sleep_test::long, timer::sleep_test::short],
-        Some("printstorm") => &[preemption_test, preemption_test, printstorm_test],
-        Some("ktest") => &[
-            ktest::run,
-            super::ktests::context_switch_partner,
-            crate::sync::semaphore::ktest_partner,
-        ],
-        Some("sleeplock") => &[crate::sync::held_spinlocks::sleep_under_lock_test],
-        Some("masklock") => &[crate::sync::mutex::ticket::masked_wait_test],
-        Some("stackoverflow") => &[crate::task::kernel_stack::stack_overflow_test],
-        _ => &[preemption_test, preemption_test],
-    };
-    start_kernel(kernel_space, INIT_PROGRAMS, kernel_threads)
+    kernel().main()
 }
 
 /// Enables x87 and SSE for user programs.
@@ -286,31 +257,15 @@ fn smap_test() {
     crate::ktest::exit_qemu(crate::ktest::QemuExitCode::Failure);
 }
 
-static PREEMPTION_TEST_THREADS: AtomicUsize = AtomicUsize::new(0);
-static PREEMPTION_TEST_STARTED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+/// The number of keyboard interrupts that printed.
+static PRINTED_INTERRUPTS: AtomicUsize = AtomicUsize::new(0);
 
-/// Checks that the timer preempts threads. Two kernel threads run it, and each
-/// spins without yielding until the other has started.
-fn preemption_test() -> i32 {
-    let me = PREEMPTION_TEST_THREADS.fetch_add(1, Ordering::Relaxed) % 2;
-    let other = 1 - me;
-    PREEMPTION_TEST_STARTED[me].store(true, Ordering::Relaxed);
-
-    let start = timer::ticks();
-    while !PREEMPTION_TEST_STARTED[other].load(Ordering::Relaxed) {
-        spin_loop();
+/// Prints each keyboard interrupt, for `KIDNEYOS_TEST=printstorm`.
+pub fn on_keyboard_interrupt() {
+    if TEST == Some("printstorm") {
+        let n = PRINTED_INTERRUPTS.fetch_add(1, Ordering::Relaxed);
+        println!("keyboard interrupt {n}");
     }
-    let waited = timer::ticks() - start;
-
-    if waited > 0 {
-        println!(
-            "Preemption test: thread {me} was preempted while spinning, \
-             and saw thread {other} start {waited} ticks later"
-        );
-    } else {
-        println!("Preemption test: thread {me} started after thread {other}");
-    }
-    0
 }
 
 /// How many lines `KIDNEYOS_TEST=printstorm` prints.
@@ -332,12 +287,12 @@ const PRINTSTORM_MASKED_SPINS: u32 = 10_000_000;
 ///
 /// - Keyboard interrupt: the thread makes the keyboard controller send a
 ///   scancode while it holds the console. The interrupt arrives when the
-///   console is released, and its handler prints the scancode.
+///   console is released, and [`on_keyboard_interrupt`] prints.
 /// - Page fault: once, formatting a line writes to an unmapped kernel address,
 ///   with the console held. The fixup maps a page and prints to the serial
 ///   port directly.
 /// - Timer interrupt: preempts the thread between lines.
-fn printstorm_test() -> i32 {
+pub fn printstorm_test() -> i32 {
     /// Maps a page at `PRINTSTORM_FAULT_ADDRESS`, and prints.
     fn map_fault_page(cr2: u64, _frame: &TrapFrame) -> bool {
         // SAFETY: Nothing uses this address yet.
@@ -363,7 +318,6 @@ fn printstorm_test() -> i32 {
     }
 
     idt::set_page_fault_fixup(map_fault_page);
-    atkbd::print_scancodes(true);
     for line in 0..PRINTSTORM_LINES {
         let scancode = PRINTSTORM_SCANCODES[line % PRINTSTORM_SCANCODES.len()];
         // The handler must have taken the previous scancode.
@@ -378,20 +332,19 @@ fn printstorm_test() -> i32 {
         }
     }
 
-    // Wait for the handler to print the last scancodes.
+    // Wait for the last interrupts.
     let start = timer::ticks();
-    while atkbd::printed_scancodes() < PRINTSTORM_LINES {
+    while PRINTED_INTERRUPTS.load(Ordering::Relaxed) < PRINTSTORM_LINES {
         assert!(
             timer::ticks() - start < PRINTSTORM_TIMEOUT_TICKS,
             "printstorm: only {} of {PRINTSTORM_LINES} keyboard interrupts arrived",
-            atkbd::printed_scancodes()
+            PRINTED_INTERRUPTS.load(Ordering::Relaxed)
         );
         spin_loop();
     }
-    atkbd::print_scancodes(false);
     println!(
         "printstorm: passed ({PRINTSTORM_LINES} lines, {} keyboard interrupts printed)",
-        atkbd::printed_scancodes()
+        PRINTED_INTERRUPTS.load(Ordering::Relaxed)
     );
     0
 }

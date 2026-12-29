@@ -1,6 +1,5 @@
-//! Interrupt state, exception handlers, the interrupt controllers and the timer.
+//! Interrupt state, the interrupt controllers and the timer.
 
-pub mod handlers;
 pub mod mutex_irq;
 pub mod pic;
 pub mod timer;

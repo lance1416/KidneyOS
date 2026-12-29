@@ -93,7 +93,7 @@ interrupts and then calls the kernel function or enters user mode.
 
 ## Sleeping and waking
 
-`thread_sleep` blocks the running thread, and `thread_wakeup` makes it ready
+`thread_sleep` blocks the running thread, and `wake_thread` makes it ready
 again. A wakeup that comes before the thread sleeps is kept (`wake_pending`),
 and the next `thread_sleep` returns at once. Most code uses the
 [sleep locks](./kernel-locking.md#sleep-locks), which are built on these

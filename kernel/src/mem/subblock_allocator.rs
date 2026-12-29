@@ -213,13 +213,6 @@ impl<F: FrameAllocator> SubblockAllocatorSolution<F> {
         &mut self.frame_allocator
     }
 
-    /// Does nothing, and returns true.
-    ///
-    /// TODO: Return whether everything has been freed.
-    pub fn deinit(&mut self) -> bool {
-        true
-    }
-
     /// Whether every free list is empty.
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {

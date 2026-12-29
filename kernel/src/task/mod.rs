@@ -14,8 +14,12 @@ use alloc::sync::Arc;
 use core::cell::UnsafeCell;
 use core::fmt;
 use core::ptr;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use kernel_stack::{KernelStack, OutOfMemory};
+
+/// The number of a thread. No thread has number 0.
+pub type Tid = u16;
+pub(crate) type AtomicTid = AtomicU16;
 
 /// The first function of a task. It starts with interrupts disabled.
 pub type TaskEntry = fn() -> !;

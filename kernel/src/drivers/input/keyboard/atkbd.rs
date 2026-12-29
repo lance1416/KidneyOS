@@ -5,24 +5,8 @@
 use crate::drivers::input::INPUT_WAITERS;
 use crate::system::input_buffer;
 use core::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed};
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize};
-use ostd::{io::IoPort, println};
-
-/// Whether the interrupt handler prints each byte of the scancodes, for
-/// `KIDNEYOS_TEST=printstorm`.
-static PRINT_SCANCODES: AtomicBool = AtomicBool::new(false);
-/// The number of bytes that the interrupt handler printed.
-static PRINTED_SCANCODES: AtomicUsize = AtomicUsize::new(0);
-
-/// Sets whether the interrupt handler prints each byte of the scancodes.
-pub fn print_scancodes(enable: bool) {
-    PRINT_SCANCODES.store(enable, Relaxed);
-}
-
-/// The number of bytes that the interrupt handler printed.
-pub fn printed_scancodes() -> usize {
-    PRINTED_SCANCODES.load(Relaxed)
-}
+use core::sync::atomic::{AtomicBool, AtomicU8};
+use ostd::io::IoPort;
 
 const DATA_PORT: IoPort = IoPort::new(0x60);
 const STATUS_PORT: IoPort = IoPort::new(0x64);
@@ -192,11 +176,6 @@ pub fn on_keyboard_interrupt() {
         return;
     }
     let byte = DATA_PORT.read();
-
-    if PRINT_SCANCODES.load(Relaxed) {
-        let n = PRINTED_SCANCODES.fetch_add(1, Relaxed);
-        println!("keyboard interrupt {n}: scancode {byte:#04X}");
-    }
 
     // Only this handler uses the position, and it does not interrupt itself.
     let (position, code) = decode(POSITION.load(Relaxed), byte);

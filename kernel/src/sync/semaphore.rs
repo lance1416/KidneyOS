@@ -110,7 +110,7 @@ mod ktest_state {
     pub static TAKEN: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(0));
 }
 
-/// The partner thread of `acquire_sleeps_until_a_post`, which kmain.rs starts.
+/// The partner thread of `acquire_sleeps_until_a_post`, which main.rs starts.
 #[cfg(target_os = "none")]
 pub fn ktest_partner() -> i32 {
     ktest_state::START.acquire().forget();

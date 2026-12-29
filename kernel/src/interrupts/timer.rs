@@ -1,9 +1,8 @@
 //! The timer tick count, and sleeping until a tick.
 
 use super::mutex_irq::SpinLockIrq;
-use crate::threading::current_tid;
-use crate::threading::process::Tid;
-use crate::threading::thread_sleep::{thread_sleep, thread_wakeup};
+use crate::kernel::kernel;
+use crate::task::Tid;
 use alloc::collections::BTreeSet;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
@@ -18,7 +17,7 @@ pub const TIMER_INTERRUPT_INTERVAL: Duration =
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
 /// The threads that sleep until a tick.
-static SLEEPERS: SpinLockIrq<SleepQueue> = SpinLockIrq::new(SleepQueue::new());
+pub(super) static SLEEPERS: SpinLockIrq<SleepQueue> = SpinLockIrq::new(SleepQueue::new());
 
 /// Counts a timer interrupt, and wakes the threads whose deadline has come.
 /// Only the timer interrupt handler calls it.
@@ -28,7 +27,7 @@ pub fn step_sys_clock() {
         // `while let` would hold the lock while it wakes the thread.
         let expired = SLEEPERS.lock().pop_expired(now);
         let Some(tid) = expired else { break };
-        thread_wakeup(tid);
+        kernel().wake(tid);
     }
 }
 
@@ -50,7 +49,7 @@ pub fn sleep_until(deadline: u64) {
     if ticks() >= deadline {
         return;
     }
-    let me = current_tid();
+    let me = kernel().current_tid();
     loop {
         {
             // Interrupts are masked, so no tick comes between the check and
@@ -64,7 +63,7 @@ pub fn sleep_until(deadline: u64) {
             sleepers.insert(deadline, me);
         }
         // Returns at once if the wakeup has already come.
-        thread_sleep();
+        kernel().sleep();
     }
 }
 

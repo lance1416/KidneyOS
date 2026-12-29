@@ -1,10 +1,10 @@
 //! A mutex whose waiters sleep, built on [`WaitQueue`].
 
 use crate::interrupts::mutex_irq::NotSend;
+use crate::kernel::kernel;
 use crate::sync::held_spinlocks;
 use crate::sync::wait_queue::WaitQueue;
-use crate::threading::current_tid;
-use crate::threading::process::{AtomicTid, Tid};
+use crate::task::{AtomicTid, Tid};
 use core::marker::PhantomData;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use core::{
@@ -111,7 +111,7 @@ impl<T: ?Sized> SleepMutex<T> {
     #[must_use = "Mutex is released when guard falls out of scope."]
     pub fn lock(&self) -> SleepMutexGuard<'_, T> {
         held_spinlocks::debug_assert_none_held();
-        let me = current_tid();
+        let me = kernel().current_tid();
         if !self.try_take(me) {
             self.waiters.wait_until(|| self.try_take(me));
         }
@@ -130,7 +130,7 @@ impl<T: ?Sized> SleepMutex<T> {
     fn unlock(&self) {
         debug_assert_eq!(
             self.holding_thread.load(Relaxed),
-            current_tid(),
+            kernel().current_tid(),
             "a SleepMutex was unlocked by a thread that doesn't hold it"
         );
         self.holding_thread.store(NO_THREAD, Release);

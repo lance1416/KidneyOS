@@ -19,11 +19,9 @@ use crate::system::{root_filesystem, threads};
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::AtomicU16;
 
 pub type Pid = u16;
-pub type Tid = u16;
-pub type AtomicTid = AtomicU16;
+pub use crate::task::Tid;
 
 /// The pid of the kernel process, which is init.
 pub const INIT_PID: Pid = 1;

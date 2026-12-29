@@ -4,10 +4,9 @@
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::interrupts::timer;
 use crate::interrupts::{IntrLevel, intr_get_level};
+use crate::kernel::kernel;
 use crate::sync::held_spinlocks;
-use crate::threading::current_tid;
-use crate::threading::process::Tid;
-use crate::threading::thread_sleep::{thread_sleep, wake_thread};
+use crate::task::Tid;
 use alloc::collections::VecDeque;
 use core::time::Duration;
 
@@ -35,7 +34,7 @@ impl WaitQueue {
     /// [`wake_one`](Self::wake_one) or [`wake_all`](Self::wake_all).
     pub fn wait_until(&self, mut condition: impl FnMut() -> bool) {
         held_spinlocks::debug_assert_none_held();
-        let me = current_tid();
+        let me = kernel().current_tid();
         loop {
             {
                 let mut waiters = self.waiters.lock();
@@ -47,7 +46,7 @@ impl WaitQueue {
                 waiters.push(me);
             }
             // Returns at once if a wakeup came after the lock was released.
-            thread_sleep();
+            kernel().sleep();
         }
     }
 
@@ -65,7 +64,7 @@ impl WaitQueue {
             "sleeping with interrupts masked (or in an interrupt handler)"
         );
         held_spinlocks::debug_assert_none_held();
-        let me = current_tid();
+        let me = kernel().current_tid();
         let deadline = timer::deadline_after(timeout);
         // Arm the wakeup before taking the waiters lock: that lock and the
         // timer's `SLEEPERS` must never be held together.
@@ -84,19 +83,22 @@ impl WaitQueue {
                 }
                 waiters.push(me);
             }
-            thread_sleep();
+            kernel().sleep();
         }
     }
 
     /// Wakes the thread that has waited longest, if any. Returns whether
     /// there was one.
     pub fn wake_one(&self) -> bool {
-        self.waiters.lock().wake_one(wake_thread).is_some()
+        self.waiters
+            .lock()
+            .wake_one(|tid| kernel().wake(tid))
+            .is_some()
     }
 
     /// Wakes every waiting thread, and returns how many there were.
     pub fn wake_all(&self) -> usize {
-        self.waiters.lock().wake_all(wake_thread)
+        self.waiters.lock().wake_all(|tid| kernel().wake(tid))
     }
 }
 
@@ -166,7 +168,7 @@ kernel_test! {
     fn wait_until_timeout_wakes_before_the_timeout() {
         const WAKE_AFTER_TICKS: u64 = 2;
         let queue = WaitQueue::new();
-        let me = current_tid();
+        let me = kernel().current_tid();
         let start = timer::ticks();
         let woken_at = start + WAKE_AFTER_TICKS;
         let early_wakeup = timer::TimedWakeup::arm(woken_at, me);
@@ -197,7 +199,7 @@ kernel_test! {
     fn wait_until_timeout_times_out() {
         const TIMEOUT_TICKS: u32 = 3;
         let queue = WaitQueue::new();
-        let me = current_tid();
+        let me = kernel().current_tid();
         let start = timer::ticks();
         let became_true =
             queue.wait_until_timeout(timer::TIMER_INTERRUPT_INTERVAL * TIMEOUT_TICKS, || false);

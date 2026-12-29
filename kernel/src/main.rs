@@ -8,10 +8,13 @@
 // First, so that the other modules can use `kernel_test!`.
 #[macro_use]
 mod ktest;
+#[macro_use]
+mod kernel;
 
 mod arch;
 mod block;
 mod drivers;
+mod entry;
 pub mod fs;
 mod interrupts;
 pub mod mem;
@@ -75,18 +78,46 @@ pub type InitProgram = (&'static str, &'static [u8]);
 /// `make KIDNEYOS_INIT=name,...` chooses them (see build.rs).
 pub const INIT_PROGRAMS: &[InitProgram] = include!(concat!(env!("OUT_DIR"), "/init_programs.rs"));
 
-/// Boots the architecture-independent part of the kernel: starts the kernel
-/// threads and a process for each program in `init`, and continues as the
-/// kernel shell (rush).
-///
-/// The kernel allocator, the descriptor tables and the PIT must be set up.
-/// `kernel_space` is the address space of the kernel threads.
-/// `kernel_threads` start in addition to the IDE driver's thread.
-pub fn start_kernel(
-    kernel_space: AddressSpace,
-    init: &[InitProgram],
-    kernel_threads: &[ThreadFunction],
-) -> ! {
+/// The kernel threads that start in addition to the IDE driver's thread. They
+/// depend on `KIDNEYOS_TEST` (see `docs/testing.md`).
+#[cfg(target_os = "none")]
+fn kernel_threads() -> &'static [ThreadFunction] {
+    use interrupts::timer::sleep_test;
+    use threading::ktests::{context_switch_partner, preemption_test};
+
+    match ktest::TEST {
+        Some("sleep") => &[sleep_test::long, sleep_test::short],
+        Some("printstorm") => &[preemption_test, preemption_test, arch::printstorm_test],
+        Some("ktest") => &[
+            ktest::run,
+            context_switch_partner,
+            sync::semaphore::ktest_partner,
+        ],
+        Some("sleeplock") => &[sync::held_spinlocks::sleep_under_lock_test],
+        Some("masklock") => &[sync::mutex::ticket::masked_wait_test],
+        Some("stackoverflow") => &[task::kernel_stack::stack_overflow_test],
+        // The other tests run in the boot code, in the IDE driver's thread, or
+        // in user programs.
+        None | Some("pagefault" | "ata" | "usergp" | "protfault" | "badsyscall") => {
+            &[preemption_test, preemption_test]
+        }
+        Some(test) => panic!("unknown KIDNEYOS_TEST {test:?}"),
+    }
+}
+
+#[cfg(not(target_os = "none"))]
+fn kernel_threads() -> &'static [ThreadFunction] {
+    &[]
+}
+
+/// Starts the kernel threads and a process for each of [`INIT_PROGRAMS`], and
+/// continues as the kernel shell (rush).
+fn start_kernel() -> ! {
+    // The address space of the kernel threads: only the kernel half.
+    let kernel_space = AddressSpace::new().expect("memory for the kernel's address space");
+    kernel_space.load();
+    user_program::time::init();
+
     println!("Initializing Thread System...");
     let threads = create_thread_state();
     let process = create_process_state();
@@ -126,7 +157,7 @@ pub fn start_kernel(
     )
     .expect("memory for the IDE driver's thread");
     threads.scheduler.lock().push(Box::new(ide_tcb));
-    for &function in kernel_threads {
+    for &function in kernel_threads() {
         let tcb = ThreadControlBlock::new(
             Entry::Kernel(function),
             kernel.clone(),
@@ -149,5 +180,5 @@ pub fn start_kernel(
     });
     println!("initialized system");
 
-    thread_system_start(kernel, kernel_space, init);
+    thread_system_start(kernel, kernel_space, INIT_PROGRAMS);
 }

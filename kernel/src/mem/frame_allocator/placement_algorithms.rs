@@ -1,28 +1,16 @@
-//! Frame placement policies. `KernelPlacement` in `mem/kernel_allocator.rs`
-//! chooses the one that the kernel uses.
+//! Frame placement policies. [`KernelPlacement`] is the one that the kernel
+//! uses.
 #![cfg_attr(
     not(test),
     allow(dead_code, reason = "the kernel uses only one of the policies")
 )]
 
-use super::CoreMapEntry;
+use super::{CoreMapEntry, PlacementAlgorithm};
 use core::alloc::AllocError;
 use core::ops::Range;
 
-/// A placement algorithm for allocating frames.
-pub trait PlacementAlgorithm: Default {
-    /// Returns [`Ok`] containing a range indicating the frame numbers to be allocated.
-    ///
-    /// # Errors
-    ///
-    /// If a sufficiently large range of free frames cannot be found, or if the frames cannot
-    /// be placed for any other reason, the function returns an error.
-    fn place(
-        &mut self,
-        core_map: &[CoreMapEntry],
-        frames_requested: usize,
-    ) -> Result<Range<usize>, AllocError>;
-}
+/// The policy that places the kernel's frames.
+pub type KernelPlacement = NextFit;
 
 /// Takes the first range that fits after the last allocation, and wraps around.
 #[derive(Default)]
@@ -160,7 +148,6 @@ impl PlacementAlgorithm for BestFit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mem::frame_allocator::CoreMapEntry;
     use crate::mem::frame_allocator::placement_test::placement_test;
 
     /// Fills the coremap entries in `range` to indicate they are allocated.

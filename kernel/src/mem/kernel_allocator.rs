@@ -1,30 +1,45 @@
 //! The kernel's global allocator: subblocks on top of the frame allocator.
 
 use super::dummy_allocator::DummyAllocatorSolution;
-use super::frame_allocator::{CoreMapEntry, FrameAllocatorSolution, placement_algorithms::NextFit};
+use super::frame_allocator::{CoreMapEntry, FrameAllocatorSolution, PlacementAlgorithm};
 use super::subblock_allocator::SubblockAllocatorSolution;
-use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
+use crate::interrupts::{
+    IntrLevel,
+    mutex_irq::{InterruptsGuard, hold_interrupts},
+};
+use crate::kernel::kernel;
 use alloc::vec;
 use core::{
     alloc::{AllocError, GlobalAlloc, Layout},
     cell::UnsafeCell,
     iter::repeat_n,
+    ops::Range,
     ptr,
     ptr::NonNull,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use ostd::mem::{
     PAGE_FRAME_SIZE, PHYS_MAP_OFFSET,
     regions::{PhysRegion, largest_region},
 };
 
-static TOTAL_NUM_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static TOTAL_NUM_DEALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 /// The number of frames that the frame allocator can hand out.
 static TOTAL_FRAMES: AtomicUsize = AtomicUsize::new(0);
 
-/// The policy that places the kernel's frames.
-type KernelPlacement = NextFit;
+/// The placement policy of the kernel (see
+/// [`Kernel::place_frames`](crate::kernel::Kernel::place_frames)).
+#[derive(Default)]
+struct KernelPolicy;
+
+impl PlacementAlgorithm for KernelPolicy {
+    fn place(
+        &mut self,
+        core_map: &[CoreMapEntry],
+        frames_requested: usize,
+    ) -> Result<Range<usize>, AllocError> {
+        kernel().place_frames(core_map, frames_requested)
+    }
+}
 
 const MAX_SUPPORTED_ALIGN: usize = 4096;
 
@@ -79,10 +94,8 @@ enum KernelAllocatorState {
     /// region start at `frames_start`, but nothing can be allocated yet.
     CoreMapAllocated { frames_start: usize },
     Initialized {
-        subblock_allocator: SubblockAllocatorSolution<FrameAllocatorSolution<KernelPlacement>>,
+        subblock_allocator: SubblockAllocatorSolution<FrameAllocatorSolution<KernelPolicy>>,
     },
-    /// After [`KernelAllocator::deinit`].
-    DeInitialized,
 }
 
 /// The kernel's allocator. Every method masks interrupts while it uses `state`.
@@ -92,10 +105,25 @@ enum KernelAllocatorState {
 /// allocation or a panic (the panic handler may print).
 pub struct KernelAllocator {
     state: UnsafeCell<KernelAllocatorState>,
+    /// Whether a method uses `state`. The placement policy is code of the
+    /// kernel, which must not allocate.
+    in_use: AtomicBool,
 }
 
-// SAFETY: There is one CPU, and interrupts are masked while `state` is used, so
-// it is never used from two places at once.
+/// Keeps other code out of [`KernelAllocator::state`] until it is dropped.
+struct InUse<'a> {
+    in_use: &'a AtomicBool,
+    _interrupts: InterruptsGuard,
+}
+
+impl Drop for InUse<'_> {
+    fn drop(&mut self) {
+        self.in_use.store(false, Ordering::Relaxed);
+    }
+}
+
+// SAFETY: There is one CPU, and interrupts are masked while `state` is used.
+// `in_use` keeps out what the methods call.
 unsafe impl Sync for KernelAllocator {}
 
 impl KernelAllocator {
@@ -104,6 +132,24 @@ impl KernelAllocator {
             state: UnsafeCell::new(KernelAllocatorState::Setup {
                 dummy_allocator: DummyAllocatorSolution::new_in(0, 0),
             }),
+            in_use: AtomicBool::new(false),
+        }
+    }
+
+    /// Masks interrupts, and marks `state` as used.
+    ///
+    /// # Panics
+    ///
+    /// If it is in use.
+    fn enter(&self) -> InUse<'_> {
+        let _interrupts = hold_interrupts(IntrLevel::IntrOff);
+        assert!(
+            !self.in_use.swap(true, Ordering::Relaxed),
+            "[KERNEL ALLOCATOR]: used by the placement policy"
+        );
+        InUse {
+            in_use: &self.in_use,
+            _interrupts,
         }
     }
 
@@ -165,7 +211,7 @@ impl KernelAllocator {
                 .expect("frames are in the direct map"),
             PAGE_FRAME_SIZE * num_frames,
         );
-        let frame_allocator = FrameAllocatorSolution::<KernelPlacement>::new(region, entries);
+        let frame_allocator = FrameAllocatorSolution::<KernelPolicy>::new(region, entries);
         TOTAL_FRAMES.store(frame_allocator.num_frames(), Ordering::Relaxed);
         let subblock_allocator = SubblockAllocatorSolution::new(frame_allocator, region)
             .expect("[KERNEL ALLOCATOR]: no memory for the subblock counts");
@@ -178,11 +224,10 @@ impl KernelAllocator {
     /// the allocator isn't initialized.
     fn with_subblocks<T>(
         &self,
-        f: impl FnOnce(&mut SubblockAllocatorSolution<FrameAllocatorSolution<KernelPlacement>>) -> T,
+        f: impl FnOnce(&mut SubblockAllocatorSolution<FrameAllocatorSolution<KernelPolicy>>) -> T,
     ) -> T {
-        let _guard = hold_interrupts(IntrLevel::IntrOff);
-        // SAFETY: Interrupts are masked, and `f` doesn't use the global
-        // allocator (the subblock and frame allocators don't).
+        let _guard = self.enter();
+        // SAFETY: Nothing else uses `state` while `_guard` lives.
         let result = match unsafe { &mut *self.state.get() } {
             KernelAllocatorState::Initialized { subblock_allocator } => Some(f(subblock_allocator)),
             _ => None,
@@ -220,23 +265,6 @@ impl KernelAllocator {
     pub fn frames_free(&self) -> usize {
         TOTAL_FRAMES.load(Ordering::Relaxed) - self.frames_in_use()
     }
-
-    /// Stops the allocator.
-    ///
-    /// # Panics
-    ///
-    /// If a heap allocation hasn't been freed.
-    pub fn deinit(&self) {
-        self.with_subblocks(SubblockAllocatorSolution::deinit);
-        assert_eq!(
-            TOTAL_NUM_ALLOCATIONS.load(Ordering::Relaxed),
-            TOTAL_NUM_DEALLOCATIONS.load(Ordering::Relaxed),
-            "[KERNEL ALLOCATOR]: leaks detected"
-        );
-        let _guard = hold_interrupts(IntrLevel::IntrOff);
-        // SAFETY: Interrupts are masked, and nothing borrows `state` now.
-        unsafe { *self.state.get() = KernelAllocatorState::DeInitialized };
-    }
 }
 
 impl Default for KernelAllocator {
@@ -252,9 +280,8 @@ unsafe impl GlobalAlloc for KernelAllocator {
         if layout.align() > MAX_SUPPORTED_ALIGN {
             return ptr::null_mut();
         }
-        let _guard = hold_interrupts(IntrLevel::IntrOff);
-        // SAFETY: Interrupts are masked, and the borrow ends before the panic
-        // below, which could allocate.
+        let _guard = self.enter();
+        // SAFETY: Nothing else uses `state` while `_guard` lives.
         let state = unsafe { &mut *self.state.get() };
         let result = match state {
             KernelAllocatorState::Setup { dummy_allocator } => {
@@ -271,11 +298,7 @@ unsafe impl GlobalAlloc for KernelAllocator {
             }
             KernelAllocatorState::Initialized { subblock_allocator } => Ok(subblock_allocator
                 .allocate(layout)
-                .map_or(ptr::null_mut(), |block| {
-                    TOTAL_NUM_ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-                    block
-                })),
-            KernelAllocatorState::DeInitialized => Err("allocation after deinit"),
+                .unwrap_or(ptr::null_mut())),
         };
         result.unwrap_or_else(|error| panic!("[KERNEL ALLOCATOR]: {error}"))
     }
@@ -284,7 +307,6 @@ unsafe impl GlobalAlloc for KernelAllocator {
         // SAFETY: Per the caller, `alloc` returned `ptr` for `layout`. It came
         // from the subblock allocator: the core map is never freed.
         self.with_subblocks(|subblocks| unsafe { subblocks.deallocate(ptr, layout) });
-        TOTAL_NUM_DEALLOCATIONS.fetch_add(1, Ordering::Relaxed);
     }
 }
 
