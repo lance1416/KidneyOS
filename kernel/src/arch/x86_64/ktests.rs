@@ -4,8 +4,8 @@
 use super::{cpu, gdt, interrupts_enabled, paging};
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts, timer};
 use crate::kernel_allocator;
-use crate::mem::address_space::AddressSpace;
-use crate::mem::vma::{VMA, VMAInfo};
+use crate::mem::frame::Frame;
+use crate::mem::vm_space::VmSpace;
 use crate::threading::scheduling::scheduler_yield_and_continue;
 use core::{
     hint::black_box,
@@ -125,20 +125,23 @@ kernel_test! {
 kernel_test! {
     /// CR4.PGE is on, kernel pages are global and user pages aren't.
     fn kernel_pages_are_global() {
+        fn is_global(space: &VmSpace, virt: usize) -> bool {
+            space.translate(virt).expect("mapped").global
+        }
+
         assert_ne!(cpu::cr4() & cpu::CR4_PGE, 0, "CR4.PGE is set");
-        let space = AddressSpace::new().expect("memory");
-        let global = |virt: usize| space.translate(virt).expect("mapped").global;
+        let mut space = VmSpace::new().expect("memory");
         // Kernel text, the direct map and a page mapped at run time.
-        assert!(global(kernel_pages_are_global as *const () as usize));
-        assert!(global(paging::phys_to_virt(0x1000)));
+        assert!(is_global(&space, kernel_pages_are_global as *const () as usize));
+        assert!(is_global(&space, paging::phys_to_virt(0x1000)));
         // SAFETY: Nothing else uses this address.
         assert!(unsafe { paging::map_fresh_page(GLOBAL_PAGE_ADDRESS) });
-        assert!(global(usize::try_from(GLOBAL_PAGE_ADDRESS).expect("64-bit")));
+        assert!(is_global(&space, usize::try_from(GLOBAL_PAGE_ADDRESS).expect("64-bit")));
 
         let user_page = 0x40_0000;
-        assert!(space.add_vma(user_page, VMA::new(VMAInfo::Anonymous, 0x1000, PageFlags::USER_WRITE)));
-        assert_eq!(space.fault(user_page), Ok(()));
-        assert!(!global(user_page));
+        let frame = Frame::new_zeroed().expect("memory");
+        assert_eq!(space.map(user_page, frame, PageFlags::USER_WRITE), Ok(()));
+        assert!(!is_global(&space, user_page));
     }
 }
 
@@ -153,7 +156,7 @@ kernel_test! {
         /// A variable.
         static VARIABLE: AtomicU64 = AtomicU64::new(1);
 
-        let space = AddressSpace::new().expect("memory");
+        let space = VmSpace::new().expect("memory");
         let flags = |virt: usize| {
             let image = space.translate(virt).expect("mapped");
             let alias = paging::phys_to_virt(image.phys);
@@ -173,7 +176,7 @@ kernel_test! {
     /// The page below the boot stack and each IST stack isn't mapped, and the
     /// stack is.
     fn stacks_in_the_image_have_guard_pages() {
-        let space = AddressSpace::new().expect("memory");
+        let space = VmSpace::new().expect("memory");
         for guard in gdt::image_guard_pages() {
             let guard = usize::try_from(guard).expect("64-bit");
             assert!(space.translate(guard).is_none(), "{guard:#X} is mapped");
@@ -209,11 +212,11 @@ kernel_test! {
         // remapped page only.
         unsafe { (paging::phys_to_virt(frame) as *mut u64).write_volatile(0x0EE0_F1A3) };
 
-        let other = AddressSpace::new().expect("memory");
+        let other = VmSpace::new().expect("memory");
         let read = {
             // A context switch would load another CR3.
             let _interrupts = hold_interrupts(IntrLevel::IntrOff);
-            other.load();
+            other.activate();
             // SAFETY: The page is mapped in the kernel half, which `other`
             // shares.
             let read = unsafe { pointer.read_volatile() };

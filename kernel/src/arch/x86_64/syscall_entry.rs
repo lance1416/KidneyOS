@@ -60,7 +60,7 @@ const RFLAGS_AC: u64 = 1 << 18;
 
 /// The rflags bits that `syscall` clears. IF stays clear until `system_call`
 /// enables interrupts. AC is cleared here because this path doesn't run the
-/// `clac` of `interrupt_common` (see [`super::allow_user_access`]).
+/// `clac` of `interrupt_common` (see [`super::user_access_allowed`]).
 const FMASK: u64 = RFLAGS_IF | RFLAGS_TF | RFLAGS_DF | RFLAGS_AC | RFLAGS_NT;
 
 /// Returns whether `sysretq` can return to the frame.

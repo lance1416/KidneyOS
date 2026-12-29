@@ -41,7 +41,7 @@ pub const CR4_SMEP: u64 = 1 << 20;
 
 /// CR4 bit 21: Supervisor Mode Access Prevention. A kernel access to a user
 /// page is a page fault unless RFLAGS.AC is set (see
-/// [`super::allow_user_access`]).
+/// [`super::user_access_allowed`]).
 pub const CR4_SMAP: u64 = 1 << 21;
 
 /// CPUID leaf 7, subleaf 0, or zeroes if the CPU doesn't have the leaf.

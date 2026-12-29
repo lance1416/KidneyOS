@@ -7,7 +7,8 @@
 //! The lock of an address space masks interrupts, so [`AddressSpace::fault`]
 //! releases it while it reads a file.
 
-use super::frame::{Frame, UserFrames, can_grow};
+use super::frame::{Frame, can_grow};
+use super::vm_space::{MapError, VmSpace};
 use super::vma::{FaultError, FileRefs, PagePlan, PageSource, VMA, VMAList};
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::system::root_filesystem;
@@ -15,38 +16,24 @@ use crate::threading::current_address_space;
 use core::alloc::AllocError;
 use core::ops::Range;
 use ostd::mem::{PAGE_FRAME_SIZE, USER_TOP};
-use ostd::paging::{PageFlags, PageManager, Translation};
-
-/// The offset at which the kernel accesses the page tables. Host tests never
-/// load them, and use the heap addresses as physical addresses.
-#[cfg(target_os = "none")]
-const TABLE_OFFSET: usize = ostd::mem::PHYS_MAP_OFFSET;
-#[cfg(not(target_os = "none"))]
-const TABLE_OFFSET: usize = 0;
+use ostd::paging::PageFlags;
 
 /// The page tables and VMAs of a process. The threads of the process hold it
 /// too, so it is freed after the last of them.
 pub struct AddressSpace {
-    /// The physical address of the PML4, which doesn't change.
-    root: u64,
     mappings: SpinLockIrq<Mappings>,
 }
 
 /// The page tables and the VMAs, which the lock of an [`AddressSpace`] guards.
 /// Host tests use them without the lock, which masks interrupts.
 struct Mappings {
-    pages: PageManager<UserFrames>,
+    pages: VmSpace,
     vmas: VMAList,
 }
 
-// SAFETY: The page manager owns its page tables and frames like a `Box`.
-unsafe impl Send for Mappings {}
-
 impl core::fmt::Debug for AddressSpace {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("AddressSpace")
-            .field("root", &self.root)
-            .finish_non_exhaustive()
+        f.debug_struct("AddressSpace").finish_non_exhaustive()
     }
 }
 
@@ -60,64 +47,22 @@ pub enum Placement {
     Fixed(usize),
 }
 
-/// Why a frame can't be mapped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MapError {
-    /// The page is mapped already.
-    Mapped,
-    /// The page isn't in the user half.
-    NotUser,
-    /// No VMA covers the page.
-    NoVma,
-    /// There is no memory for a page table.
-    OutOfMemory,
-}
-
 impl AddressSpace {
-    /// Returns an address space with nothing in the user half. It shares the
-    /// kernel half of the kernel's page tables (host tests have none).
+    /// Returns an address space with nothing in the user half.
     pub fn new() -> Result<Self, AllocError> {
-        #[cfg_attr(
-            not(target_os = "none"),
-            expect(unused_mut, reason = "only the kernel build shares the kernel half")
-        )]
-        let mut mappings = Mappings::new()?;
-        #[cfg(target_os = "none")]
-        // SAFETY: The page tables are accessed through the direct map.
-        unsafe {
-            crate::arch::share_kernel_half(&mut mappings.pages)
-        };
         Ok(Self {
-            root: mappings.pages.root_phys(),
-            mappings: SpinLockIrq::new(mappings),
+            mappings: SpinLockIrq::new(Mappings::new()?),
         })
     }
 
-    /// Loads the page tables into CR3. Dropping the address space while they
-    /// are loaded panics.
+    /// Loads the page tables into the CPU (see [`VmSpace::activate`]).
     pub fn load(&self) {
-        #[cfg(target_os = "none")]
-        // SAFETY: The page tables share the kernel half, where everything that
-        // the kernel uses is. They live until `self` is dropped, which panics
-        // if they are loaded.
-        unsafe {
-            crate::arch::load_page_tables(self.root)
-        };
-    }
-
-    /// Returns whether the page tables are loaded.
-    pub fn is_loaded(&self) -> bool {
-        loaded_root() == Some(self.root)
-    }
-
-    /// Translates `addr` as the CPU does.
-    pub fn translate(&self, addr: usize) -> Option<Translation> {
-        self.mappings.lock().pages.translate(addr)
+        self.mappings.lock().pages.activate();
     }
 
     /// Returns whether user mode can access `addr`, for a write if `write`.
     pub fn user_can_access(&self, addr: usize, write: bool) -> bool {
-        self.mappings.lock().pages.can_access(addr, write, true)
+        self.mappings.lock().pages.user_can_access(addr, write)
     }
 
     /// Adds `vma` at `addr` (see [`VMAList::add_vma`]). The caller takes the
@@ -127,7 +72,8 @@ impl AddressSpace {
         self.mappings.lock().vmas.add_vma(vma, addr)
     }
 
-    /// Maps `frame` at `page`, a page-aligned user address, with `flags`.
+    /// Maps `frame` at `page`, a page-aligned user address that a VMA covers,
+    /// with `flags`.
     pub fn map_frame(&self, page: usize, frame: Frame, flags: PageFlags) -> Result<(), MapError> {
         self.mappings.lock().map_frame(page, frame, flags)
     }
@@ -181,8 +127,7 @@ impl AddressSpace {
     /// [`unmap`](Self::unmap) without the check for room.
     fn remove(&self, mut range: Range<usize>, mut update_refs: impl FnMut(FileRefs)) {
         while !range.is_empty() {
-            let loaded = self.is_loaded();
-            let (refs, done) = self.mappings.lock().unmap(range.clone(), loaded);
+            let (refs, done) = self.mappings.lock().unmap(range.clone());
             update_refs(refs);
             range.start = done;
         }
@@ -210,33 +155,14 @@ impl AddressSpace {
 impl Mappings {
     fn new() -> Result<Self, AllocError> {
         Ok(Self {
-            // SAFETY: UserFrames allocates from the kernel heap, which is in
-            // the direct map at PHYS_MAP_OFFSET. Host tests never load the
-            // tables.
-            pages: unsafe { PageManager::new_in(UserFrames, TABLE_OFFSET) }?,
+            pages: VmSpace::new()?,
             vmas: VMAList::new(),
         })
     }
 
     fn map_frame(&mut self, page: usize, frame: Frame, flags: PageFlags) -> Result<(), MapError> {
-        assert_eq!(page % PAGE_FRAME_SIZE, 0, "page {page:#X} is not aligned");
-        if page >= USER_TOP {
-            return Err(MapError::NotUser);
-        }
-        if self.vmas.vma_at(page).is_none() {
-            return Err(MapError::NoVma);
-        }
-        if self.pages.is_mapped(page) {
-            return Err(MapError::Mapped);
-        }
-        // SAFETY: The page is in the user half and isn't mapped, so no pointer
-        // or TLB entry refers to it. UserFrames allocated the frame with
-        // FRAME_LAYOUT, as the page tables free it.
-        unsafe { self.pages.map_owned(frame.as_ptr(), page, flags) }
-            .map_err(|AllocError| MapError::OutOfMemory)?;
-        // The page owns the frame now.
-        core::mem::forget(frame);
-        Ok(())
+        assert!(self.vmas.vma_at(page).is_some(), "no VMA covers {page:#X}");
+        self.pages.map(page, frame, flags)
     }
 
     /// Fails if the list has no room for `new` more VMAs after `removed` is
@@ -264,22 +190,11 @@ impl Mappings {
 
     /// Removes the first VMAs in `range` and their pages, and returns the
     /// changes to the file references and the end of what is done (see
-    /// [`VMAList::remove_range`]). `loaded` tells whether the page tables are
-    /// loaded, and their pages in the TLB.
-    fn unmap(&mut self, range: Range<usize>, loaded: bool) -> (FileRefs, usize) {
-        assert!(range.end <= USER_TOP, "{range:#X?} is not in the user half");
-        let (refs, done) = self.vmas.remove_range(range.clone());
-        let end = done as u64;
-        let mut from = range.start as u64;
-        while let Some(page) = self.pages.next_mapped(from..end) {
-            // SAFETY: The kernel holds no pointer into user memory, and the
-            // page leaves the TLB before the lock is released.
-            unsafe { self.pages.unmap(page) };
-            if loaded {
-                flush_tlb_page(page);
-            }
-            from = page + PAGE_FRAME_SIZE as u64;
-        }
+    /// [`VMAList::remove_range`]).
+    fn unmap(&mut self, range: Range<usize>) -> (FileRefs, usize) {
+        let start = range.start;
+        let (refs, done) = self.vmas.remove_range(range);
+        self.pages.unmap(start..done);
         (refs, done)
     }
 
@@ -299,25 +214,9 @@ impl Mappings {
             // Another fault installed it.
             Ok(()) | Err(MapError::Mapped) => Ok(true),
             Err(MapError::OutOfMemory) => Err(FaultError::OutOfMemory),
-            Err(MapError::NotUser | MapError::NoVma) => unreachable!("the VMA covers the page"),
+            Err(MapError::NotUser) => unreachable!("VMAs are in the user half"),
         }
     }
-}
-
-/// The physical address of the loaded PML4. Host tests have none.
-fn loaded_root() -> Option<u64> {
-    #[cfg(target_os = "none")]
-    let root = Some(crate::arch::loaded_page_tables());
-    #[cfg(not(target_os = "none"))]
-    let root = None;
-    root
-}
-
-fn flush_tlb_page(page: u64) {
-    #[cfg(target_os = "none")]
-    crate::arch::flush_tlb_page(page);
-    #[cfg(not(target_os = "none"))]
-    let _ = page;
 }
 
 /// Fills `frame` from `source`. Locks the file system of a file.
@@ -376,13 +275,13 @@ mod tests {
         /// [`unmap`](Self::unmap) of all of a range with few VMAs.
         fn unmap_few(&mut self, range: Range<usize>) -> FileRefs {
             let end = range.end;
-            let (refs, done) = self.unmap(range, false);
+            let (refs, done) = self.unmap(range);
             assert_eq!(done, end);
             refs
         }
 
         fn user_can_access(&self, addr: usize, write: bool) -> bool {
-            self.pages.can_access(addr, write, true)
+            self.pages.user_can_access(addr, write)
         }
     }
 
@@ -479,23 +378,10 @@ mod tests {
     }
 
     #[test]
-    fn map_frame_needs_a_free_page_in_a_vma() {
+    #[should_panic = "no VMA covers 0x400000"]
+    fn map_frame_needs_a_vma() {
         let mut space = Mappings::new().expect("memory");
-        let flags = PageFlags::USER_WRITE;
-        let frame = || Frame::new_zeroed().expect("memory");
-        assert_eq!(
-            space.map_frame(0x40_0000, frame(), flags),
-            Err(MapError::NoVma)
-        );
-        assert!(space.vmas.add_vma(anonymous(1), 0x40_0000));
-        assert_eq!(space.map_frame(0x40_0000, frame(), flags), Ok(()));
-        assert_eq!(
-            space.map_frame(0x40_0000, frame(), flags),
-            Err(MapError::Mapped)
-        );
-        assert_eq!(
-            space.map_frame(USER_TOP, frame(), flags),
-            Err(MapError::NotUser)
-        );
+        let frame = Frame::new_zeroed().expect("memory");
+        let _ = space.map_frame(0x40_0000, frame, PageFlags::USER_WRITE);
     }
 }

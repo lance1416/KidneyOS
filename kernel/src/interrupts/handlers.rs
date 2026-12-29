@@ -14,12 +14,17 @@ const PAGE_FAULT_USER: u32 = 1 << 2;
 /// Handles a page fault on `vaddr` by the instruction at `return_ip`.
 ///
 /// Installs a page from the VMA that covers `vaddr`. If that fails, or the
-/// page is present, a fault in user mode kills the process, and a fault in
-/// the kernel panics.
+/// page is present, a fault in user mode kills the process, and for a fault in
+/// the kernel, this returns false.
 ///
 /// Installing a page can sleep, so interrupts are enabled meanwhile if the
 /// faulting code had them enabled. They are disabled when this returns.
-pub fn page_fault(vaddr: usize, error_code: u32, return_ip: usize, interrupts_were_enabled: bool) {
+pub fn page_fault(
+    vaddr: usize,
+    error_code: u32,
+    return_ip: usize,
+    interrupts_were_enabled: bool,
+) -> bool {
     if interrupts_were_enabled {
         intr_enable();
     }
@@ -28,7 +33,7 @@ pub fn page_fault(vaddr: usize, error_code: u32, return_ip: usize, interrupts_we
         match fault_in_user_page(vaddr) {
             Ok(()) => {
                 intr_disable();
-                return;
+                return true;
             }
             Err(FaultError::OutOfMemory) => signal = Signal::Sigkill,
             Err(FaultError::Io) => signal = Signal::Sigbus,
@@ -44,9 +49,8 @@ pub fn page_fault(vaddr: usize, error_code: u32, return_ip: usize, interrupts_we
             ),
         );
     }
-    panic!(
-        "page fault with error code {error_code:#b} occurred when trying to access {vaddr:#X} from instruction at {return_ip:#X}"
-    );
+    intr_disable();
+    false
 }
 
 /// Kills the running process for an exception it caused in user mode.

@@ -12,6 +12,7 @@
 use super::gdt::{
     DOUBLE_FAULT_IST, KERNEL_CODE_SELECTOR, MACHINE_CHECK_IST, NMI_IST, image_guard_pages,
 };
+use super::user_copy;
 use crate::{
     drivers::{ata::ata_interrupt, input::keyboard},
     interrupts::{handlers, intr_disable, intr_enable, pic, timer},
@@ -116,7 +117,7 @@ interrupt_common:
     push %r14
     push %r15
     cld
-    // The AC rule (see `allow_user_access`): the handler runs with AC clear,
+    // The AC rule (see `user_access_allowed`): the handler runs with AC clear,
     // even if the interrupted code had it set (a user copy, or user mode).
     // iretq restores it. `clac` is only valid with SMAP.
     cmpb $0, {smap_on}(%rip)
@@ -401,23 +402,26 @@ fn double_fault(frame: &TrapFrame) -> ! {
     fatal(frame, "double fault");
 }
 
-fn page_fault(frame: &TrapFrame) {
+fn page_fault(frame: &mut TrapFrame) {
     let cr2 = cr2();
 
     // A fault on a user address, from user mode or from the kernel, installs a
-    // page from the process's VMAs or kills the process.
+    // page from the process's VMAs. If it can't, it kills the process, or ends
+    // the user copy that faulted.
     if (from_user_mode(frame) || cr2 < USER_TOP as u64) && system_initialized() {
         #[expect(
             clippy::cast_possible_truncation,
             reason = "the error code's flags are in the low 32 bits"
         )]
-        handlers::page_fault(
+        let handled = handlers::page_fault(
             to_usize(cr2),
             frame.error_code as u32,
             to_usize(frame.rip),
             frame.rflags & RFLAGS_IF != 0,
         );
-        return;
+        if handled || user_copy::end_copy(frame) {
+            return;
+        }
     }
 
     let error = frame.error_code;

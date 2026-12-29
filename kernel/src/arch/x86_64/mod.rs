@@ -22,14 +22,16 @@ mod ktests;
 mod paging;
 #[cfg(any(test, target_os = "none"))]
 mod syscall_entry;
+mod user_copy;
 
 pub use context::{FpuState, StartContext, context_switch, switch_fpu};
 pub use gdt::set_kernel_stack;
 #[cfg(target_os = "none")]
 pub use paging::{
-    flush_tlb_page, load_page_tables, loaded_page_tables, map_kernel_frames, share_kernel_half,
-    unmap_kernel_pages,
+    flush_tlb_page, load_kernel_page_tables, load_page_tables, loaded_page_tables,
+    map_kernel_frames, share_kernel_half, unmap_kernel_pages,
 };
+pub use user_copy::{copy_from_user, copy_to_user};
 
 use core::{
     arch::asm,
@@ -45,38 +47,11 @@ static SMAP_ON: AtomicBool = AtomicBool::new(false);
 /// user pages only while it is set.
 const RFLAGS_AC: u64 = 1 << 18;
 
-/// Sets AC if SMAP is on, so that the kernel can access user pages.
+/// Returns whether AC is set.
 ///
-/// The AC rule: AC is set only during one user copy (`mem::user`).
+/// The AC rule: AC is set only during a user copy (`user_copy.rs`).
 /// `interrupt_common` clears it at entry and `iretq` restores it, so an
 /// interrupt handler, and a thread that it switches to, runs with AC clear.
-///
-/// # Safety
-///
-/// The caller must call [`forbid_user_access`] right after its access to user
-/// memory, before it calls any other code.
-#[inline(always)]
-#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-pub unsafe fn allow_user_access() {
-    if SMAP_ON.load(Ordering::Relaxed) {
-        // SAFETY: SMAP is on, so the CPU has `stac`. The asm is a compiler
-        // barrier for memory, so the copy stays in the AC window.
-        unsafe { asm!("stac", options(nostack)) };
-    }
-}
-
-/// Clears AC (see [`allow_user_access`]), if SMAP is on.
-#[inline(always)]
-#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-pub fn forbid_user_access() {
-    if SMAP_ON.load(Ordering::Relaxed) {
-        // SAFETY: SMAP is on, so the CPU has `clac`. The asm is a compiler
-        // barrier for memory, so the copy stays in the AC window.
-        unsafe { asm!("clac", options(nostack)) };
-    }
-}
-
-/// Returns whether AC is set (see [`allow_user_access`]).
 #[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 pub fn user_access_allowed() -> bool {
     let flags: u64;

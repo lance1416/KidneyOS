@@ -15,9 +15,8 @@
 //! `running_thread`, the address space's lock and the locks of
 //! [`fault_in_user_page`], and may sleep.
 //!
-//! Only the thread of a process removes its mappings (`munmap`, `execve`), and
-//! a process has one thread. So no page goes away between the check of a
-//! range and the copy.
+//! If a page goes away between the check of a range and the copy, the copy
+//! fails with [`Errno::EFAULT`].
 
 use crate::arch;
 use crate::mem::address_space::fault_in_user_page;
@@ -49,20 +48,10 @@ pub trait UserMemory {
     fn fault_in(&self, page: usize) -> Result<(), FaultError>;
 
     /// Copies `dst.len()` bytes from user address `addr` into `dst`.
-    ///
-    /// # Safety
-    ///
-    /// [`check_range`] must have accepted `addr..addr + dst.len()` for
-    /// [`Access::Read`] in this address space, with nothing unmapped since.
-    unsafe fn read_bytes(&self, addr: usize, dst: &mut [u8]);
+    fn read_bytes(&self, addr: usize, dst: &mut [u8]) -> Result<(), FaultError>;
 
     /// Copies `src` to user address `addr`.
-    ///
-    /// # Safety
-    ///
-    /// [`check_range`] must have accepted `addr..addr + src.len()` for
-    /// [`Access::Write`] in this address space, with nothing unmapped since.
-    unsafe fn write_bytes(&self, addr: usize, src: &[u8]);
+    fn write_bytes(&self, addr: usize, src: &[u8]) -> Result<(), FaultError>;
 }
 
 /// Checks that the `len` bytes at user address `addr` can be accessed: see
@@ -113,43 +102,12 @@ impl UserMemory for CurrentUserMemory {
         fault_in_user_page(page)
     }
 
-    unsafe fn read_bytes(&self, addr: usize, dst: &mut [u8]) {
-        let _access = UserAccess::begin();
-        // SAFETY: The caller checked that user mode can read the range in the
-        // running thread's page tables, which are active, and `_access` lets
-        // the kernel access it. Only this thread removes mappings (see the
-        // module documentation). `dst` is kernel memory, so the ranges don't
-        // overlap.
-        unsafe {
-            core::ptr::copy_nonoverlapping(addr as *const u8, dst.as_mut_ptr(), dst.len());
-        }
+    fn read_bytes(&self, addr: usize, dst: &mut [u8]) -> Result<(), FaultError> {
+        arch::copy_from_user(dst, addr).map_err(|_| FaultError::NotMapped)
     }
 
-    unsafe fn write_bytes(&self, addr: usize, src: &[u8]) {
-        let _access = UserAccess::begin();
-        // SAFETY: As in `read_bytes`, with the range checked to be writeable.
-        unsafe {
-            core::ptr::copy_nonoverlapping(src.as_ptr(), addr as *mut u8, src.len());
-        }
-    }
-}
-
-/// Lets the kernel access user pages while it lives. Create it only around one
-/// copy (see the AC rule at [`arch::allow_user_access`]). It isn't `Send`: AC
-/// belongs to the CPU that runs the copy.
-struct UserAccess(PhantomData<*mut ()>);
-
-impl UserAccess {
-    fn begin() -> Self {
-        // SAFETY: The guard clears AC when it is dropped, right after the copy.
-        unsafe { arch::allow_user_access() };
-        Self(PhantomData)
-    }
-}
-
-impl Drop for UserAccess {
-    fn drop(&mut self) {
-        arch::forbid_user_access();
+    fn write_bytes(&self, addr: usize, src: &[u8]) -> Result<(), FaultError> {
+        arch::copy_to_user(addr, src).map_err(|_| FaultError::NotMapped)
     }
 }
 
@@ -317,8 +275,7 @@ pub fn copy_from_user_in<T: FromBytes + IntoBytes>(
     let dst = dst.as_mut_bytes();
     check_range(space, src.addr, dst.len(), align_of::<T>(), Access::Read)?;
     if !dst.is_empty() {
-        // SAFETY: Just checked, with nothing in between.
-        unsafe { space.read_bytes(src.addr, dst) };
+        space.read_bytes(src.addr, dst)?;
     }
     Ok(())
 }
@@ -342,8 +299,7 @@ pub fn copy_to_user_in<T: IntoBytes + Immutable>(
     let src = src.as_bytes();
     check_range(space, dst.addr, src.len(), align_of::<T>(), Access::Write)?;
     if !src.is_empty() {
-        // SAFETY: Just checked, with nothing in between.
-        unsafe { space.write_bytes(dst.addr, src) };
+        space.write_bytes(dst.addr, src)?;
     }
     Ok(())
 }
@@ -393,9 +349,7 @@ pub fn read_cstr_in(
         let start = bytes.len();
         bytes.try_reserve(chunk).map_err(|_| Errno::ENOMEM)?;
         bytes.resize(start + chunk, 0);
-        // SAFETY: `check_range` accepted addr's page, and the chunk doesn't
-        // go past it.
-        unsafe { space.read_bytes(addr, &mut bytes[start..]) };
+        space.read_bytes(addr, &mut bytes[start..])?;
         if let Some(nul) = bytes[start..].iter().position(|&byte| byte == 0) {
             bytes.truncate(start + nul);
             return Ok(bytes);
@@ -435,11 +389,14 @@ kernel_test! {
                 Ok(())
             }
 
-            unsafe fn read_bytes(&self, _addr: usize, dst: &mut [u8]) {
+            fn read_bytes(&self, _addr: usize, dst: &mut [u8]) -> Result<(), FaultError> {
                 dst.fill(b'a');
+                Ok(())
             }
 
-            unsafe fn write_bytes(&self, _addr: usize, _src: &[u8]) {}
+            fn write_bytes(&self, _addr: usize, _src: &[u8]) -> Result<(), FaultError> {
+                Ok(())
+            }
         }
 
         let string = UserCStr::new(PAGE_FRAME_SIZE);
@@ -538,16 +495,18 @@ mod tests {
             Ok(())
         }
 
-        unsafe fn read_bytes(&self, addr: usize, dst: &mut [u8]) {
+        fn read_bytes(&self, addr: usize, dst: &mut [u8]) -> Result<(), FaultError> {
             dst.copy_from_slice(&self.peek(addr, dst.len()));
+            Ok(())
         }
 
-        unsafe fn write_bytes(&self, addr: usize, src: &[u8]) {
+        fn write_bytes(&self, addr: usize, src: &[u8]) -> Result<(), FaultError> {
             // Writes to read-only pages would be a bug in the checks.
             for page in (addr - addr % PAGE..addr + src.len()).step_by(PAGE) {
                 assert!(self.pages.borrow()[&page].0, "write to a read-only page");
             }
             self.poke(addr, src);
+            Ok(())
         }
     }
 

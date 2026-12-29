@@ -446,6 +446,19 @@ pub unsafe fn load_page_tables(root: u64) {
     unsafe { core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
 }
 
+/// Loads the kernel's page tables, which map nothing in the user half. Panics
+/// before [`init_kernel_page_tables`].
+pub fn load_kernel_page_tables() {
+    let root = KERNEL_PAGES
+        .lock()
+        .as_ref()
+        .expect("the kernel's page tables are set up")
+        .0
+        .root_phys();
+    // SAFETY: They map everything that the kernel uses, and are never freed.
+    unsafe { load_page_tables(root) };
+}
+
 /// The physical address of the loaded PML4.
 pub fn loaded_page_tables() -> u64 {
     let cr3: u64;

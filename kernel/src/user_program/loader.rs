@@ -1,7 +1,8 @@
 //! Loading ELF programs into new address spaces.
 
-use crate::mem::address_space::{AddressSpace, MapError};
+use crate::mem::address_space::AddressSpace;
 use crate::mem::frame::Frame;
+use crate::mem::vm_space::MapError;
 use crate::mem::vma::{MMAP_MIN_ADDR, VMA, VMAInfo};
 use crate::threading::thread_control_block::{
     USER_STACK_BOTTOM_VIRT, USER_STACK_TOP_VIRT, USER_THREAD_STACK_SIZE,
@@ -168,7 +169,7 @@ fn map_page(space: &AddressSpace, page: usize, loaded: LoadedPage) -> Result<(),
         .map_frame(page, loaded.frame, loaded.flags)
         .map_err(|error| match error {
             MapError::OutOfMemory => LoadError::OutOfMemory,
-            MapError::Mapped | MapError::NotUser | MapError::NoVma => {
+            MapError::Mapped | MapError::NotUser => {
                 unreachable!("a VMA covers each page, which is mapped once")
             }
         })

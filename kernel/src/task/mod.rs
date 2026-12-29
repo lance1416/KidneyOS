@@ -137,7 +137,7 @@ pub fn switch_to(next: Arc<Task>) {
     let _nesting = SwitchedNesting::save();
     held_spinlocks::debug_assert_none_held();
     // RFLAGS isn't switched, so a set AC would stay set in the next task. See
-    // `arch::allow_user_access`.
+    // `arch::user_access_allowed`.
     debug_assert!(!arch::user_access_allowed(), "a task switch with AC set");
     assert!(
         !next.running.swap(true, Ordering::Relaxed),

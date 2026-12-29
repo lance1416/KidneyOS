@@ -190,14 +190,14 @@ mod ktests {
     use super::{KERNEL_STACK_FRAMES, KERNEL_STACK_SIZE, KernelStack, OutOfMemory, slot_start};
     use crate::kernel_allocator;
     use crate::ktest::with_full_memory;
-    use crate::mem::address_space::AddressSpace;
+    use crate::mem::vm_space::VmSpace;
     use crate::task::Task;
     use core::hint::black_box;
     use ostd::mem::PAGE_FRAME_SIZE;
     use ostd::println;
 
     /// Checks that `pages` maps the stack to its frames, and not its guard page.
-    fn assert_mapped(pages: &AddressSpace, stack: &KernelStack) {
+    fn assert_mapped(pages: &VmSpace, stack: &KernelStack) {
         let bottom = stack.bottom().as_ptr() as usize;
         for (index, frame) in stack.frames.iter().enumerate() {
             let page = bottom + index * PAGE_FRAME_SIZE;
@@ -217,9 +217,9 @@ mod ktests {
         /// before it, above an unmapped guard page. Dropping it unmaps and frees
         /// it.
         fn a_kernel_stack_is_in_every_address_space() {
-            let older = AddressSpace::new().expect("memory");
+            let older = VmSpace::new().expect("memory");
             let stack = KernelStack::new().expect("memory for a stack");
-            let newer = AddressSpace::new().expect("memory");
+            let newer = VmSpace::new().expect("memory");
             let frames_in_use = kernel_allocator().frames_in_use();
             let bottom = stack.bottom().as_ptr() as usize;
             assert_eq!(bottom, slot_start(stack.slot) + PAGE_FRAME_SIZE);
@@ -264,7 +264,7 @@ mod ktests {
                 unsafe { allocator.frame_dealloc(frame) };
             }
             assert!(pairs.is_err(), "no two free frames are adjacent");
-            let space = AddressSpace::new().expect("memory");
+            let space = VmSpace::new().expect("memory");
             assert_mapped(&space, &stack.expect("memory for a stack"));
         }
     }
