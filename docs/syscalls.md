@@ -88,7 +88,7 @@ works as on Linux. An unknown flag gives `EINVAL`.
 | 87 | `unlink(path)` | |
 | 88 | `symlink(source, dest)` | |
 | 162 | `sync()` | |
-| 165 | `mount(source, target, type, flags, data)` | See [File systems](./file-system.md#file-systems) for the types. `source` is the name of a [block device](./block-devices.md), and is ignored for `tmpfs`. `flags` must be 0. An unknown type or device gives `ENODEV`. |
+| 165 | `mount(source, target, type, flags, data)` | See [File systems](./file-system.md#file-systems) for the types. `source` is the name of a [block device](./block-devices.md), and is ignored for `tmpfs`. `flags` must be 0. An unknown type or device gives `ENODEV`, and a device with no valid file system of the type gives `EINVAL`. |
 | 166 | `umount2(target, flags)` | `flags` must be 0. The stub `umount` calls it. |
 | 217 | `getdents64(fd, output, size)` | |
 

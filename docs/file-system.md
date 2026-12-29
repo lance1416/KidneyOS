@@ -53,7 +53,9 @@ Implement one of the traits in `kernel/src/vfs/mod.rs`:
 To mount it from a user program, add its type to `mount` in
 `fs/syscalls.rs`.
 
-Methods return a `vfs::Error`, which the kernel converts to an `Errno`.
+Methods return a `vfs::Error`, which the kernel converts to an `Errno`. For
+data on the disk that is not valid, use `BadFileSystem` when the file system is
+opened, and `Corrupt` after that.
 Two files have host tests for any file system: `vfs/read_only_test.rs`
 compares it with a directory on the host, and `vfs/writable_test.rs` changes
 its files and directories.

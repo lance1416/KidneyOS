@@ -78,6 +78,11 @@ pub enum Error {
     Block(BlockError),
     /// The data on the device is not valid. The text says what is wrong.
     Corrupt(&'static str),
+    /// The device has no valid file system of the type to mount. The text says
+    /// what is wrong.
+    BadFileSystem(&'static str),
+    /// The kernel has not enough free memory.
+    OutOfMemory,
     /// The operation is not permitted.
     NotPermitted,
     /// The file is not open for this access.
@@ -129,6 +134,8 @@ impl core::fmt::Display for Error {
             Self::Io => write!(f, "I/O error"),
             Self::Block(error) => write!(f, "{error}"),
             Self::Corrupt(what) => write!(f, "corrupt file system: {what}"),
+            Self::BadFileSystem(what) => write!(f, "bad file system: {what}"),
+            Self::OutOfMemory => write!(f, "out of memory"),
             Self::NotPermitted => write!(f, "operation not permitted"),
             Self::AccessDenied => write!(f, "permission denied"),
             Self::NoMemory => write!(f, "out of memory"),
@@ -164,6 +171,8 @@ impl From<Error> for Errno {
             Error::NameTooLong => Errno::ENAMETOOLONG,
             Error::InvalidArgument => Errno::EINVAL,
             Error::Io | Error::Corrupt(_) => Errno::EIO,
+            Error::BadFileSystem(_) => Errno::EINVAL,
+            Error::OutOfMemory => Errno::ENOMEM,
             Error::Block(error) => error.into(),
             Error::NotPermitted => Errno::EPERM,
             Error::AccessDenied => Errno::EACCES,

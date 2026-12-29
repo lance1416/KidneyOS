@@ -67,7 +67,7 @@ int main(void) {
     if (mount("hdz", "/fat", "fat", 0, 0) != -ENODEV) return __LINE__;
     if (mount("hdb", "/fat", "ext2", 0, 0) != -ENODEV) return __LINE__;
     // The disk has a different file system.
-    if (mount("hdd", "/vsfs", "vsfs", 0, 0) != -EIO) return __LINE__;
+    if (mount("hdd", "/vsfs", "vsfs", 0, 0) != -EINVAL) return __LINE__;
     // The disk can be mounted again.
     if (mount("hdb", "/vsfs", "vsfs", 0, 0) != 0) return __LINE__;
     if (!file_contains("/vsfs/onefile.txt", text)) return __LINE__;

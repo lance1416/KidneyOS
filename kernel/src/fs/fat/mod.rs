@@ -25,6 +25,10 @@ use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
 )]
 const BLOCK_SECTOR_SIZE_U32: u32 = BLOCK_SECTOR_SIZE as u32;
 
+/// The most clusters of a FAT-32 volume. The cluster numbers from 0xFFF_FFF7 on
+/// have a special meaning.
+const FAT32_MAX_CLUSTERS: u64 = 0xFFF_FFF5;
+
 #[derive(Debug)]
 struct FatFileInfo {
     vfs: FileInfo,
@@ -39,6 +43,13 @@ macro_rules! error {
 }
 pub(super) use error;
 
+/// An `Err` with [`Error::BadFileSystem`].
+macro_rules! bad_file_system {
+    ($what:literal) => {
+        Err(Error::BadFileSystem($what))
+    };
+}
+
 /// A FAT-16 or FAT-32 file system.
 ///
 /// The inode of a file or directory is its first cluster. The FAT-16 root
@@ -46,10 +57,8 @@ pub(super) use error;
 pub struct FatFS {
     block: Arc<Block>,
     root_inode: INodeNum,
-    /// The first disk sector of the root directory (FAT-16 only).
-    fat16_first_root_disk_sector: u32,
-    /// The number of disk sectors of the root directory (FAT-16 only).
-    fat16_root_disk_sector_count: u32,
+    /// The disk sectors of the root directory (FAT-16 only).
+    fat16_root_disk_sectors: Range<u32>,
     /// Disk sectors have [`BLOCK_SECTOR_SIZE`] bytes; FAT sectors can be larger.
     disk_sectors_per_cluster: u32,
     /// The first disk sector of cluster 2, the first one.
@@ -111,19 +120,19 @@ impl FatBaseHeader {
     }
     fn check_integrity(&self) -> Result<()> {
         if !matches!(self.bytes_per_sector(), 512 | 1024 | 2048 | 4096) {
-            return error!("invalid number of bytes per sector");
+            return bad_file_system!("invalid number of bytes per sector");
         }
         if !self.sectors_per_cluster.is_power_of_two() {
-            return error!("number of sectors per cluster is not a power of two");
+            return bad_file_system!("number of sectors per cluster is not a power of two");
         }
         if self.num_fats == 0 {
-            return error!("must have at least one FAT");
+            return bad_file_system!("must have at least one FAT");
         }
         if self.reserved_sector_count() == 0 {
-            return error!("reserved sector count must be nonzero");
+            return bad_file_system!("reserved sector count must be nonzero");
         }
         if !(self.fat16_root_ent_count() * 32).is_multiple_of(self.bytes_per_sector()) {
-            return error!("root entry count * 32B must be an integer number of sectors");
+            return bad_file_system!("root entry count * 32B must be an integer number of sectors");
         }
         Ok(())
     }
@@ -182,90 +191,131 @@ impl Fat32Header {
     fn verify_integrity(&self) -> Result<()> {
         let bk_boot_sector: u16 = self.bk_boot_sector.into();
         if bk_boot_sector != 0 && bk_boot_sector != 6 {
-            return error!("invalid value of BkBootSec");
+            return bad_file_system!("invalid value of BkBootSec");
         }
         Ok(())
+    }
+}
+
+/// Where the parts of the file system are, in disk sectors. All of it is inside
+/// the volume, which has fewer than 2^32 sectors.
+#[derive(Debug, PartialEq, Eq)]
+struct Geometry {
+    fat_type: FatType,
+    /// The end of the clusters, which start at 2.
+    cluster_end: u32,
+    /// The part of the active FAT that has the entries of the clusters.
+    fat: Range<u32>,
+    /// The FAT-16 root directory. Empty for FAT-32.
+    fat16_root: Range<u32>,
+    /// The first sector of cluster 2.
+    first_cluster: u32,
+    sectors_per_cluster: u32,
+}
+
+impl Geometry {
+    /// Computes the geometry from the first sector of a device with
+    /// `device_sectors` sectors. Returns [`Error::BadFileSystem`] for values that
+    /// can't be right.
+    fn new(first_sector: &[u8; BLOCK_SECTOR_SIZE], device_sectors: u32) -> Result<Self> {
+        let fat16_header: &Fat16Header = Fat16Header::ref_from_bytes(first_sector)
+            .expect("Fat16Header type should be 512 bytes");
+        // The signature is at the same place in FAT-16 and FAT-32.
+        if fat16_header.signature_word != [0x55, 0xAA] {
+            return bad_file_system!("missing FAT signature in first sector");
+        }
+        let fat32_header: &Fat32Header = Fat32Header::ref_from_bytes(first_sector)
+            .expect("Fat32Header type should be 512 bytes");
+        let base = &fat16_header.base;
+        base.check_integrity()?;
+
+        // These are in FAT sectors. With `u64`, nothing below can overflow.
+        let bytes_per_sector = u64::from(base.bytes_per_sector());
+        let reserved = u64::from(base.reserved_sector_count());
+        let total = u64::from(base.total_sectors());
+        let root_dir = u64::from(base.fat16_root_ent_count()) * 32 / bytes_per_sector;
+        let fat_count = u64::from(base.num_fats);
+        let fat_size = match base.fat16_fat_size.get() {
+            0 => u64::from(fat32_header.fat_size()),
+            size => u64::from(size),
+        };
+        let first_root = reserved + fat_count * fat_size;
+        let first_cluster = first_root + root_dir;
+        let Some(data) = total.checked_sub(first_cluster) else {
+            return bad_file_system!("the FATs are larger than the volume");
+        };
+        let cluster_count = data / u64::from(base.sectors_per_cluster);
+
+        // The FAT specification defines the type by the number of clusters.
+        let (fat_type, entry_size, active_fat) = if cluster_count < 4085 {
+            return bad_file_system!("FAT-12 is not supported. Try creating a larger volume.");
+        } else if cluster_count < 65525 {
+            (FatType::Fat16, 2, 0)
+        } else if cluster_count <= FAT32_MAX_CLUSTERS {
+            fat32_header.verify_integrity()?;
+            (
+                FatType::Fat32,
+                4,
+                u64::from(fat32_header.active_fat_index()),
+            )
+        } else {
+            return bad_file_system!("too many clusters");
+        };
+        if active_fat >= fat_count {
+            return bad_file_system!("the active FAT does not exist");
+        }
+        let cluster_end = cluster_count + 2;
+        let fat_bytes = cluster_end * entry_size;
+        if fat_bytes > fat_size * bytes_per_sector {
+            return bad_file_system!("FAT size is too small");
+        }
+
+        let scale = bytes_per_sector / BLOCK_SECTOR_SIZE as u64;
+        if first_cluster * scale > u64::from(device_sectors) {
+            return bad_file_system!("the FATs are past the end of the device");
+        }
+        if total * scale > u64::from(u32::MAX) {
+            return bad_file_system!("too many sectors");
+        }
+        let sector =
+            |number: u64| u32::try_from(number).expect("the volume has fewer than 2^32 sectors");
+        let fat_start = (reserved + active_fat * fat_size) * scale;
+        Ok(Self {
+            fat_type,
+            cluster_end: sector(cluster_end),
+            fat: sector(fat_start)
+                ..sector(fat_start + fat_bytes.div_ceil(BLOCK_SECTOR_SIZE as u64)),
+            fat16_root: sector(first_root * scale)..sector(first_cluster * scale),
+            first_cluster: sector(first_cluster * scale),
+            sectors_per_cluster: sector(u64::from(base.sectors_per_cluster) * scale),
+        })
     }
 }
 
 impl FatFS {
     /// Opens the FAT file system on `block`.
     pub fn new(block: Arc<Block>) -> Result<Self> {
-        let mut first_sector = [0; 512];
+        let mut first_sector = [0; BLOCK_SECTOR_SIZE];
         block.read(0, &mut first_sector)?;
-        let fat16_header: &Fat16Header = Fat16Header::ref_from_bytes(&first_sector)
-            .expect("Fat16Header type should be 512 bytes");
-        // The signature is at the same place in FAT-16 and FAT-32.
-        if fat16_header.signature_word != [0x55, 0xAA] {
-            return error!("missing FAT signature in first sector");
-        }
-        let fat32_header: &Fat32Header = Fat32Header::ref_from_bytes(&first_sector)
-            .expect("Fat32Header type should be 512 bytes");
-        let base_header: &FatBaseHeader = &fat16_header.base;
-        base_header.check_integrity()?;
-        let reserved_sector_count: u32 = base_header.reserved_sector_count();
-        let bytes_per_sector: u32 = base_header.bytes_per_sector();
-
-        // 0 for FAT-32.
-        let root_dir_sectors =
-            (u32::from(base_header.fat16_root_ent_count) * 32).div_ceil(bytes_per_sector);
-        // The size of one FAT, in FAT sectors.
-        let mut fat_size: u32 = base_header.fat16_fat_size.into();
-        if fat_size == 0 {
-            fat_size = fat32_header.fat_size();
-        }
-        let num_fats = u32::from(base_header.num_fats);
-        let total_sectors = base_header.total_sectors();
-        // The number of FAT sectors for file and directory data.
-        let data_sectors =
-            total_sectors - reserved_sector_count - num_fats * fat_size - root_dir_sectors;
-        let cluster_count = data_sectors / u32::from(base_header.sectors_per_cluster);
-
-        // The FAT specification defines the type by the number of clusters.
-        let fat_type = if cluster_count < 4085 {
-            return error!("FAT-12 is not supported. Try creating a larger volume.");
-        } else if cluster_count < 65525 {
-            FatType::Fat16
-        } else {
-            fat32_header.verify_integrity()?;
-            FatType::Fat32
-        };
-        let disk_sectors_per_fat_sector = bytes_per_sector / BLOCK_SECTOR_SIZE_U32;
-        // The size of one FAT, in disk sectors.
-        let fat_disk_sector_count = fat_size * disk_sectors_per_fat_sector;
-        let mut fat_first_disk_sector = reserved_sector_count * disk_sectors_per_fat_sector;
-        if fat_type == FatType::Fat32 {
-            fat_first_disk_sector += fat32_header.active_fat_index() * fat_disk_sector_count;
-        }
-        let cluster_end = cluster_count
-            .checked_add(2)
-            .ok_or(Error::Corrupt("too many clusters"))?;
+        let geometry = Geometry::new(&first_sector, block.get_size())?;
         let fat = Fat::new(
             &block,
-            cluster_end,
-            fat_type,
-            fat_first_disk_sector..fat_first_disk_sector + fat_disk_sector_count,
+            geometry.cluster_end,
+            geometry.fat_type,
+            geometry.fat,
         )?;
-        let fat16_first_root_disk_sector =
-            reserved_sector_count * disk_sectors_per_fat_sector + fat_disk_sector_count * num_fats;
-        let first_cluster_disk_sector =
-            fat16_first_root_disk_sector + root_dir_sectors * disk_sectors_per_fat_sector;
-        let root_inode: u32 = if fat_type == FatType::Fat32 {
-            fat32_header.root_cluster.into()
-        } else {
-            0
-        };
-        let fat16_root_disk_sector_count =
-            base_header.fat16_root_ent_count() * 32 / BLOCK_SECTOR_SIZE_U32;
-        let disk_sectors_per_cluster =
-            disk_sectors_per_fat_sector * u32::from(base_header.sectors_per_cluster);
-        let root_clusters: Vec<u32> = if fat_type == FatType::Fat32 {
-            fat.clusters_for_file(root_inode)?
-        } else {
+        let (root_inode, root_clusters) = match geometry.fat_type {
+            FatType::Fat32 => {
+                let header: &Fat32Header = Fat32Header::ref_from_bytes(&first_sector)
+                    .expect("Fat32Header type should be 512 bytes");
+                let root = header.root_cluster.get();
+                if !(2..geometry.cluster_end).contains(&root) {
+                    return bad_file_system!("the root directory has an invalid cluster");
+                }
+                (root, fat.clusters_for_file(root)?)
+            }
             // The disk sectors of the root directory, which has no clusters.
-            (fat16_first_root_disk_sector
-                ..fat16_first_root_disk_sector + fat16_root_disk_sector_count)
-                .collect()
+            FatType::Fat16 => (0, geometry.fat16_root.clone().collect()),
         };
         let root_info = FatFileInfo {
             vfs: FileInfo {
@@ -284,11 +334,10 @@ impl FatFS {
             root_inode,
             file_info,
             empty_file_inodes: BTreeMap::new(),
-            disk_sectors_per_cluster,
-            first_cluster_disk_sector,
-            fat16_first_root_disk_sector,
-            cluster_end,
-            fat16_root_disk_sector_count,
+            disk_sectors_per_cluster: geometry.sectors_per_cluster,
+            first_cluster_disk_sector: geometry.first_cluster,
+            fat16_root_disk_sectors: geometry.fat16_root,
+            cluster_end: geometry.cluster_end,
         })
     }
     fn first_disk_sector_in_cluster(&self, cluster: u32) -> u32 {
@@ -301,8 +350,7 @@ impl FatFS {
     }
     /// The disk sectors of the FAT-16 root directory.
     pub(super) fn fat16_root_disk_sectors(&self) -> Range<u32> {
-        let first = self.fat16_first_root_disk_sector;
-        first..first + self.fat16_root_disk_sector_count
+        self.fat16_root_disk_sectors.clone()
     }
     /// The information of `inode`, which is known once
     /// [`SimpleFileSystem::readdir`] has read its directory entry.
@@ -737,6 +785,47 @@ mod test {
             let result = FatFS::new(Arc::new(block_from_file(Cursor::new(image))));
             assert_eq!(result.map(drop), Ok(()), "flags {ext_flags:#x}");
         }
+    }
+
+    /// A bad first sector makes the mount fail, and causes no panic.
+    #[test]
+    fn bad_geometry() {
+        let good = fat32_image(0, 0, &[(2, END)]);
+        let open = |changes: &[(usize, &[u8])]| {
+            let mut image = good.clone();
+            for &(offset, bytes) in changes {
+                image[offset..offset + bytes.len()].copy_from_slice(bytes);
+            }
+            FatFS::new(Arc::new(block_from_file(Cursor::new(image)))).map(drop)
+        };
+        assert_eq!(open(&[]), Ok(()));
+        const MAX: &[u8] = &[0xFF; 4];
+        let cases: &[&[(usize, &[u8])]] = &[
+            &[(510, &[0, 0])],       // no signature
+            &[(11, &[0, 0])],        // bytes per sector
+            &[(13, &[0])],           // sectors per cluster
+            &[(16, &[0])],           // FATs
+            &[(32, &[0; 4])],        // total sectors
+            &[(32, MAX)],            // total sectors, with a small FAT
+            &[(36, MAX)],            // FAT size
+            &[(32, MAX), (36, MAX)], // both
+            // A FAT as large as the total sectors need, past the end of the device.
+            &[(32, MAX), (13, &[128]), (36, &[0, 0, 2, 0])],
+            &[(40, &[0x82])], // the active FAT
+            &[(44, &[0; 4])], // the root cluster
+            &[(44, MAX)],     // the root cluster
+        ];
+        for changes in cases {
+            let error = open(changes).unwrap_err();
+            assert!(
+                matches!(error, Error::BadFileSystem(_)),
+                "{changes:?}: {error}"
+            );
+        }
+        // The root directory has no last cluster: the FAT is corrupt.
+        let image = fat32_image(0, 0, &[]);
+        let result = FatFS::new(Arc::new(block_from_file(Cursor::new(image))));
+        assert!(matches!(result.map(drop), Err(Error::Corrupt(_))));
     }
 
     #[test]

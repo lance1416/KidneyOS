@@ -8,7 +8,8 @@
 //! - blocks 3 to `data_start - 1`: the inode table
 //! - blocks `data_start` to `num_blocks - 1`: data
 //!
-//! A corrupt image gives [`Error::Corrupt`], not a panic.
+//! A corrupt image gives [`Error::BadFileSystem`] in [`VSFS::new`], and
+//! [`Error::Corrupt`] later, not a panic.
 
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block};
 use crate::vfs::{
@@ -113,7 +114,9 @@ impl VSFS {
         block.read(0, &mut sector)?;
         let (raw, _) = RawSuperBlock::ref_from_prefix(&sector).map_err(|_| Error::Io)?;
         if raw.magic.get() != VSFS_MAGIC {
-            return Err(Error::Corrupt("not a VSFS file system (bad magic number)"));
+            return Err(Error::BadFileSystem(
+                "not a VSFS file system (bad magic number)",
+            ));
         }
         let superblock = SuperBlock {
             num_inodes: raw.num_inodes.get(),
@@ -127,17 +130,17 @@ impl VSFS {
             || superblock.data_start > superblock.num_blocks
             || superblock.num_blocks > bitmap_bits
         {
-            return Err(Error::Corrupt("bad block counts in the superblock"));
+            return Err(Error::BadFileSystem("bad block counts in the superblock"));
         }
         let table_inodes = (superblock.data_start - VSFS_INODE_TABLE_BLOCK) * INODES_PER_BLOCK;
         if superblock.num_inodes == 0
             || superblock.num_inodes > table_inodes
             || superblock.num_inodes > bitmap_bits
         {
-            return Err(Error::Corrupt("bad inode count in the superblock"));
+            return Err(Error::BadFileSystem("bad inode count in the superblock"));
         }
         if superblock.num_blocks > block.get_size() / SECTORS_PER_BLOCK {
-            return Err(Error::Corrupt("file system larger than its device"));
+            return Err(Error::BadFileSystem("file system larger than its device"));
         }
 
         let mut fs = Self {
@@ -164,7 +167,7 @@ impl VSFS {
 
         let root = fs.inode(ROOT_INODE)?;
         if root.r#type()? != INodeType::Directory {
-            return Err(Error::Corrupt("the root is not a directory"));
+            return Err(Error::BadFileSystem("the root is not a directory"));
         }
         Ok(fs)
     }
@@ -570,19 +573,19 @@ mod test {
             change(&mut bytes);
             open_bytes(bytes)
         };
-        let is_corrupt = |result: Result<VSFS>| matches!(result, Err(Error::Corrupt(_)));
-        assert!(is_corrupt(open_bytes(vec![0; 64 * 1024])));
+        let is_bad = |result: Result<VSFS>| matches!(result, Err(Error::BadFileSystem(_)));
+        assert!(is_bad(open_bytes(vec![0; 64 * 1024])));
         // The superblock has `num_inodes` at 16, `num_blocks` at 24 and
         // `data_start` at 32.
-        assert!(is_corrupt(corrupt(&|b| put_u32(b, 16, 0))));
-        assert!(is_corrupt(corrupt(&|b| put_u32(b, 16, 1_000_000))));
-        assert!(is_corrupt(corrupt(&|b| put_u32(b, 24, 1_000_000))));
-        assert!(is_corrupt(corrupt(&|b| put_u32(b, 32, 0))));
-        assert!(is_corrupt(corrupt(&|b| put_u32(b, 32, 5000))));
+        assert!(is_bad(corrupt(&|b| put_u32(b, 16, 0))));
+        assert!(is_bad(corrupt(&|b| put_u32(b, 16, 1_000_000))));
+        assert!(is_bad(corrupt(&|b| put_u32(b, 24, 1_000_000))));
+        assert!(is_bad(corrupt(&|b| put_u32(b, 32, 0))));
+        assert!(is_bad(corrupt(&|b| put_u32(b, 32, 5000))));
         // The device is smaller than the file system.
-        assert!(is_corrupt(corrupt(&|b| b.truncate(1024 * 1024))));
+        assert!(is_bad(corrupt(&|b| b.truncate(1024 * 1024))));
         // The root is not a directory.
-        assert!(is_corrupt(corrupt(&|b| put_u32(b, inode_at(0), 0o100600))));
+        assert!(is_bad(corrupt(&|b| put_u32(b, inode_at(0), 0o100600))));
 
         // `shake-short.txt` (inode 1) has a direct block outside the data blocks.
         let mut vsfs = corrupt(&|b| put_u32(b, inode_at(1) + 40, 1)).unwrap();

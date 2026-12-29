@@ -1,6 +1,7 @@
 use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block};
 use crate::fs::fat::{FatType, error};
-use crate::vfs::Result;
+use crate::mem::frame::can_grow;
+use crate::vfs::{Error, Result};
 use alloc::{collections::BTreeSet, vec, vec::Vec};
 use zerocopy::IntoBytes;
 
@@ -31,18 +32,22 @@ impl core::fmt::Debug for Fat {
 }
 
 impl Fat {
-    /// Reads the FAT in `sectors` of `device`, and checks its entries.
+    /// Reads the entries up to `cluster_end`, which are in `sectors` of `device`,
+    /// and checks them.
     pub fn new(
         device: &Block,
         cluster_end: u32,
         r#type: FatType,
         sectors: core::ops::Range<u32>,
     ) -> Result<Self> {
-        let mut data = vec![
-            0u32;
-            ((sectors.end - sectors.start) * (super::BLOCK_SECTOR_SIZE_U32 / 4))
-                as usize
-        ];
+        let len = sectors.len() * (BLOCK_SECTOR_SIZE / size_of::<u32>());
+        if !can_grow(len * size_of::<u32>()) {
+            return Err(Error::OutOfMemory);
+        }
+        let mut data: Vec<u32> = Vec::new();
+        data.try_reserve_exact(len)
+            .map_err(|_| Error::OutOfMemory)?;
+        data.resize(len, 0);
         for (i, sector) in sectors.enumerate() {
             device.read(
                 sector,
@@ -56,11 +61,6 @@ impl Fat {
             *entry = entry.swap_bytes();
         }
 
-        let fat_entry_count = u32::try_from(data.len()).expect("FAT length was computed from u32")
-            * if r#type == FatType::Fat16 { 2 } else { 1 };
-        if fat_entry_count < cluster_end {
-            return error!("FAT size is too small");
-        }
         let fat = Self {
             data,
             r#type,
