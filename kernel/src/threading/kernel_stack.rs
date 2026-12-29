@@ -46,28 +46,55 @@ fn free_slot(slot: usize) {
 #[derive(Debug, PartialEq, Eq)]
 pub struct OutOfMemory;
 
+/// A frame of a kernel stack, in the direct map. Dropping it frees it.
+#[derive(Debug)]
+struct StackFrame(NonNull<u8>);
+
+impl StackFrame {
+    /// Allocates a frame of zeroes.
+    fn new() -> Result<Self, OutOfMemory> {
+        let frame = kernel_allocator().frame_alloc(1).map_err(|_| OutOfMemory)?;
+        // SAFETY: The frame was just allocated, and nothing else uses it.
+        unsafe { frame.write_bytes(0, PAGE_FRAME_SIZE) };
+        Ok(Self(frame))
+    }
+
+    fn phys(&self) -> u64 {
+        (self.0.as_ptr() as usize - PHYS_MAP_OFFSET) as u64
+    }
+}
+
+impl Drop for StackFrame {
+    fn drop(&mut self) {
+        // SAFETY: The frame came from `frame_alloc`. `KernelStack` unmaps it
+        // before it drops it, so nothing uses it.
+        unsafe { kernel_allocator().frame_dealloc(self.0) };
+    }
+}
+
 /// The kernel stack of a thread. It owns its slot and its frames, and unmaps
 /// and frees them when it is dropped.
 #[derive(Debug)]
 pub struct KernelStack {
     slot: usize,
-    /// The frames, in the direct map.
-    frames: NonNull<u8>,
+    /// The frames, from the lowest address of the stack up. They don't have to
+    /// be adjacent in physical memory.
+    #[cfg_attr(
+        not(target_os = "none"),
+        expect(dead_code, reason = "only the kernel build maps the frames")
+    )]
+    frames: [StackFrame; KERNEL_STACK_FRAMES],
 }
 
 impl KernelStack {
     /// Allocates and maps a zeroed stack. Fails if there is no memory.
     pub fn new() -> Result<Self, OutOfMemory> {
-        let frames = kernel_allocator()
-            .frame_alloc(KERNEL_STACK_FRAMES)
-            .map_err(|_| OutOfMemory)?;
-        // SAFETY: The frames were just allocated, and nothing else uses them.
-        unsafe { frames.as_ptr().write_bytes(0, KERNEL_STACK_SIZE) };
-        let Some(slot) = allocate_slot() else {
-            // SAFETY: The frames came from `frame_alloc`, and nothing uses them.
-            unsafe { kernel_allocator().frame_dealloc(frames) };
-            return Err(OutOfMemory);
-        };
+        let mut frames = [const { None }; KERNEL_STACK_FRAMES];
+        for frame in &mut frames {
+            *frame = Some(StackFrame::new()?);
+        }
+        let frames = frames.map(|frame| frame.expect("allocated above"));
+        let slot = allocate_slot().ok_or(OutOfMemory)?;
 
         // SAFETY: Only this stack uses its slot, so nothing refers to it. The
         // frames are in the direct map, and only this stack uses them.
@@ -75,8 +102,7 @@ impl KernelStack {
         let mapped = unsafe {
             crate::arch::map_kernel_frames(
                 (slot_start(slot) + PAGE_FRAME_SIZE) as u64,
-                (frames.as_ptr() as usize - PHYS_MAP_OFFSET) as u64,
-                KERNEL_STACK_FRAMES,
+                &frames.each_ref().map(StackFrame::phys),
             )
         };
         // Host tests have no kernel page tables.
@@ -85,8 +111,6 @@ impl KernelStack {
 
         if !mapped {
             free_slot(slot);
-            // SAFETY: The frames came from `frame_alloc`, and nothing maps them.
-            unsafe { kernel_allocator().frame_dealloc(frames) };
             return Err(OutOfMemory);
         }
         Ok(Self { slot, frames })
@@ -115,9 +139,7 @@ impl Drop for KernelStack {
         #[cfg(target_os = "none")]
         assert!(unmapped, "a kernel stack wasn't mapped");
         free_slot(self.slot);
-        // SAFETY: The frames came from `frame_alloc`, and nothing maps them any
-        // more.
-        unsafe { kernel_allocator().frame_dealloc(self.frames) };
+        // The frames are freed after this.
     }
 }
 
@@ -167,24 +189,23 @@ pub use ktests::stack_overflow_test;
 #[cfg(target_os = "none")]
 mod ktests {
     use super::{KERNEL_STACK_FRAMES, KERNEL_STACK_SIZE, KernelStack, OutOfMemory, slot_start};
-    use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
     use crate::kernel_allocator;
+    use crate::ktest::with_full_memory;
     use crate::mem::address_space::AddressSpace;
     use crate::system::processes;
     use crate::threading::thread_control_block::{ThreadControlBlock, ThreadCreateError};
     use crate::threading::{current_address_space, process};
     use core::{hint::black_box, ptr::NonNull};
-    use kidneyos_shared::mem::{PAGE_FRAME_SIZE, PHYS_MAP_OFFSET};
+    use kidneyos_shared::mem::PAGE_FRAME_SIZE;
     use kidneyos_shared::println;
 
     /// Checks that `pages` maps the stack to its frames, and not its guard page.
     fn assert_mapped(pages: &AddressSpace, stack: &KernelStack) {
         let bottom = stack.bottom().as_ptr() as usize;
-        let frames = stack.frames.as_ptr() as usize - PHYS_MAP_OFFSET;
-        for index in 0..KERNEL_STACK_FRAMES {
+        for (index, frame) in stack.frames.iter().enumerate() {
             let page = bottom + index * PAGE_FRAME_SIZE;
             let translation = pages.translate(page).expect("the stack is mapped");
-            assert_eq!(translation.phys, (frames + index * PAGE_FRAME_SIZE) as u64);
+            assert_eq!(translation.phys, frame.phys());
             assert!(translation.flags.write && !translation.flags.user);
             assert!(!translation.flags.exec);
         }
@@ -219,47 +240,12 @@ mod ktests {
         }
     }
 
-    /// A list of frame runs, linked through their first word.
-    type Runs = Option<NonNull<u8>>;
-
-    /// Allocates runs of frames until no run of `KERNEL_STACK_FRAMES` frames
-    /// is free.
-    fn take_stack_sized_runs() -> Runs {
-        let mut runs: Runs = None;
-        let mut frames = 1 << 20;
-        while frames >= KERNEL_STACK_FRAMES {
-            match kernel_allocator().frame_alloc(frames) {
-                Ok(run) => {
-                    // SAFETY: The run was just allocated, and nothing else uses
-                    // it.
-                    unsafe { run.cast::<Runs>().write(runs) };
-                    runs = Some(run);
-                }
-                Err(_) => frames /= 2,
-            }
-        }
-        runs
-    }
-
-    fn free_runs(mut runs: Runs) {
-        while let Some(run) = runs {
-            // SAFETY: `take_stack_sized_runs` wrote the next run there.
-            runs = unsafe { run.cast::<Runs>().read() };
-            // SAFETY: The run came from `frame_alloc`, and nothing else uses it.
-            unsafe { kernel_allocator().frame_dealloc(run) };
-        }
-    }
-
     kernel_test! {
         /// Without memory for its kernel stack, a thread fails to start.
         fn a_thread_without_memory_for_its_stack_fails() {
             let process = process::current();
             let space = current_address_space();
-            let (stack, thread) = {
-                // No other thread may allocate while the memory is used up.
-                let _interrupts = hold_interrupts(IntrLevel::IntrOff);
-                let runs = take_stack_sized_runs();
-                let stack = KernelStack::new();
+            let (stack, thread) = with_full_memory(|| {
                 let thread = ThreadControlBlock::new_user(
                     NonNull::dangling(),
                     NonNull::dangling(),
@@ -267,11 +253,33 @@ mod ktests {
                     space,
                     processes(),
                 );
-                free_runs(runs);
-                (stack, thread)
-            };
+                (KernelStack::new(), thread)
+            });
             assert_eq!(stack.err(), Some(OutOfMemory));
             assert_eq!(thread.err(), Some(ThreadCreateError::OutOfMemory));
+        }
+    }
+
+    kernel_test! {
+        /// The frames of a kernel stack don't have to be adjacent.
+        fn a_kernel_stack_fits_in_separate_frames() {
+            let allocator = kernel_allocator();
+            let frames: [_; 64] =
+                core::array::from_fn(|_| allocator.frame_alloc(1).expect("memory"));
+            let (pairs, stack) = with_full_memory(|| {
+                // Every second frame becomes free.
+                for &frame in frames.iter().step_by(2) {
+                    // SAFETY: It came from `frame_alloc`, and nothing uses it.
+                    unsafe { allocator.frame_dealloc(frame) };
+                }
+                (allocator.frame_alloc(2), KernelStack::new())
+            });
+            for &frame in frames.iter().skip(1).step_by(2) {
+                // SAFETY: As above.
+                unsafe { allocator.frame_dealloc(frame) };
+            }
+            assert!(pairs.is_err(), "no two free frames are adjacent");
+            assert_mapped(&current_address_space(), &stack.expect("memory for a stack"));
         }
     }
 

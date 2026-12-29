@@ -44,9 +44,8 @@ they would go below it:
 - The growth of a tmpfs file or a new entry in a tmpfs, which gives `ENOSPC`.
 - The buffer of a pipe, which gives `ENOMEM`.
 
-The reserve counts frames, not runs of frames. An allocation of more than one
-frame, such as a kernel stack, can still fail if the free frames aren't
-adjacent. A new thread then fails with `ENOMEM`.
+The reserve counts frames, not runs of frames. A heap allocation of more than one
+frame can still fail if the free frames aren't adjacent.
 
 ## The kernel heap
 
@@ -61,7 +60,7 @@ The allocator masks interrupts while it works, so any context can allocate.
 
 Each thread, except the first kernel thread, has a kernel stack of 32 KiB
 (`KernelStack`, in `threading/kernel_stack.rs`). Its frames come from
-`KernelAllocator`, and it is mapped in its own slot from `KERNEL_STACKS_START`,
+`KernelAllocator`, and don't have to be adjacent. It is mapped in its own slot from `KERNEL_STACKS_START`,
 with an unmapped guard page below it. A new stack uses the lowest free slot,
 so the page tables of the slots grow only with the number of threads that
 exist at the same time. Every address space shares the kernel half, so the
