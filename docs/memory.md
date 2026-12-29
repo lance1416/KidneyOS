@@ -74,8 +74,9 @@ frame onto the full stack, so the fault usually becomes a double fault, which
 has its own stack. Both handlers report a fault on a guard page as
 `kernel stack overflow`, and panic.
 
-The first kernel thread runs on the boot stack (`boot.s`), which has no guard
-page.
+The first kernel thread runs on the boot stack (`boot.s`). Double faults, NMIs
+and machine checks have their own stacks (`arch/x86_64/gdt.rs`). These stacks
+are in the kernel image, and each has a guard page below it too.
 
 ## Process memory
 

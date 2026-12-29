@@ -6,7 +6,7 @@
 //!   and the first 1MiB, at `p + PHYS_MAP_OFFSET`, not executable, and writable
 //!   except for .text and .rodata of the kernel image;
 //! - the kernel image at `KERNEL_BASE + p`, with .text executable, .rodata
-//!   read-only and the rest writable;
+//!   read-only and the rest writable, without the guard pages below its stacks;
 //! - the kernel stacks, which [`map_kernel_frames`] maps;
 //! - the pages that [`map_fresh_frame`] maps at run time.
 //!
@@ -14,6 +14,7 @@
 //! doesn't flush them from the TLB. Every change to a mapping after boot must
 //! flush the page with `invlpg`, as the functions in this module do.
 
+use super::gdt;
 use crate::{interrupts::mutex_irq::SpinLockIrq, kernel_allocator};
 use core::{
     alloc::{AllocError, Allocator, Layout},
@@ -203,23 +204,24 @@ pub unsafe fn init_kernel_page_tables(memory: &PhysicalMemory) {
             }
         }
 
-        for (start, end, flags) in [
-            (
-                text,
-                rodata,
-                PageFlags {
-                    write: false,
-                    user: false,
-                    exec: true,
-                },
-            ),
-            (rodata, data, PageFlags::default()),
-            (data, end, data_flags),
-        ] {
+        let mut map_image = |start: u64, end: u64, flags| {
             pages
                 .map_range_flags(start - kernel_base, start, end - start, flags)
                 .expect(NO_MEMORY);
+        };
+        let text_flags = PageFlags {
+            write: false,
+            user: false,
+            exec: true,
+        };
+        map_image(text, rodata, text_flags);
+        map_image(rodata, data, PageFlags::default());
+        let mut start = data;
+        for guard in gdt::image_guard_pages() {
+            map_image(start, guard, data_flags);
+            start = guard + PAGE_SIZE;
         }
+        map_image(start, end, data_flags);
     }
     // `share_kernel_half` copies the top-level entries of this half, so they
     // must all exist.

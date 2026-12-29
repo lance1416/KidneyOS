@@ -9,7 +9,9 @@
 //! See <https://wiki.osdev.org/Interrupt_Descriptor_Table#Structure_on_x86-64>
 //! and <https://wiki.osdev.org/Exceptions>.
 
-use super::gdt::{DOUBLE_FAULT_IST, KERNEL_CODE_SELECTOR, MACHINE_CHECK_IST, NMI_IST};
+use super::gdt::{
+    DOUBLE_FAULT_IST, KERNEL_CODE_SELECTOR, MACHINE_CHECK_IST, NMI_IST, image_guard_pages,
+};
 use crate::{
     drivers::{ata::ata_interrupt, input::keyboard},
     interrupts::{handlers, intr_disable, intr_enable, pic, timer},
@@ -25,6 +27,7 @@ use core::{
     sync::atomic::{AtomicPtr, Ordering},
 };
 use kidneyos_shared::mem::USER_TOP;
+use kidneyos_shared::paging::PAGE_SIZE;
 use kidneyos_shared::{eprintln, println};
 
 pub const DIVIDE_ERROR: u8 = 0;
@@ -378,12 +381,19 @@ fn cr2() -> u64 {
     cr2
 }
 
+/// Whether `address` is in the guard page of a kernel stack: of a thread, or in
+/// the kernel image.
+fn is_stack_guard_page(address: u64) -> bool {
+    kernel_stack::is_guard_page(address)
+        || image_guard_pages().contains(&(address - address % PAGE_SIZE))
+}
+
 /// A kernel stack overflow usually ends here: the page fault on the guard page
 /// can't push its frame onto the same stack. The double fault has its own
 /// stack.
 fn double_fault(frame: &TrapFrame) -> ! {
     let cr2 = cr2();
-    if kernel_stack::is_guard_page(cr2) {
+    if is_stack_guard_page(cr2) {
         eprintln!("double fault: cr2={cr2:#018X} is in the guard page of a kernel stack");
         fatal(frame, "kernel stack overflow");
     }
@@ -437,7 +447,7 @@ fn page_fault(frame: &TrapFrame) {
         frame.rip,
     );
 
-    if kernel_stack::is_guard_page(cr2) {
+    if is_stack_guard_page(cr2) {
         fatal(frame, "kernel stack overflow");
     }
     let fixup = page_fault_fixup();

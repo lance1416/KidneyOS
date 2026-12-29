@@ -276,7 +276,11 @@ higher_half_entry:
     jmp 5b
 
 .section .bss.kernel_stack, "aw", @nobits
-.balign 16
+.balign PAGE_SIZE
+# The kernel's page tables don't map the guard page (paging.rs).
+.global kernel_stack_guard
+kernel_stack_guard:
+    .skip PAGE_SIZE
 # The TSS also uses this stack for interrupts from user mode (rsp0), until
 # there are threads.
 .global kernel_stack_top

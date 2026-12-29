@@ -1,7 +1,7 @@
 //! Kernel tests of context switches, the timer interrupt and the kernel's page
 //! tables.
 
-use super::{cpu, interrupts_enabled, paging};
+use super::{cpu, gdt, interrupts_enabled, paging};
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts, timer};
 use crate::mem::address_space::AddressSpace;
 use crate::mem::vma::{VMA, VMAInfo};
@@ -11,7 +11,7 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
-use kidneyos_shared::paging::PageFlags;
+use kidneyos_shared::{mem::PAGE_FRAME_SIZE, paging::PageFlags};
 
 // Unmapped kernel addresses, one for each test that maps a page.
 const FRESH_PAGE_ADDRESS: u64 = 0xFFFF_FFA0_7E57_0000;
@@ -157,6 +157,21 @@ kernel_test! {
         assert_eq!(flags("a string".as_ptr() as usize), (read, read));
         assert_eq!(flags(&raw const WITH_ADDRESS as usize), (read, read));
         assert_eq!(flags(VARIABLE.as_ptr() as usize), (write, write));
+    }
+}
+
+kernel_test! {
+    /// The page below the boot stack and each IST stack isn't mapped, and the
+    /// stack is.
+    fn stacks_in_the_image_have_guard_pages() {
+        let space = AddressSpace::new().expect("memory");
+        for guard in gdt::image_guard_pages() {
+            let guard = usize::try_from(guard).expect("64-bit");
+            assert!(space.translate(guard).is_none(), "{guard:#X} is mapped");
+            for neighbour in [guard - 1, guard + PAGE_FRAME_SIZE] {
+                assert!(space.translate(neighbour).expect("mapped").flags.write);
+            }
+        }
     }
 }
 

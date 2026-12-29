@@ -8,6 +8,7 @@
 //! <https://wiki.osdev.org/Task_State_Segment#Long_Mode>.
 
 use core::{cell::UnsafeCell, mem::size_of, ptr::NonNull, sync::atomic::AtomicBool};
+use kidneyos_shared::mem::PAGE_FRAME_SIZE;
 
 pub const KERNEL_CODE_SELECTOR: u16 = 0x08;
 pub const KERNEL_DATA_SELECTOR: u16 = 0x10;
@@ -134,17 +135,24 @@ impl<T> CpuOwned<T> {
 
 const IST_STACK_SIZE: usize = 16 * 1024;
 
-/// A stack for the interrupt stack table.
-#[repr(C, align(16))]
-struct IstStack(CpuOwned<[u8; IST_STACK_SIZE]>);
+/// A stack for the interrupt stack table, above a guard page that the kernel's
+/// page tables don't map.
+#[repr(C, align(4096))]
+struct IstStack {
+    guard: [u8; PAGE_FRAME_SIZE],
+    stack: CpuOwned<[u8; IST_STACK_SIZE]>,
+}
 
 impl IstStack {
     const fn new() -> Self {
-        Self(CpuOwned::new([0; IST_STACK_SIZE]))
+        Self {
+            guard: [0; PAGE_FRAME_SIZE],
+            stack: CpuOwned::new([0; IST_STACK_SIZE]),
+        }
     }
 
     fn top(&self) -> u64 {
-        self.0.get().wrapping_add(1) as u64
+        self.stack.get().wrapping_add(1) as u64
     }
 }
 
@@ -157,6 +165,26 @@ static TSS: CpuOwned<TaskStateSegment> = CpuOwned::new(TaskStateSegment::new());
 static DOUBLE_FAULT_STACK: IstStack = IstStack::new();
 static NMI_STACK: IstStack = IstStack::new();
 static MACHINE_CHECK_STACK: IstStack = IstStack::new();
+
+/// The addresses of the guard pages in the kernel image, from the lowest up:
+/// those of the boot stack and of the IST stacks.
+#[cfg(target_os = "none")]
+pub fn image_guard_pages() -> [u64; 4] {
+    unsafe extern "C" {
+        /// The page below the stack of kmain (see boot.s).
+        static kernel_stack_guard: u8;
+    }
+    // Only the address of the linker symbol is used.
+    let mut pages = [
+        &raw const kernel_stack_guard as u64,
+        &raw const DOUBLE_FAULT_STACK.guard as u64,
+        &raw const NMI_STACK.guard as u64,
+        &raw const MACHINE_CHECK_STACK.guard as u64,
+    ];
+    pages.sort_unstable();
+    pages
+}
+
 /// Whether `init` has run.
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
