@@ -2,7 +2,8 @@
 #![cfg_attr(not(test), no_main)]
 
 //! Checks the arguments and environment of an init program, and those that
-//! `spawn` and `execve` pass to `args_child`. Exits with 0 on success, and
+//! `spawn` and `execve` pass to `args_child`, which also checks the auxiliary
+//! vector. Exits with 0 on success, and
 //! otherwise with the number of the check that failed.
 
 use core::ffi::c_char;

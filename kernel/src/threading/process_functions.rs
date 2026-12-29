@@ -29,11 +29,11 @@ impl From<ThreadCreateError> for Errno {
     }
 }
 
-/// Loads the program in `data` into a new address space, with `args` on its
-/// stack.
-pub fn load_program(data: &[u8], args: &ProgramArgs) -> Result<ProgramImage, Errno> {
+/// Loads the program in `data`, the contents of the file `path`, into a new
+/// address space, with `args` on its stack.
+pub fn load_program(data: &[u8], path: &str, args: &ProgramArgs) -> Result<ProgramImage, Errno> {
     let elf = Elf::parse_bytes(data).map_err(|_| Errno::ENOEXEC)?;
-    Ok(loader::load_program(&elf, args)?)
+    Ok(loader::load_program(&elf, path, args)?)
 }
 
 /// Starts `image` as a new process, a child of `parent`, with the working
@@ -104,7 +104,7 @@ pub fn spawn(path: &str, args: &ProgramArgs) -> Result<Pid, Errno> {
     let me = process::current();
     let cwd = me.pcb.lock().cwd.clone();
     let data = crate::fs::read_file(cwd.dir, path)?;
-    let image = load_program(&data, args)?;
+    let image = load_program(&data, path, args)?;
     drop(data);
     // `cwd` is still current: the process's only thread runs this.
     let fds = me.pcb.lock().fds.inherit();
@@ -137,7 +137,7 @@ fn replace_image(path: &str, args: &ProgramArgs) -> Result<(NonNull<u8>, NonNull
     let me = process::current();
     let cwd = me.pcb.lock().cwd.dir;
     let data = crate::fs::read_file(cwd, path)?;
-    let image = load_program(&data, args)?;
+    let image = load_program(&data, path, args)?;
     drop(data);
 
     let space = Arc::new(image.space);

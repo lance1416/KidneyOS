@@ -83,7 +83,7 @@ pub fn thread_system_start(
     *threads().running_thread.lock() = Some(Box::new(kernel_tcb));
 
     for (name, elf) in init {
-        let image = load_program(elf, &ProgramArgs::from_name(name))
+        let image = load_program(elf, name, &ProgramArgs::from_name(name))
             .expect("Failed to load the initial program.");
         let cwd = root_filesystem()
             .lock()

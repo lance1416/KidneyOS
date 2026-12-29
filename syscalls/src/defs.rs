@@ -342,6 +342,32 @@ pub const GRND_NONBLOCK: u32 = 1;
 pub const GRND_RANDOM: u32 = 2;
 pub const GRND_INSECURE: u32 = 4;
 
+/// The types of the entries of the auxiliary vector, which follows `envp` on the
+/// initial stack. Each entry is a type and a value of 8 bytes. `AT_NULL` ends
+/// the vector.
+pub const AT_NULL: usize = 0;
+/// The address of the program headers.
+pub const AT_PHDR: usize = 3;
+/// The size of a program header.
+pub const AT_PHENT: usize = 4;
+/// The number of program headers.
+pub const AT_PHNUM: usize = 5;
+/// The page size.
+pub const AT_PAGESZ: usize = 6;
+/// The entry point.
+pub const AT_ENTRY: usize = 9;
+/// The user and group ids, which are always 0.
+pub const AT_UID: usize = 11;
+pub const AT_EUID: usize = 12;
+pub const AT_GID: usize = 13;
+pub const AT_EGID: usize = 14;
+/// Not 0 if the program has more privileges than its parent. Always 0.
+pub const AT_SECURE: usize = 23;
+/// The address of 16 random bytes.
+pub const AT_RANDOM: usize = 25;
+/// The address of the path that started the program.
+pub const AT_EXECFN: usize = 31;
+
 /// Nothing can access the mapping.
 pub const PROT_NONE: i32 = 0;
 pub const PROT_READ: i32 = 1;

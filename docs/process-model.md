@@ -68,8 +68,20 @@ as the System V ABI defines it. From the initial stack pointer up:
 | `argc` | 8 bytes |
 | `argv[0]` to `argv[argc - 1]`, and a null pointer | 8 bytes each |
 | The pointers of `envp`, and a null pointer | 8 bytes each |
-| An empty auxiliary vector | 16 bytes of zeroes |
-| Padding, and the strings | |
+| The auxiliary vector (see below), which ends with `AT_NULL` | 16 bytes for each entry |
+| Padding, the random bytes, and the strings | |
+
+The auxiliary vector is a list of pairs of a type and a value. The types are in
+`syscalls/src/defs.rs`, with the numbers of Linux:
+
+| Type | Value |
+| --- | --- |
+| `AT_PHDR`, `AT_PHENT`, `AT_PHNUM` | The address, the entry size and the number of the program headers |
+| `AT_PAGESZ` | The page size, 4096 |
+| `AT_ENTRY` | The entry point |
+| `AT_UID`, `AT_EUID`, `AT_GID`, `AT_EGID`, `AT_SECURE` | 0: there are no users |
+| `AT_RANDOM` | The address of 16 random bytes. On a CPU without RDRAND, they come from the time stamp counter and aren't secure. |
+| `AT_EXECFN` | The address of the path that started the program |
 
 The initial stack pointer is a multiple of 16. The entry point passes the
 arguments to the program's main function:

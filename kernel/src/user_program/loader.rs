@@ -6,7 +6,7 @@ use crate::mem::vma::{MMAP_MIN_ADDR, VMA, VMAInfo};
 use crate::threading::thread_control_block::{
     USER_STACK_BOTTOM_VIRT, USER_STACK_TOP_VIRT, USER_THREAD_STACK_SIZE,
 };
-use crate::user_program::args::{InitialStack, ProgramArgs};
+use crate::user_program::args::{InitialStack, ProgramArgs, ProgramInfo, random_seed};
 use crate::user_program::elf::{
     Elf, ElfArchitecture, ElfClass, ElfEndianness, ElfProgramHeader, ElfProgramType, ElfUsage,
 };
@@ -63,20 +63,34 @@ const PIE_BASE: usize = 0x5555_4000_0000;
 /// The segments of a program, before they are in an address space.
 struct Segments {
     entry: NonNull<u8>,
+    /// The address of the program headers, or 0 if no segment has them.
+    headers: usize,
     pages: BTreeMap<usize, LoadedPage>,
 }
 
-/// Loads the program `elf` into a new address space, with a stack that holds
-/// `args`.
-pub fn load_program(elf: &Elf, args: &ProgramArgs) -> Result<ProgramImage, LoadError> {
-    let Segments { entry, pages } = load_segments(elf)?;
+/// Loads the program `elf`, from the file `path`, into a new address space, with
+/// a stack that holds `args`.
+pub fn load_program(elf: &Elf, path: &str, args: &ProgramArgs) -> Result<ProgramImage, LoadError> {
+    let Segments {
+        entry,
+        headers,
+        pages,
+    } = load_segments(elf)?;
+    let info = ProgramInfo {
+        path,
+        entry: entry.addr().get(),
+        headers,
+        header_size: elf.header.program_header_entry_size.into(),
+        header_count: elf.program_headers.len(),
+        random: random_seed(),
+    };
     let space = AddressSpace::new().map_err(|_| LoadError::OutOfMemory)?;
     for (addr, vma) in program_vmas(&pages) {
         if !space.add_vma(addr, vma) {
             return Err(LoadError::InvalidSegment);
         }
     }
-    let stack_pointer = add_stack(&space, args)?;
+    let stack_pointer = add_stack(&space, args, &info)?;
     for (page, loaded) in pages {
         map_page(&space, page, loaded)?;
     }
@@ -128,7 +142,26 @@ fn load_segments(elf: &Elf) -> Result<Segments, LoadError> {
             load_segment(program_header, base, &mut pages, &mut ranges)?;
         }
     }
-    Ok(Segments { entry, pages })
+    Ok(Segments {
+        entry,
+        headers: program_headers_address(elf, base).unwrap_or(0),
+        pages,
+    })
+}
+
+/// The address of the program headers, if a segment has them.
+fn program_headers_address(elf: &Elf, base: usize) -> Option<usize> {
+    let offset = elf.header.program_headers_offset;
+    let size = u64::from(elf.header.program_header_entry_size)
+        * u64::from(elf.header.program_header_count);
+    let end = offset.checked_add(size)?;
+    let segment = elf.program_headers.iter().find(|segment| {
+        segment.program_type == ElfProgramType::Load
+            && segment.file_offset <= offset
+            && end <= segment.file_offset + segment.data.len() as u64
+    })?;
+    let address = segment.virtual_address + (offset - segment.file_offset);
+    usize::try_from(address).ok()?.checked_add(base)
 }
 
 /// Maps a page that a VMA of `space` covers.
@@ -159,9 +192,13 @@ fn program_vmas(pages: &BTreeMap<usize, LoadedPage>) -> Vec<(usize, VMA)> {
     vmas
 }
 
-/// Adds the stack, which holds `args`, and its guard page. Returns the initial
+/// Adds the stack, which holds `args` and `info`, and its guard page. Returns the initial
 /// stack pointer.
-fn add_stack(space: &AddressSpace, args: &ProgramArgs) -> Result<NonNull<u8>, LoadError> {
+fn add_stack(
+    space: &AddressSpace,
+    args: &ProgramArgs,
+    info: &ProgramInfo,
+) -> Result<NonNull<u8>, LoadError> {
     // The size of the stack is fixed, and it is never executable. So the
     // PT_GNU_STACK header doesn't matter.
     let stack = VMA::new(
@@ -178,7 +215,7 @@ fn add_stack(space: &AddressSpace, args: &ProgramArgs) -> Result<NonNull<u8>, Lo
     }
 
     let InitialStack { pointer, data } = args
-        .initial_stack(USER_STACK_TOP_VIRT)
+        .initial_stack(USER_STACK_TOP_VIRT, info)
         .map_err(|_| LoadError::OutOfMemory)?;
     // The data ends at a page boundary, the top of the stack.
     for (index, bytes) in data.rchunks(PAGE_FRAME_SIZE).enumerate() {
@@ -376,6 +413,22 @@ mod tests {
         let mut file = elf(&[(LOAD, usize::MAX - PAGE + 1)]);
         file[16] = 3;
         assert_eq!(load(&file), Err(LoadError::InvalidSegment));
+    }
+
+    #[test]
+    fn a_segment_can_have_the_program_headers() {
+        let headers = |file: &[u8]| {
+            let elf = Elf::parse_bytes(file).expect("an ELF file");
+            load_segments(&elf).expect("valid").headers
+        };
+        let mut file = elf(&[(LOAD, 0x40_0000)]);
+        assert_eq!(headers(&file), 0x40_0000 + 64);
+        file[16] = 3;
+        assert_eq!(headers(&file), PIE_BASE + 0x40_0000 + 64);
+        assert_eq!(headers(&elf(&[])), 0);
+        // The segment ends inside the table.
+        file[64 + 32] = 100;
+        assert_eq!(headers(&file), 0);
     }
 
     #[test]

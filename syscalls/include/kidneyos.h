@@ -206,6 +206,64 @@
 #define GRND_INSECURE 4
 
 /**
+ * The types of the entries of the auxiliary vector, which follows `envp` on the
+ * initial stack. Each entry is a type and a value of 8 bytes. `AT_NULL` ends
+ * the vector.
+ */
+#define AT_NULL 0
+
+/**
+ * The address of the program headers.
+ */
+#define AT_PHDR 3
+
+/**
+ * The size of a program header.
+ */
+#define AT_PHENT 4
+
+/**
+ * The number of program headers.
+ */
+#define AT_PHNUM 5
+
+/**
+ * The page size.
+ */
+#define AT_PAGESZ 6
+
+/**
+ * The entry point.
+ */
+#define AT_ENTRY 9
+
+/**
+ * The user and group ids, which are always 0.
+ */
+#define AT_UID 11
+
+#define AT_EUID 12
+
+#define AT_GID 13
+
+#define AT_EGID 14
+
+/**
+ * Not 0 if the program has more privileges than its parent. Always 0.
+ */
+#define AT_SECURE 23
+
+/**
+ * The address of 16 random bytes.
+ */
+#define AT_RANDOM 25
+
+/**
+ * The address of the path that started the program.
+ */
+#define AT_EXECFN 31
+
+/**
  * Nothing can access the mapping.
  */
 #define PROT_NONE 0
