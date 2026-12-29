@@ -10,6 +10,7 @@ use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block};
 use crate::vfs::{
     DirEntries, Error, FileInfo, INodeNum, INodeType, Path, RawDirEntry, Result, SimpleFileSystem,
 };
+use alloc::sync::Arc;
 use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
 use core::cmp::min;
 use core::ops::Range;
@@ -43,7 +44,7 @@ pub(super) use error;
 /// The inode of a file or directory is its first cluster. The FAT-16 root
 /// directory has inode 0.
 pub struct FatFS {
-    block: Block,
+    block: Arc<Block>,
     root_inode: INodeNum,
     /// The first disk sector of the root directory (FAT-16 only).
     fat16_first_root_disk_sector: u32,
@@ -189,7 +190,7 @@ impl Fat32Header {
 
 impl FatFS {
     /// Opens the FAT file system on `block`.
-    pub fn new(mut block: Block) -> Result<Self> {
+    pub fn new(block: Arc<Block>) -> Result<Self> {
         let mut first_sector = [0; 512];
         block.read(0, &mut first_sector)?;
         let fat16_header: &Fat16Header = Fat16Header::ref_from_bytes(&first_sector)
@@ -240,7 +241,7 @@ impl FatFS {
             .checked_add(2)
             .ok_or(Error::Corrupt("too many clusters"))?;
         let fat = Fat::new(
-            &mut block,
+            &block,
             cluster_end,
             fat_type,
             fat_first_disk_sector..fat_first_disk_sector + fat_disk_sector_count,
@@ -455,7 +456,7 @@ mod test {
         let mut gz_decoder = flate2::read::GzDecoder::new(file);
         let mut buf = vec![];
         gz_decoder.read_to_end(&mut buf).unwrap();
-        FatFS::new(block_from_file(Cursor::new(buf))).unwrap()
+        FatFS::new(Arc::new(block_from_file(Cursor::new(buf)))).unwrap()
     }
     fn test_simple(mut fat: FatFS) {
         let root = fat.root();
@@ -733,7 +734,7 @@ mod test {
         // Bits 0 to 3 give the active FAT only if bit 7 is set.
         for (ext_flags, fat) in [(0, 0), (0x01, 0), (0x80, 0), (0x81, 1)] {
             let image = fat32_image(ext_flags, fat, &[(2, END)]);
-            let result = FatFS::new(block_from_file(Cursor::new(image)));
+            let result = FatFS::new(Arc::new(block_from_file(Cursor::new(image))));
             assert_eq!(result.map(drop), Ok(()), "flags {ext_flags:#x}");
         }
     }
@@ -752,7 +753,7 @@ mod test {
             entry[20..22].copy_from_slice(&cluster[2..]);
             entry[26..28].copy_from_slice(&cluster[..2]);
         }
-        let mut fat = FatFS::new(block_from_file(Cursor::new(image))).unwrap();
+        let mut fat = FatFS::new(Arc::new(block_from_file(Cursor::new(image)))).unwrap();
         let entries = fat.readdir(fat.root()).unwrap().to_sorted_vec();
         assert_eq!(entries[0].inode, last - 1);
         assert_eq!(fat.info(last - 1).unwrap().clusters, [last - 1, last]);

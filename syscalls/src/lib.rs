@@ -331,8 +331,9 @@ mod stubs {
         result_i32(unsafe { syscall1(SYS_UNMOUNT, path as usize) })
     }
 
-    /// Mounts a file system at `target`. The only type is `"tmpfs"`, whose
-    /// `device` is the empty string.
+    /// Mounts a file system at `target`. The types are `"tmpfs"`, whose
+    /// `device` is the empty string, and `"fat"` and `"vsfs"`, whose `device`
+    /// is the name of a block device, for example `"hda1"`.
     #[unsafe(no_mangle)]
     pub extern "C" fn mount(
         device: *const c_char,

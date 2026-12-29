@@ -14,7 +14,7 @@ use crate::block::block_core::{BLOCK_SECTOR_SIZE, Block};
 use crate::vfs::{
     DirEntries, Error, FileInfo, INodeNum, INodeType, Path, Result, SimpleFileSystem,
 };
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{string::String, sync::Arc, vec, vec::Vec};
 use core::cmp::min;
 use zerocopy::little_endian::{U32, U64};
 use zerocopy::{FromBytes, Immutable, KnownLayout, Unaligned};
@@ -103,12 +103,12 @@ pub struct VSFS {
     /// One bit for each inode.
     inode_bitmap: Vec<u8>,
     inodes: Vec<Inode>,
-    block: Block,
+    block: Arc<Block>,
 }
 
 impl VSFS {
     /// Reads the superblock, the inode bitmap and the inode table of `block`.
-    pub fn new(block: Block) -> Result<Self> {
+    pub fn new(block: Arc<Block>) -> Result<Self> {
         let mut sector = [0; BLOCK_SECTOR_SIZE];
         block.read(0, &mut sector)?;
         let (raw, _) = RawSuperBlock::ref_from_prefix(&sector).map_err(|_| Error::Io)?;
@@ -384,7 +384,7 @@ mod test {
     }
 
     fn open_bytes(bytes: Vec<u8>) -> Result<VSFS> {
-        VSFS::new(block_from_file(Cursor::new(bytes)))
+        VSFS::new(Arc::new(block_from_file(Cursor::new(bytes))))
     }
 
     fn open_image(name: &str) -> VSFS {
@@ -541,9 +541,16 @@ mod test {
             assert_eq!(vsfs.read(missing, 0, &mut buf), Err(Error::NotFound));
             assert!(vsfs.stat(missing).is_err());
         }
+        vsfs.release(file);
+    }
+
+    #[test]
+    fn changes_fail() {
+        let mut vsfs = open_image("vsfs-1file");
+        let root = SimpleFileSystem::root(&vsfs);
+        let file = inode_of(&mut vsfs, "onefile.txt");
         assert_eq!(vsfs.create(root, "x"), Err(Error::ReadOnlyFS));
         assert_eq!(vsfs.write(file, 0, b"x"), Err(Error::ReadOnlyFS));
-        vsfs.release(file);
     }
 
     fn put_u32(bytes: &mut [u8], at: usize, value: u32) {

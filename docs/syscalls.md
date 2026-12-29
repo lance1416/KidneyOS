@@ -82,7 +82,7 @@ works as on Linux.
 | `0x09` | `link(source, dest)` | |
 | `0x0a` | `unlink(path)` | |
 | `0x0c` | `chdir(path)` | |
-| `0x15` | `mount(device, target, filesystem_type)` | The only type is `tmpfs`, with an empty `device`. |
+| `0x15` | `mount(device, target, filesystem_type)` | See [File systems](./file-system.md#file-systems) for the types. `device` is the name of a [block device](./block-devices.md), or empty for `tmpfs`. An unknown type or device gives `ENODEV`. |
 | `0x16` | `unmount(path)` | |
 | `0x24` | `sync()` | |
 | `0x26` | `rename(source, dest)` | See [Differences from Linux](./file-system.md#differences-from-linux). |

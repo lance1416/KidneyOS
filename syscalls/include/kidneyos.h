@@ -367,8 +367,9 @@ int32_t sync(void);
 int32_t unmount(const char *path);
 
 /**
- * Mounts a file system at `target`. The only type is `"tmpfs"`, whose
- * `device` is the empty string.
+ * Mounts a file system at `target`. The types are `"tmpfs"`, whose
+ * `device` is the empty string, and `"fat"` and `"vsfs"`, whose `device`
+ * is the name of a block device, for example `"hda1"`.
  */
 int32_t mount(const char *device, const char *target, const char *filesystem_type);
 

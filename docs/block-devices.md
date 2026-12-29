@@ -34,8 +34,8 @@ named after the disk and the partition number (`hda1`, `hda2`, ...). Its
 driver, `Partition`, reads and writes the disk's sectors from the partition's
 start.
 
-Only the driver and the tests read the disks: the kernel can't mount a file
-system from them.
+`mount` can use a disk or a partition that has a
+[file system](./file-system.md#file-systems).
 
 ## The ATA driver
 

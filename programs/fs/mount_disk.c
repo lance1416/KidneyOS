@@ -1,0 +1,76 @@
+#include <kidneyos.h>
+
+// Mounts a VSFS disk (hdb) and a FAT-16 disk (hdd), and reads their files.
+// Exits with 0 on success, and otherwise with the line of the check that
+// failed.
+
+#define PAGE_SIZE 4096
+#define DISK_TIMEOUT_SECONDS 60
+
+static int64_t seconds(void) {
+    struct Timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) exit(__LINE__);
+    return now.tv_sec;
+}
+
+// Mounts `device`, after the disk driver has registered it.
+static int mount_when_ready(const char *device, const char *target, const char *type) {
+    int64_t end = seconds() + DISK_TIMEOUT_SECONDS;
+    int status;
+    while ((status = mount(device, target, type)) == -ENODEV && seconds() < end) {
+        scheduler_yield();
+    }
+    return status;
+}
+
+// Whether the `size` bytes at `data` are the string `expected`.
+static int equal(const char *data, int size, const char *expected) {
+    for (int i = 0; i < size; i++) {
+        if (expected[i] == 0 || data[i] != expected[i]) return 0;
+    }
+    return expected[size] == 0;
+}
+
+static int file_contains(const char *path, const char *expected) {
+    char data[100];
+    int fd = open(path, 0);
+    if (fd < 0) return 0;
+    int size = read(fd, data, sizeof data);
+    return close(fd) == 0 && size >= 0 && equal(data, size, expected);
+}
+
+void _start() {
+    const char *text = "Congratulations - you read a file!\n";
+
+    if (mkdir("/vsfs") != 0 || mkdir("/fat") != 0) exit(__LINE__);
+    if (mount_when_ready("hdd", "/fat", "fat") != 0) exit(__LINE__);
+    if (mount_when_ready("hdb", "/vsfs", "vsfs") != 0) exit(__LINE__);
+
+    if (!file_contains("/fat/a", "file a\n")) exit(__LINE__);
+    if (!file_contains("/fat/d/f", "inner file\n")) exit(__LINE__);
+    if (!file_contains("/vsfs/onefile.txt", text)) exit(__LINE__);
+
+    // A page fault reads the file from the disk.
+    int fd = open("/vsfs/onefile.txt", 0);
+    if (fd < 0) exit(__LINE__);
+    char *map = mmap(0, PAGE_SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
+    if ((intptr_t)map < 0) exit(__LINE__);
+    if (!equal(map, 35, text)) exit(__LINE__);
+    if (munmap(map, PAGE_SIZE) != 0 || close(fd) != 0) exit(__LINE__);
+
+    // FAT is read only.
+    if (open("/fat/new", O_CREATE) != -EROFS) exit(__LINE__);
+
+    if (unmount("/fat") != 0 || unmount("/vsfs") != 0) exit(__LINE__);
+    if (open("/fat/a", 0) != -ENOENT) exit(__LINE__);
+
+    if (mount("hdz", "/fat", "fat") != -ENODEV) exit(__LINE__);
+    if (mount("hdb", "/fat", "ext2") != -ENODEV) exit(__LINE__);
+    // The disk has a different file system.
+    if (mount("hdd", "/vsfs", "vsfs") != -EIO) exit(__LINE__);
+    // The disk can be mounted again.
+    if (mount("hdb", "/vsfs", "vsfs") != 0) exit(__LINE__);
+    if (!file_contains("/vsfs/onefile.txt", text)) exit(__LINE__);
+
+    exit(0);
+}

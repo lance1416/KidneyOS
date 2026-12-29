@@ -12,14 +12,17 @@
 //! - Give each `Arc<OpenFile>` from the file descriptor table to [`put_file`],
 //!   with no lock held.
 
+use crate::block::block_core::Block;
+use crate::fs::fat::FatFS;
 use crate::fs::fs_manager::{FsLocation, Mode, OpenFile, SeekFrom};
+use crate::fs::vsfs::VSFS;
 use crate::fs::{self, FileDescriptor, put_file};
 use crate::mem::address_space::Placement;
 use crate::mem::user::{
     Access, UserCStr, UserPtr, UserSlice, copy_from_user, copy_to_user, read_cstr,
 };
 use crate::mem::vma::{MMAP_MIN_ADDR, VMA, VMAInfo};
-use crate::system::root_filesystem;
+use crate::system::{block_manager, root_filesystem};
 use crate::threading::{current_address_space, process};
 use crate::user_program::syscall::{
     Dirent, Errno, MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, O_CREATE, PROT_EXEC, PROT_READ,
@@ -258,10 +261,23 @@ pub fn mount(device: usize, target: usize, file_system_type: usize) -> Result<us
             root_filesystem()
                 .lock()
                 .mount(cwd(), &target, TempFS::new())?;
-            Ok(0)
         }
-        _ => Err(Errno::ENODEV),
+        "fat" => {
+            let fs = FatFS::new(block_device(&device)?)?;
+            root_filesystem().lock().mount(cwd(), &target, fs)?;
+        }
+        "vsfs" => {
+            let fs = VSFS::new(block_device(&device)?)?;
+            root_filesystem().lock().mount(cwd(), &target, fs)?;
+        }
+        _ => return Err(Errno::ENODEV),
     }
+    Ok(0)
+}
+
+/// The block device `name`, for example `hda1`.
+fn block_device(name: &str) -> Result<Arc<Block>, Errno> {
+    block_manager().read().by_name(name).ok_or(Errno::ENODEV)
 }
 
 pub fn dup(fd: usize) -> Result<usize, Errno> {

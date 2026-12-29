@@ -33,7 +33,7 @@ impl core::fmt::Debug for Fat {
 impl Fat {
     /// Reads the FAT in `sectors` of `device`, and checks its entries.
     pub fn new(
-        device: &mut Block,
+        device: &Block,
         cluster_end: u32,
         r#type: FatType,
         sectors: core::ops::Range<u32>,

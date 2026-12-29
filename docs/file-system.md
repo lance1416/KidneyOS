@@ -26,13 +26,16 @@ the last reference to it is gone.
 
 The paths are relative to `kernel/src/`.
 
-| File system | Path | Access | Used by |
+| File system | Path | Type for `mount` | Access |
 | --- | --- | --- | --- |
-| TempFS | `vfs/tempfs.rs` | Read and write, in memory | The root file system, and `mount` |
-| FAT-16 and FAT-32 | `fs/fat/` | Read only | Host tests |
-| VSFS | `fs/vsfs/` | Read only | Host tests |
+| TempFS | `vfs/tempfs.rs` | `tmpfs` | Read and write, in memory |
+| FAT-16 and FAT-32 | `fs/fat/` | `fat` | Read only |
+| VSFS | `fs/vsfs/` | `vsfs` | Read only |
 
-The kernel can't mount a file system from a disk.
+The root file system is a TempFS. FAT and VSFS read a
+[block device](./block-devices.md), for example `hda1`. The disk driver
+registers the block devices after the first programs start, so `mount` can
+give `ENODEV` early in a boot.
 
 `mount` needs an empty directory as its target. `unmount` gives `EBUSY` while
 a process uses the file system.
@@ -46,6 +49,9 @@ Implement one of the traits in `kernel/src/vfs/mod.rs`:
   a time.
 - `FileSystem` has a file handle type, for a file system that keeps state for
   each open file. Every `SimpleFileSystem` is also a `FileSystem`.
+
+To mount it from a user program, add its type to `mount` in
+`fs/syscalls.rs`.
 
 Methods return a `vfs::Error`, which the kernel converts to an `Errno`.
 `vfs/read_only_test.rs` has a host test that compares a file system with a

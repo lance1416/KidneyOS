@@ -350,8 +350,25 @@ PROGRAM_TEST_INIT_no_rdrand := no_rdrand
 PROGRAM_TEST_EXPECT_no_rdrand := 'exited with code 0'
 PROGRAM_TEST_QEMU_FLAGS_no_rdrand := -cpu Haswell,-rdrand,+smap
 
+# mount() of file systems on disks. The disks are the slaves of the two
+# channels: hdb has a VSFS, and hdd has a FAT-16.
+VSFS_TEST_DISK := build/vsfs-test.img
+FAT_TEST_DISK := build/fat-test.img
+$(VSFS_TEST_DISK): kernel/tests/vsfs/vsfs-1file.disk.gz
+$(FAT_TEST_DISK): kernel/tests/fat/simple_fat16.img.gz
+$(VSFS_TEST_DISK) $(FAT_TEST_DISK):
+	mkdir -p $(dir $@)
+	gzip -dc $< > $@.tmp
+	mv $@.tmp $@
+PROGRAM_TESTS += mount_disk
+PROGRAM_TEST_INIT_mount_disk := mount_disk
+PROGRAM_TEST_EXPECT_mount_disk := 'exited with code 0'
+PROGRAM_TEST_QEMU_FLAGS_mount_disk := \
+	-drive format=raw,file=$(VSFS_TEST_DISK),if=ide,index=1 \
+	-drive format=raw,file=$(FAT_TEST_DISK),if=ide,index=3
+
 .PHONY: smoke-programs
-smoke-programs: $(DISK) $(RUST_PROGRAMS_DIR)/sse ## Run the program tests, each in its own boot
+smoke-programs: $(DISK) $(VSFS_TEST_DISK) $(FAT_TEST_DISK) $(RUST_PROGRAMS_DIR)/sse ## Run the program tests, each in its own boot
 	@# The sse test only tests something if the compiler used SSE.
 	$(CROSS_PREFIX)objdump -d $(RUST_PROGRAMS_DIR)/sse | grep -q xmm
 	$(foreach test,$(PROGRAM_TESTS),\
