@@ -105,19 +105,18 @@ pub struct ReleasedResources {
 
 impl ReleasedResources {
     /// Closes the files, unmaps the memory, and releases the references to the
-    /// working directory and the address space. Takes the root file system
-    /// lock, so the caller must hold no lock.
+    /// working directory and the address space. Locks the file systems, so
+    /// the caller must hold no lock.
     pub fn release(self) {
         for file in self.files {
             // Nothing can handle a close error.
             let _ = put_file(file);
         }
-        let mut root = root_filesystem().lock();
+        let root = root_filesystem();
         if let Some(space) = &self.address_space {
             space.unmap_all(|refs| root.update_file_refs(refs));
         }
         root.release_cwd(self.cwd);
-        drop(root);
         drop(self.address_space);
     }
 }

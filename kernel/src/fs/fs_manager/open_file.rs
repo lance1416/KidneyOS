@@ -83,9 +83,8 @@ pub struct OpenFileId(u64);
 
 impl OpenFileId {
     /// A new id. `counter` is the number of ids so far.
-    pub(super) fn next(counter: &mut u64) -> Self {
-        *counter += 1;
-        Self(*counter)
+    pub(super) fn next(counter: &AtomicU64) -> Self {
+        Self(counter.fetch_add(1, Ordering::Relaxed) + 1)
     }
 }
 
@@ -106,7 +105,7 @@ pub enum OpenFile {
     Regular {
         fs: FileSystemID,
         id: OpenFileId,
-        /// Changes only with the root file system lock held.
+        /// Changes only with the lock of the file system held.
         offset: AtomicU64,
         is_dir: bool,
         access: FileAccess,
@@ -162,34 +161,33 @@ fn regular_file(file: &OpenFile) -> Result<(FileSystemID, OpenFileId, &AtomicU64
 
 impl RootFileSystem {
     /// Closes an open file. The file is closed even if this returns an error.
-    pub fn close(&mut self, file: OpenFile) -> Result<()> {
+    pub fn close(&self, file: OpenFile) -> Result<()> {
         let OpenFile::Regular { fs, id, .. } = file else {
             // The drop is enough for the other kinds.
             return Ok(());
         };
         // `Drop` panics for a regular file, and its fields need no drop.
         core::mem::forget(file);
-        self.file_systems.get_mut(fs).close(id)
+        self.with_fs(fs, |fs| fs.close(id))
     }
 
     /// Reads from a regular file at its offset, and moves the offset. See
     /// [`crate::fs::read`] for any kind of file.
-    pub fn read(&mut self, file: &OpenFile, buf: &mut [u8]) -> Result<usize> {
+    pub fn read(&self, file: &OpenFile, buf: &mut [u8]) -> Result<usize> {
         let (fs, id, offset, access) = regular_file(file)?;
         if !access.read {
             return Err(Error::BadFd);
         }
-        let count = self
-            .file_systems
-            .get_mut(fs)
-            .read(id, offset.load(Ordering::Relaxed), buf)?;
-        offset.fetch_add(count as u64, Ordering::Relaxed);
-        Ok(count)
+        self.with_fs(fs, |fs| {
+            let count = fs.read(id, offset.load(Ordering::Relaxed), buf)?;
+            offset.fetch_add(count as u64, Ordering::Relaxed);
+            Ok(count)
+        })
     }
 
     /// Writes to a regular file at its offset, and moves the offset. See
     /// [`crate::fs::write`] for any kind of file.
-    pub fn write(&mut self, file: &OpenFile, buf: &[u8]) -> Result<usize> {
+    pub fn write(&self, file: &OpenFile, buf: &[u8]) -> Result<usize> {
         let (fs, id, offset, access) = regular_file(file)?;
         if !access.write {
             return Err(Error::BadFd);
@@ -198,20 +196,21 @@ impl RootFileSystem {
             // It changes neither the size nor the offset.
             return Ok(0);
         }
-        let fs = self.file_systems.get_mut(fs);
-        let start = if access.append {
-            fs.fstat(id)?.size
-        } else {
-            offset.load(Ordering::Relaxed)
-        };
-        let count = fs.write(id, start, buf)?;
-        offset.store(start + count as u64, Ordering::Relaxed);
-        Ok(count)
+        self.with_fs(fs, |fs| {
+            let start = if access.append {
+                fs.fstat(id)?.size
+            } else {
+                offset.load(Ordering::Relaxed)
+            };
+            let count = fs.write(id, start, buf)?;
+            offset.store(start + count as u64, Ordering::Relaxed);
+            Ok(count)
+        })
     }
 
     /// Moves the offset of `file`, and returns the new offset. A directory has no
     /// [`SeekFrom::End`].
-    pub fn lseek(&mut self, file: &OpenFile, whence: SeekFrom, offset: i64) -> Result<i64> {
+    pub fn lseek(&self, file: &OpenFile, whence: SeekFrom, offset: i64) -> Result<i64> {
         let OpenFile::Regular {
             fs,
             id,
@@ -222,33 +221,30 @@ impl RootFileSystem {
         else {
             return Err(Error::IllegalSeek);
         };
-        let base = match whence {
-            SeekFrom::Start => 0,
-            SeekFrom::Current => file_offset.load(Ordering::Relaxed).cast_signed(),
-            SeekFrom::End if *is_dir => return Err(Error::InvalidArgument),
-            SeekFrom::End => self
-                .file_systems
-                .get_mut(*fs)
-                .fstat(*id)?
-                .size
-                .cast_signed(),
-        };
-        let new_offset = offset.checked_add(base).ok_or(Error::BadOffset)?;
-        let unsigned = u64::try_from(new_offset).map_err(|_| Error::BadOffset)?;
-        file_offset.store(unsigned, Ordering::Relaxed);
-        Ok(new_offset)
+        self.with_fs(*fs, |fs| {
+            let base = match whence {
+                SeekFrom::Start => 0,
+                SeekFrom::Current => file_offset.load(Ordering::Relaxed).cast_signed(),
+                SeekFrom::End if *is_dir => return Err(Error::InvalidArgument),
+                SeekFrom::End => fs.fstat(*id)?.size.cast_signed(),
+            };
+            let new_offset = offset.checked_add(base).ok_or(Error::BadOffset)?;
+            let unsigned = u64::try_from(new_offset).map_err(|_| Error::BadOffset)?;
+            file_offset.store(unsigned, Ordering::Relaxed);
+            Ok(new_offset)
+        })
     }
 
-    pub fn fstat(&mut self, file: &OpenFile) -> Result<FileInfo> {
+    pub fn fstat(&self, file: &OpenFile) -> Result<FileInfo> {
         match file {
-            OpenFile::Regular { fs, id, .. } => self.file_systems.get_mut(*fs).fstat(*id),
+            OpenFile::Regular { fs, id, .. } => self.with_fs(*fs, |fs| fs.fstat(*id)),
             _ => Err(Error::NotFound),
         }
     }
 
     /// Writes the entries of an open directory from its offset on into `output`
     /// (see [`super::dcache::Entries::getdents`]).
-    pub fn getdents(&mut self, file: &OpenFile, output: &mut [u8]) -> Result<usize> {
+    pub fn getdents(&self, file: &OpenFile, output: &mut [u8]) -> Result<usize> {
         let OpenFile::Regular {
             fs,
             id,
@@ -259,21 +255,20 @@ impl RootFileSystem {
         else {
             return Err(Error::NotDirectory);
         };
-        let mut dir_offset = offset.load(Ordering::Relaxed);
-        let count = self
-            .file_systems
-            .get_mut(*fs)
-            .getdents(*id, &mut dir_offset, output)?;
-        offset.store(dir_offset, Ordering::Relaxed);
-        Ok(count)
+        self.with_fs(*fs, |fs| {
+            let mut dir_offset = offset.load(Ordering::Relaxed);
+            let count = fs.getdents(*id, &mut dir_offset, output)?;
+            offset.store(dir_offset, Ordering::Relaxed);
+            Ok(count)
+        })
     }
 
     /// Sets the size of a regular file that is open for writing. The offset
     /// doesn't move.
-    pub fn ftruncate(&mut self, file: &OpenFile, size: u64) -> Result<()> {
+    pub fn ftruncate(&self, file: &OpenFile, size: u64) -> Result<()> {
         match regular_file(file) {
             Ok((fs, id, _, access)) if access.write => {
-                self.file_systems.get_mut(fs).ftruncate(id, size)
+                self.with_fs(fs, |fs| fs.ftruncate(id, size))
             }
             _ => Err(Error::InvalidArgument),
         }
@@ -284,7 +279,7 @@ impl RootFileSystem {
         let OpenFile::Regular { fs, id, .. } = file else {
             return Err(Error::InvalidArgument);
         };
-        Ok((*fs, self.file_systems.get(*fs).inode_of(*id)?))
+        Ok((*fs, self.with_fs(*fs, |fs| fs.inode_of(*id))?))
     }
 
     /// The contents of a mapping of `file` from byte `offset` on, which must be
@@ -301,12 +296,12 @@ impl RootFileSystem {
 
     /// Takes the references to mapped files in `refs.added`, and drops those
     /// in `refs.dropped`. A mapping keeps its file until it is removed.
-    pub fn update_file_refs(&mut self, refs: FileRefs) {
+    pub fn update_file_refs(&self, refs: FileRefs) {
         for (fs, inode) in refs.added {
-            self.file_systems.get_mut(fs).inc_ref(inode);
+            self.with_fs(fs, |fs| fs.inc_ref(inode));
         }
         for (fs, inode) in refs.dropped {
-            self.file_systems.get_mut(fs).dec_ref(inode);
+            self.with_fs(fs, |fs| fs.dec_ref(inode));
         }
     }
 }

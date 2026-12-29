@@ -13,12 +13,10 @@ use zerocopy::FromBytes;
 /// Opens `path`, which can be relative, and runs `f` on the file.
 pub fn with_file<T>(path: &Path, f: impl FnOnce(&OpenFile) -> Result<T>) -> Result<T> {
     let cwd = process::current().pcb.lock().cwd.dir;
-    let file = root_filesystem()
-        .lock()
-        .open(cwd, path, OpenOptions::READ)?;
+    let file = root_filesystem().open(cwd, path, OpenOptions::READ)?;
     let result = f(&file);
     // Close the file also after an error.
-    let closed = root_filesystem().lock().close(file);
+    let closed = root_filesystem().close(file);
     let value = result?;
     closed?;
     Ok(value)
@@ -29,7 +27,7 @@ pub fn read_dir(dir: &OpenFile) -> Result<Vec<String>> {
     let mut names = vec![];
     let mut buf = vec![0; 4096];
     loop {
-        let size = root_filesystem().lock().getdents(dir, &mut buf)?;
+        let size = root_filesystem().getdents(dir, &mut buf)?;
         if size == 0 {
             break;
         }

@@ -4,10 +4,8 @@
 //!
 //! Each mapped user page is in a VMA, so a new VMA never covers an old page.
 //!
-//! # Lock order
-//!
-//! The root file system before the address space. So [`AddressSpace::fault`]
-//! releases the address space lock while it reads a file.
+//! The lock of an address space masks interrupts, so [`AddressSpace::fault`]
+//! releases it while it reads a file.
 
 use super::frame::{Frame, UserFrames, can_grow};
 use super::vma::{FaultError, FileRefs, PagePlan, PageSource, VMA, VMAList};
@@ -193,8 +191,7 @@ impl AddressSpace {
     /// Maps the page that contains `addr`, a user address, from the VMA that
     /// covers it. Does nothing if the page is mapped already.
     ///
-    /// The caller must not hold the root file system lock or the address
-    /// space lock.
+    /// The caller must hold no lock of a file system and no spinlock.
     pub fn fault(&self, addr: usize) -> Result<(), FaultError> {
         loop {
             let Some(plan) = self.mappings.lock().fault_plan(addr)? else {
@@ -323,27 +320,16 @@ fn flush_tlb_page(page: u64) {
     let _ = page;
 }
 
-/// Fills `frame` from `source`. Takes the root file system lock for a file.
+/// Fills `frame` from `source`. Locks the file system of a file.
 fn fill(frame: &mut Frame, source: PageSource) -> Result<(), FaultError> {
     let PageSource::File { fs, inode, offset } = source else {
         return Ok(());
     };
     let data = frame.bytes_mut();
-    let mut root = root_filesystem().lock();
-    let mut bytes_read = 0;
-    while bytes_read < data.len() {
-        match root.read_direct(
-            fs,
-            inode,
-            offset + bytes_read as u64,
-            &mut data[bytes_read..],
-        ) {
-            Ok(0) => break,
-            Ok(n) => bytes_read += n,
-            Err(_) => return Err(FaultError::Io),
-        }
-    }
-    // The rest of the frame is zero: it is after the end of the file.
+    // After the end of the file, the frame stays zero.
+    root_filesystem()
+        .read_direct(fs, inode, offset, data)
+        .map_err(|_| FaultError::Io)?;
     Ok(())
 }
 

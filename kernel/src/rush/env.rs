@@ -11,7 +11,6 @@ pub static HOST_NAME: LazyLock<RwLock<String>> =
 pub fn current_dir() -> String {
     let dir = process::current().pcb.lock().cwd.dir;
     root_filesystem()
-        .lock()
         .path_of(dir)
         .unwrap_or_else(|_| "(unreachable)".into())
 }

@@ -15,9 +15,9 @@ The code of the layer is in `kernel/src/fs/fs_manager/`:
 | `resolve.rs` | Path resolution, with the resolver in `kernel/src/vfs/path.rs` |
 | `open_file.rs` | Open files and the operations on them |
 
-The `root_filesystem` sleep lock guards all of it (see
-[Kernel Locking](./kernel-locking.md)). Pipes (`kernel/src/fs/pipe.rs`) don't
-use this lock.
+The mount table and each mounted file system have their own sleep lock (see
+[Kernel Locking](./kernel-locking.md#file-systems)). A pipe
+(`kernel/src/fs/pipe.rs`) has its own spinlock.
 
 A file that is unlinked while it is open or memory-mapped stays readable until
 the last reference to it is gone.

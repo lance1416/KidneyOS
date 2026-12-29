@@ -32,7 +32,6 @@ use crate::fs::fs_manager::OpenFile;
 use crate::fs::fs_manager::RootFileSystem;
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::mem::address_space::AddressSpace;
-use crate::sync::mutex::sleep::SleepMutex;
 use crate::sync::rwlock::sleep::RwLock;
 use crate::system::SystemState;
 use crate::threading::process::{INIT_PID, Process, ProcessControlBlock, create_process_state};
@@ -93,8 +92,9 @@ pub fn start_kernel(
     println!("Finished Thread System initialization. Ready to start threading.");
 
     println!("Mounting root filesystem...");
-    let mut root = RootFileSystem::new();
-    root.mount_root(TempFS::new())
+    let root = RootFileSystem::new();
+    let cwd = root
+        .mount_root(TempFS::new())
         .expect("Couldn't mount root FS");
     println!("Root filesystem mounted");
 
@@ -105,7 +105,7 @@ pub fn start_kernel(
         fds.insert(file, false).expect("a new table has room");
     }
     let mut kernel_pcb = Some(ProcessControlBlock {
-        cwd: root.root_cwd().expect("the root is mounted"),
+        cwd,
         fds,
         address_space: Some(kernel_space.clone()),
     });
@@ -143,7 +143,7 @@ pub fn start_kernel(
         threads,
         process,
         block_manager: RwLock::new(block_manager),
-        root_filesystem: SleepMutex::new(root),
+        root_filesystem: root,
         input_buffer,
     });
     println!("initialized system");

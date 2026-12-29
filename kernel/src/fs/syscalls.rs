@@ -130,7 +130,7 @@ fn open_options(flags: i32) -> Result<OpenOptions, Errno> {
 pub fn open(path: usize, flags: i32) -> Result<usize, Errno> {
     let options = open_options(flags)?;
     let path = read_path(path, Errno::ENOENT)?;
-    let file = root_filesystem().lock().open(cwd(), &path, options)?;
+    let file = root_filesystem().open(cwd(), &path, options)?;
     install(file, flags & O_CLOEXEC != 0)
 }
 
@@ -159,9 +159,10 @@ pub fn lseek(fd: usize, offset: i64, whence: i32) -> Result<usize, Errno> {
         SEEK_END => SeekFrom::End,
         _ => return Err(Errno::EINVAL),
     };
-    let offset = with_file(fd, |file| {
-        Ok(root_filesystem().lock().lseek(file, whence, offset)?)
-    })?;
+    let offset = with_file(
+        fd,
+        |file| Ok(root_filesystem().lseek(file, whence, offset)?),
+    )?;
     usize::try_from(offset).map_err(|_| Errno::EINVAL)
 }
 
@@ -177,14 +178,14 @@ pub fn chdir(path: usize) -> Result<usize, Errno> {
     // Nothing else changes the working directory without the PCB lock: the
     // process has only this thread.
     let mut cwd = me.pcb.lock().cwd.clone();
-    root_filesystem().lock().chdir(&mut cwd, &path)?;
+    root_filesystem().chdir(&mut cwd, &path)?;
     me.pcb.lock().cwd = cwd;
     Ok(0)
 }
 
 /// Returns the size of the path, with its NUL byte.
 pub fn getcwd(buf: usize, size: usize) -> Result<usize, Errno> {
-    let mut path = root_filesystem().lock().path_of(cwd())?.into_bytes();
+    let mut path = root_filesystem().path_of(cwd())?.into_bytes();
     path.push(0);
     if size < path.len() {
         return Err(Errno::ERANGE);
@@ -195,7 +196,7 @@ pub fn getcwd(buf: usize, size: usize) -> Result<usize, Errno> {
 
 pub fn mkdir(path: usize) -> Result<usize, Errno> {
     let path = read_path(path, Errno::EINVAL)?;
-    root_filesystem().lock().mkdir(cwd(), &path)?;
+    root_filesystem().mkdir(cwd(), &path)?;
     Ok(0)
 }
 
@@ -229,7 +230,7 @@ fn stat(file: &OpenFile) -> Result<Stat, Errno> {
             ..special
         }),
         OpenFile::Regular { fs, .. } => {
-            let info = root_filesystem().lock().fstat(file)?;
+            let info = root_filesystem().fstat(file)?;
             Ok(Stat {
                 // Linux has no device 0.
                 st_dev: u64::from(*fs) + 1,
@@ -246,18 +247,18 @@ fn stat(file: &OpenFile) -> Result<Stat, Errno> {
 
 pub fn unlink(path: usize) -> Result<usize, Errno> {
     let path = read_path(path, Errno::EINVAL)?;
-    root_filesystem().lock().unlink(cwd(), &path)?;
+    root_filesystem().unlink(cwd(), &path)?;
     Ok(0)
 }
 
 pub fn rmdir(path: usize) -> Result<usize, Errno> {
     let path = read_path(path, Errno::EINVAL)?;
-    root_filesystem().lock().rmdir(cwd(), &path)?;
+    root_filesystem().rmdir(cwd(), &path)?;
     Ok(0)
 }
 
 pub fn sync() -> Result<usize, Errno> {
-    root_filesystem().lock().sync()?;
+    root_filesystem().sync()?;
     Ok(0)
 }
 
@@ -270,9 +271,7 @@ pub fn getdents64(fd: usize, output: usize, size: usize) -> Result<usize, Errno>
     // The call moves the offset of the directory.
     output.check(Access::Write)?;
     let mut data = zeroed_buffer(output.len())?;
-    let n = with_file(fd, |file| {
-        Ok(root_filesystem().lock().getdents(file, &mut data)?)
-    })?;
+    let n = with_file(fd, |file| Ok(root_filesystem().getdents(file, &mut data)?))?;
     copy_to_user(output, &data[..n])?;
     Ok(n)
 }
@@ -280,29 +279,27 @@ pub fn getdents64(fd: usize, output: usize, size: usize) -> Result<usize, Errno>
 pub fn link(source: usize, dest: usize) -> Result<usize, Errno> {
     let source = read_path(source, Errno::ENOENT)?;
     let dest = read_path(dest, Errno::EINVAL)?;
-    root_filesystem().lock().link(cwd(), &source, &dest)?;
+    root_filesystem().link(cwd(), &source, &dest)?;
     Ok(0)
 }
 
 pub fn symlink(source: usize, dest: usize) -> Result<usize, Errno> {
     let source = read_path(source, Errno::EINVAL)?;
     let dest = read_path(dest, Errno::EINVAL)?;
-    root_filesystem().lock().symlink(cwd(), &source, &dest)?;
+    root_filesystem().symlink(cwd(), &source, &dest)?;
     Ok(0)
 }
 
 pub fn rename(source: usize, dest: usize) -> Result<usize, Errno> {
     let source = read_path(source, Errno::ENOENT)?;
     let dest = read_path(dest, Errno::EINVAL)?;
-    root_filesystem().lock().rename(cwd(), &source, &dest)?;
+    root_filesystem().rename(cwd(), &source, &dest)?;
     Ok(0)
 }
 
 pub fn ftruncate(fd: usize, size: i64) -> Result<usize, Errno> {
     let size = u64::try_from(size).map_err(|_| Errno::EINVAL)?;
-    with_file(fd, |file| {
-        Ok(root_filesystem().lock().ftruncate(file, size)?)
-    })?;
+    with_file(fd, |file| Ok(root_filesystem().ftruncate(file, size)?))?;
     Ok(0)
 }
 
@@ -311,7 +308,7 @@ pub fn umount2(target: usize, flags: i32) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
     let target = read_path(target, Errno::ENOENT)?;
-    root_filesystem().lock().unmount(cwd(), &target)?;
+    root_filesystem().unmount(cwd(), &target)?;
     Ok(0)
 }
 
@@ -330,17 +327,15 @@ pub fn mount(
     let device = || block_device(&read_path(source, Errno::ENOENT)?);
     match file_system_type.as_str() {
         "tmpfs" => {
-            root_filesystem()
-                .lock()
-                .mount(cwd(), &target, TempFS::new())?;
+            root_filesystem().mount(cwd(), &target, TempFS::new())?;
         }
         "fat" => {
             let fs = FatFS::new(device()?)?;
-            root_filesystem().lock().mount(cwd(), &target, fs)?;
+            root_filesystem().mount(cwd(), &target, fs)?;
         }
         "vsfs" => {
             let fs = VSFS::new(device()?)?;
-            root_filesystem().lock().mount(cwd(), &target, fs)?;
+            root_filesystem().mount(cwd(), &target, fs)?;
         }
         _ => return Err(Errno::ENODEV),
     }
@@ -515,19 +510,16 @@ pub fn mmap(
         .ok_or(Errno::EINVAL)?;
     let placement = placement(addr, length, flags)?;
     let space = current_address_space();
+    let root = root_filesystem();
     if flags.anonymous {
         let vma = mapping_vma(VMAInfo::Anonymous, length, page_flags);
-        // MAP_FIXED can replace a file mapping. Lock order: root file
-        // system, then address space.
-        let mut root = root_filesystem().lock();
+        // MAP_FIXED can replace a file mapping.
         return space
             .mmap(placement, vma, |refs| root.update_file_refs(refs))
             .ok_or(Errno::ENOMEM);
     }
     let fd = usize::try_from(fd).map_err(|_| Errno::EBADF)?;
     with_file(fd, |file| {
-        // Lock order: root file system, then address space.
-        let mut root = root_filesystem().lock();
         let info = root.file_mapping(file, offset)?;
         let vma = mapping_vma(info, length, page_flags);
         space
@@ -541,8 +533,7 @@ pub fn mmap(
 pub fn munmap(addr: usize, length: usize) -> Result<(), Errno> {
     let range = munmap_range(addr, length)?;
     let space = current_address_space();
-    // Lock order: root file system, then address space.
-    let mut root = root_filesystem().lock();
+    let root = root_filesystem();
     space
         .unmap(range, |refs| root.update_file_refs(refs))
         .map_err(|AllocError| Errno::ENOMEM)

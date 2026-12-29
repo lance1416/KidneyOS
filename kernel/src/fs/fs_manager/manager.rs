@@ -6,7 +6,7 @@
 //! the operation.
 
 use super::dcache::{Directory, Entries};
-use super::mount::{FileSystemID, FsLocation};
+use super::mount::FileSystemID;
 use super::open_file::OpenFileId;
 use crate::vfs::{
     Error, FileHandle, FileInfo, FileSystem, INodeNum, INodeType, Path, Result, SYMLINK_MAX,
@@ -22,10 +22,6 @@ use core::num::NonZeroUsize;
 /// Names are single components. The methods that add or remove an entry return
 /// an error for a name that [`check_name`] rejects.
 pub(super) trait ManagedFileSystem: 'static + Send + Sync {
-    /// The root directory.
-    fn root(&self) -> INodeNum;
-    /// The directory this file system is mounted on, or `None` for `/`.
-    fn mount_point(&self) -> Option<FsLocation>;
     /// The file system mounted on the directory `dir`, if any.
     fn mount_point_at(&self, dir: INodeNum) -> Option<FileSystemID>;
     /// Whether nothing refers to this file system.
@@ -93,8 +89,6 @@ pub(super) trait ManagedFileSystem: 'static + Send + Sync {
 /// The manager of a file system of type `F`.
 pub(super) struct FileSystemManager<F: FileSystem> {
     fs: F,
-    /// The directory this file system is mounted on, or `None` for `/`.
-    mount_point: Option<FsLocation>,
     /// The number of references to each inode from open files, working
     /// directories and memory mappings.
     references: BTreeMap<INodeNum, NonZeroUsize>,
@@ -124,13 +118,12 @@ fn with_handle<F: FileSystem, R>(
 }
 
 impl<F: FileSystem + 'static> FileSystemManager<F> {
-    pub fn new(fs: F, mount_point: Option<FsLocation>) -> Self {
+    pub fn new(fs: F) -> Self {
         let root = fs.root();
         let mut directories = BTreeMap::new();
         directories.insert(root, Directory::new(root));
         Self {
             fs,
-            mount_point,
             references: BTreeMap::new(),
             open_files: BTreeMap::new(),
             directories,
@@ -246,14 +239,6 @@ impl<F: FileSystem + 'static> FileSystemManager<F> {
 }
 
 impl<F: 'static + FileSystem> ManagedFileSystem for FileSystemManager<F> {
-    fn root(&self) -> INodeNum {
-        self.fs.root()
-    }
-
-    fn mount_point(&self) -> Option<FsLocation> {
-        self.mount_point
-    }
-
     fn mount_point_at(&self, dir: INodeNum) -> Option<FileSystemID> {
         self.directories.get(&dir)?.mount
     }
@@ -460,9 +445,13 @@ impl<F: 'static + FileSystem> ManagedFileSystem for FileSystemManager<F> {
         self.check_new_entry(parent, name)?;
         let references = &self.references;
         let r#type = with_handle(&mut self.fs, references, source, |fs, source| {
-            let r#type = fs.stat(source)?.r#type;
+            let info = fs.stat(source)?;
+            if info.nlink == 0 {
+                // Another thread removed the last link.
+                return Err(Error::NotFound);
+            }
             with_handle(fs, references, parent, |fs, dir| fs.link(source, dir, name))?;
-            Ok(r#type)
+            Ok(info.r#type)
         })?;
         if let Some(entries) = self.cached_entries(parent) {
             entries.add(source, r#type, name);

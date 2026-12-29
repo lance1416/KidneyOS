@@ -12,14 +12,15 @@ use zerocopy::IntoBytes;
 /// A root file system with a TempFS at `/`, and its root (the working
 /// directory of the tests).
 fn setup() -> (RootFileSystem, FsLocation) {
-    let mut root = RootFileSystem::new();
-    root.mount_root(TempFS::new()).unwrap();
+    let root = RootFileSystem::new();
+    let wd = root.mount_root(TempFS::new()).unwrap();
+    root.release_cwd(wd);
     let cwd = root.get_root().unwrap();
     (root, cwd)
 }
 
 /// Creates the file `path` with `contents`, and returns it open.
-fn create(root: &mut RootFileSystem, path: &str, mut contents: &[u8]) -> OpenFile {
+fn create(root: &RootFileSystem, path: &str, mut contents: &[u8]) -> OpenFile {
     let cwd = root.get_root().unwrap();
     let file = root.open(cwd, path, OpenOptions::CREATE).unwrap();
     while !contents.is_empty() {
@@ -31,13 +32,13 @@ fn create(root: &mut RootFileSystem, path: &str, mut contents: &[u8]) -> OpenFil
 }
 
 /// Creates the file `path` with `contents`, and closes it.
-fn make_file(root: &mut RootFileSystem, path: &str, contents: &[u8]) {
+fn make_file(root: &RootFileSystem, path: &str, contents: &[u8]) {
     let file = create(root, path, contents);
     root.close(file).unwrap();
 }
 
 /// The contents of the file `path`.
-fn contents(root: &mut RootFileSystem, cwd: FsLocation, path: &str) -> Result<Vec<u8>> {
+fn contents(root: &RootFileSystem, cwd: FsLocation, path: &str) -> Result<Vec<u8>> {
     let file = root.open(cwd, path, OpenOptions::READ)?;
     let mut data = vec![0; 64];
     let n = root.read(&file, &mut data);
@@ -65,7 +66,7 @@ fn parse_dirents(bytes: &[u8]) -> Vec<(String, Dirent64)> {
 }
 
 /// The names in the directory `path` without `.` and `..`, sorted.
-fn list(root: &mut RootFileSystem, cwd: FsLocation, path: &str) -> Vec<String> {
+fn list(root: &RootFileSystem, cwd: FsLocation, path: &str) -> Vec<String> {
     let dir = root.open(cwd, path, OpenOptions::READ).unwrap();
     let mut buffer = vec![0u64; 512];
     let n = root.getdents(&dir, buffer.as_mut_bytes()).unwrap();
@@ -86,35 +87,35 @@ fn errno<T: core::fmt::Debug>(result: Result<T>) -> Errno {
 
 #[test]
 fn one_file_system() {
-    let (mut root, cwd) = setup();
-    let file = create(&mut root, "/foo", b"test data");
+    let (root, cwd) = setup();
+    let file = create(&root, "/foo", b"test data");
     root.close(file).unwrap();
-    assert_eq!(contents(&mut root, cwd, "/foo").unwrap(), b"test data");
+    assert_eq!(contents(&root, cwd, "/foo").unwrap(), b"test data");
 }
 
 #[test]
 fn several_file_systems() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     root.mkdir(cwd, "/2").unwrap();
     root.mount(cwd, "/2", TempFS::new()).unwrap();
     root.mkdir(cwd, "/2/3").unwrap();
     root.mount(cwd, "/2/3", TempFS::new()).unwrap();
     for (path, dir) in [("/foo", "/"), ("/2/foo", "/2"), ("/2/3/foo", "/2/3")] {
-        let file = create(&mut root, path, b"test data");
+        let file = create(&root, path, b"test data");
         // A file system with an open file can't be unmounted.
         assert_eq!(root.unmount(cwd, dir), Err(Error::FileSystemInUse));
         root.close(file).unwrap();
-        assert_eq!(contents(&mut root, cwd, path).unwrap(), b"test data");
+        assert_eq!(contents(&root, cwd, path).unwrap(), b"test data");
     }
     assert_eq!(root.unmount(cwd, "/2"), Err(Error::FileSystemInUse));
     root.unmount(cwd, "/2/3").unwrap();
     root.unmount(cwd, "/2").unwrap();
-    assert_eq!(list(&mut root, cwd, "/2"), Vec::<String>::new());
+    assert_eq!(list(&root, cwd, "/2"), Vec::<String>::new());
 }
 
 #[test]
 fn unmount_needs_the_mount_point() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     root.mkdir(cwd, "/m").unwrap();
     root.mount(cwd, "/m", TempFS::new()).unwrap();
     root.mkdir(cwd, "/m/sub").unwrap();
@@ -130,10 +131,10 @@ fn unmount_needs_the_mount_point() {
 
 #[test]
 fn mount_needs_an_empty_directory() {
-    let (mut root, cwd) = setup();
-    make_file(&mut root, "/file", b"");
+    let (root, cwd) = setup();
+    make_file(&root, "/file", b"");
     root.mkdir(cwd, "/full").unwrap();
-    make_file(&mut root, "/full/x", b"");
+    make_file(&root, "/full/x", b"");
     assert_eq!(
         errno(root.mount(cwd, "/file", TempFS::new())),
         Errno::ENOTDIR
@@ -147,26 +148,20 @@ fn mount_needs_an_empty_directory() {
 
 #[test]
 fn dot_dot_crosses_mount_points() {
-    let (mut root, cwd) = setup();
-    make_file(&mut root, "/top", b"top");
+    let (root, cwd) = setup();
+    make_file(&root, "/top", b"top");
     root.mkdir(cwd, "/m").unwrap();
     root.mount(cwd, "/m", TempFS::new()).unwrap();
     root.mkdir(cwd, "/m/sub").unwrap();
-    make_file(&mut root, "/m/sub/inner", b"inner");
-    assert_eq!(
-        contents(&mut root, cwd, "/m/sub/../../top").unwrap(),
-        b"top"
-    );
-    assert_eq!(
-        contents(&mut root, cwd, "/m/../m/sub/inner").unwrap(),
-        b"inner"
-    );
+    make_file(&root, "/m/sub/inner", b"inner");
+    assert_eq!(contents(&root, cwd, "/m/sub/../../top").unwrap(), b"top");
+    assert_eq!(contents(&root, cwd, "/m/../m/sub/inner").unwrap(), b"inner");
     // `..` of `/` is `/`.
-    assert_eq!(contents(&mut root, cwd, "/../../top").unwrap(), b"top");
+    assert_eq!(contents(&root, cwd, "/../../top").unwrap(), b"top");
     // From a working directory in the mounted file system.
     let mut wd = root.root_cwd().unwrap();
     root.chdir(&mut wd, "/m/sub").unwrap();
-    assert_eq!(contents(&mut root, wd.dir, "../../top").unwrap(), b"top");
+    assert_eq!(contents(&root, wd.dir, "../../top").unwrap(), b"top");
     root.chdir(&mut wd, "../..").unwrap();
     assert_eq!(root.path_of(wd.dir).unwrap(), "/");
     assert_eq!(wd.dir, cwd);
@@ -175,7 +170,7 @@ fn dot_dot_crosses_mount_points() {
 
 #[test]
 fn symlink_loop_is_eloop() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     root.symlink(cwd, "/b", "/a").unwrap();
     root.symlink(cwd, "/a", "/b").unwrap();
     root.symlink(cwd, "self", "/self").unwrap();
@@ -191,13 +186,13 @@ fn symlink_loop_is_eloop() {
         Errno::ELOOP
     );
     // A chain within the limit works.
-    make_file(&mut root, "/target", b"end");
+    make_file(&root, "/target", b"end");
     root.symlink(cwd, "/target", "/l0").unwrap();
     for i in 1..40 {
         root.symlink(cwd, &format!("/l{}", i - 1), &format!("/l{i}"))
             .unwrap();
     }
-    assert_eq!(contents(&mut root, cwd, "/l39").unwrap(), b"end");
+    assert_eq!(contents(&root, cwd, "/l39").unwrap(), b"end");
     root.symlink(cwd, "/l39", "/l40").unwrap();
     assert_eq!(
         errno(root.open(cwd, "/l40", OpenOptions::READ)),
@@ -207,8 +202,8 @@ fn symlink_loop_is_eloop() {
 
 #[test]
 fn unlink() {
-    let (mut root, cwd) = setup();
-    let file = create(&mut root, "/file", b"");
+    let (root, cwd) = setup();
+    let file = create(&root, "/file", b"");
     root.unlink(cwd, "/file").unwrap();
     // An open file can still be written...
     root.write(&file, b"hello").unwrap();
@@ -223,10 +218,10 @@ fn unlink() {
 
 #[test]
 fn failed_unlink_and_rmdir_keep_the_entry() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     root.mkdir(cwd, "/dir").unwrap();
-    make_file(&mut root, "/dir/file", b"data");
-    make_file(&mut root, "/file", b"");
+    make_file(&root, "/dir/file", b"data");
+    make_file(&root, "/file", b"");
     assert_eq!(errno(root.unlink(cwd, "/dir")), Errno::EISDIR);
     assert_eq!(errno(root.unlink(cwd, "/dir/")), Errno::EISDIR);
     assert_eq!(errno(root.unlink(cwd, "/file/")), Errno::ENOTDIR);
@@ -237,12 +232,12 @@ fn failed_unlink_and_rmdir_keep_the_entry() {
     assert_eq!(errno(root.rmdir(cwd, "/")), Errno::EBUSY);
     assert_eq!(errno(root.rmdir(cwd, "/dir/.")), Errno::EINVAL);
     assert_eq!(errno(root.rmdir(cwd, "/dir/..")), Errno::ENOTEMPTY);
-    assert_eq!(list(&mut root, cwd, "/"), ["dir", "file"]);
-    assert_eq!(list(&mut root, cwd, "/dir"), ["file"]);
-    assert_eq!(contents(&mut root, cwd, "/dir/file").unwrap(), b"data");
+    assert_eq!(list(&root, cwd, "/"), ["dir", "file"]);
+    assert_eq!(list(&root, cwd, "/dir"), ["file"]);
+    assert_eq!(contents(&root, cwd, "/dir/file").unwrap(), b"data");
     root.unlink(cwd, "/dir/file").unwrap();
     root.rmdir(cwd, "/dir/").unwrap();
-    assert_eq!(list(&mut root, cwd, "/"), ["file"]);
+    assert_eq!(list(&root, cwd, "/"), ["file"]);
     assert_eq!(
         errno(root.open(cwd, "/dir", OpenOptions::READ)),
         Errno::ENOENT
@@ -251,10 +246,10 @@ fn failed_unlink_and_rmdir_keep_the_entry() {
 
 #[test]
 fn link_and_symlink() {
-    let (mut root, cwd) = setup();
-    let file = create(&mut root, "/file", b"hello");
+    let (root, cwd) = setup();
+    let file = create(&root, "/file", b"hello");
     for method in [RootFileSystem::link, RootFileSystem::symlink] {
-        method(&mut root, cwd, "/file", "/file2").unwrap();
+        method(&root, cwd, "/file", "/file2").unwrap();
         let file2 = root.open(cwd, "/file2", OpenOptions::READ).unwrap();
         let info1 = root.fstat(&file).unwrap();
         let info2 = root.fstat(&file2).unwrap();
@@ -271,13 +266,13 @@ fn link_and_symlink() {
     assert_eq!(errno(root.link(cwd, "/file", "/mount/file")), Errno::EXDEV);
     // ...but symbolic links are fine.
     root.symlink(cwd, "/file", "/mount/file").unwrap();
-    assert_eq!(contents(&mut root, cwd, "/mount/file").unwrap(), b"hello");
+    assert_eq!(contents(&root, cwd, "/mount/file").unwrap(), b"hello");
 }
 
 #[test]
 fn link_does_not_follow_the_last_symlink() {
-    let (mut root, cwd) = setup();
-    make_file(&mut root, "/file", b"x");
+    let (root, cwd) = setup();
+    make_file(&root, "/file", b"x");
     root.symlink(cwd, "/file", "/sym").unwrap();
     root.link(cwd, "/sym", "/hard").unwrap();
     root.unlink(cwd, "/file").unwrap();
@@ -290,24 +285,24 @@ fn link_does_not_follow_the_last_symlink() {
 
 #[test]
 fn link_of_a_directory_is_eperm() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     root.mkdir(cwd, "/dir").unwrap();
     root.mkdir(cwd, "/m").unwrap();
     root.mount(cwd, "/m", TempFS::new()).unwrap();
     assert_eq!(errno(root.link(cwd, "/dir", "/dir2")), Errno::EPERM);
     assert_eq!(errno(root.link(cwd, "/", "/root2")), Errno::EPERM);
     assert_eq!(errno(root.link(cwd, "/m", "/m2")), Errno::EPERM);
-    assert_eq!(list(&mut root, cwd, "/"), ["dir", "m"]);
+    assert_eq!(list(&root, cwd, "/"), ["dir", "m"]);
 }
 
 #[test]
 fn rename() {
-    let (mut root, cwd) = setup();
-    let file = create(&mut root, "/file", b"hello");
+    let (root, cwd) = setup();
+    let file = create(&root, "/file", b"hello");
     root.rename(cwd, "/file", "/file2").unwrap();
     root.close(file).unwrap();
-    assert_eq!(contents(&mut root, cwd, "/file2").unwrap(), b"hello");
-    assert_eq!(list(&mut root, cwd, "/"), ["file2"]);
+    assert_eq!(contents(&root, cwd, "/file2").unwrap(), b"hello");
+    assert_eq!(list(&root, cwd, "/"), ["file2"]);
     // Onto itself: nothing happens.
     root.rename(cwd, "/file2", "/file2").unwrap();
     assert_eq!(errno(root.rename(cwd, "/missing", "/x")), Errno::ENOENT);
@@ -315,18 +310,18 @@ fn rename() {
     for (source, dest) in [("/", "/x"), ("/file2", "/."), ("/file2", "/")] {
         assert_eq!(errno(root.rename(cwd, source, dest)), Errno::EBUSY);
     }
-    assert_eq!(list(&mut root, cwd, "/"), ["file2"]);
+    assert_eq!(list(&root, cwd, "/"), ["file2"]);
 }
 
 #[test]
 fn rename_replaces_a_file() {
-    let (mut root, cwd) = setup();
-    make_file(&mut root, "/new", b"new");
-    let old = create(&mut root, "/old", b"old");
+    let (root, cwd) = setup();
+    make_file(&root, "/new", b"new");
+    let old = create(&root, "/old", b"old");
     let (fs, inode) = root.inode_of(&old).unwrap();
     root.rename(cwd, "/new", "/old").unwrap();
-    assert_eq!(list(&mut root, cwd, "/"), ["old"]);
-    assert_eq!(contents(&mut root, cwd, "/old").unwrap(), b"new");
+    assert_eq!(list(&root, cwd, "/"), ["old"]);
+    assert_eq!(contents(&root, cwd, "/old").unwrap(), b"new");
     // The replaced file is freed when it is closed.
     assert_eq!(root.read_direct(fs, inode, 0, &mut [0; 3]), Ok(3));
     root.close(old).unwrap();
@@ -337,24 +332,24 @@ fn rename_replaces_a_file() {
     // Two names of one file: nothing happens.
     root.link(cwd, "/old", "/link").unwrap();
     root.rename(cwd, "/old", "/link").unwrap();
-    assert_eq!(list(&mut root, cwd, "/"), ["link", "old"]);
+    assert_eq!(list(&root, cwd, "/"), ["link", "old"]);
 }
 
 #[test]
 fn rename_moves_a_directory() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     for dir in ["/a", "/a/dir", "/a/dir/sub", "/b", "/b/empty"] {
         root.mkdir(cwd, dir).unwrap();
     }
-    make_file(&mut root, "/a/dir/file", b"x");
+    make_file(&root, "/a/dir/file", b"x");
     let mut wd = root.root_cwd().unwrap();
     root.chdir(&mut wd, "/a/dir/sub").unwrap();
     // The new parent and the paths follow the move.
     root.rename(cwd, "/a/dir/", "/b/empty").unwrap();
     assert_eq!(root.path_of(wd.dir).unwrap(), "/b/empty/sub");
-    assert_eq!(contents(&mut root, wd.dir, "../file").unwrap(), b"x");
-    assert_eq!(list(&mut root, wd.dir, "../.."), ["empty"]);
-    assert_eq!(list(&mut root, cwd, "/a"), Vec::<String>::new());
+    assert_eq!(contents(&root, wd.dir, "../file").unwrap(), b"x");
+    assert_eq!(list(&root, wd.dir, "../.."), ["empty"]);
+    assert_eq!(list(&root, cwd, "/a"), Vec::<String>::new());
     root.release_cwd(wd);
 
     // Not into itself, and only onto an empty directory.
@@ -362,10 +357,10 @@ fn rename_moves_a_directory() {
         assert_eq!(errno(root.rename(cwd, "/b", dest)), Errno::EINVAL);
     }
     assert_eq!(errno(root.rename(cwd, "/a", "/b")), Errno::ENOTEMPTY);
-    make_file(&mut root, "/file", b"");
+    make_file(&root, "/file", b"");
     assert_eq!(errno(root.rename(cwd, "/a", "/file")), Errno::ENOTDIR);
     assert_eq!(errno(root.rename(cwd, "/file", "/a")), Errno::EISDIR);
-    assert_eq!(list(&mut root, cwd, "/"), ["a", "b", "file"]);
+    assert_eq!(list(&root, cwd, "/"), ["a", "b", "file"]);
     // Not a mount point.
     root.mount(cwd, "/a", TempFS::new()).unwrap();
     assert_eq!(errno(root.rename(cwd, "/a", "/c")), Errno::EBUSY);
@@ -401,24 +396,25 @@ impl SimpleFileSystem for NoRename {
 
 #[test]
 fn rename_without_support_of_the_file_system() {
-    let mut root = RootFileSystem::new();
-    root.mount_root(NoRename(TempFS::new())).unwrap();
+    let root = RootFileSystem::new();
+    let wd = root.mount_root(NoRename(TempFS::new())).unwrap();
+    root.release_cwd(wd);
     let cwd = root.get_root().unwrap();
     for file in ["/a", "/b"] {
-        make_file(&mut root, file, b"");
+        make_file(&root, file, b"");
     }
     root.mkdir(cwd, "/dir").unwrap();
     root.rename(cwd, "/a", "/dir/c").unwrap();
-    assert_eq!(list(&mut root, cwd, "/dir"), ["c"]);
+    assert_eq!(list(&root, cwd, "/dir"), ["c"]);
     assert_eq!(errno(root.rename(cwd, "/b", "/dir/c")), Errno::EPERM);
     assert_eq!(errno(root.rename(cwd, "/dir", "/dir2")), Errno::EPERM);
-    assert_eq!(list(&mut root, cwd, "/"), ["b", "dir"]);
+    assert_eq!(list(&root, cwd, "/"), ["b", "dir"]);
 }
 
 #[test]
 fn regular_file_as_a_parent_is_enotdir() {
-    let (mut root, cwd) = setup();
-    make_file(&mut root, "/file", b"");
+    let (root, cwd) = setup();
+    make_file(&root, "/file", b"");
     assert_eq!(errno(root.mkdir(cwd, "/file/dir")), Errno::ENOTDIR);
     assert_eq!(
         errno(root.open(cwd, "/file/new", OpenOptions::CREATE)),
@@ -440,7 +436,7 @@ fn regular_file_as_a_parent_is_enotdir() {
 
 #[test]
 fn bad_symlinks() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     assert_eq!(errno(root.symlink(cwd, "", "/link")), Errno::ENOENT);
     let long = "x".repeat(crate::vfs::SYMLINK_MAX + 1);
     assert_eq!(
@@ -456,19 +452,19 @@ fn bad_symlinks() {
         errno(root.open(cwd, "/link", OpenOptions::READ)),
         Errno::ENOENT
     );
-    assert_eq!(list(&mut root, cwd, "/"), ["link"]);
+    assert_eq!(list(&root, cwd, "/"), ["link"]);
 }
 
 #[test]
 fn open_create_makes_the_target_of_a_symlink() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     root.mkdir(cwd, "/dir").unwrap();
     // Relative to the directory of the link.
     root.symlink(cwd, "target", "/dir/link").unwrap();
     root.symlink(cwd, "/dir/link", "/link").unwrap();
-    make_file(&mut root, "/link", b"x");
-    assert_eq!(list(&mut root, cwd, "/dir"), ["link", "target"]);
-    assert_eq!(contents(&mut root, cwd, "/dir/target").unwrap(), b"x");
+    make_file(&root, "/link", b"x");
+    assert_eq!(list(&root, cwd, "/dir"), ["link", "target"]);
+    assert_eq!(contents(&root, cwd, "/dir/target").unwrap(), b"x");
     // `O_EXCL` doesn't follow it.
     root.symlink(cwd, "missing", "/new").unwrap();
     let exclusive = OpenOptions {
@@ -482,8 +478,8 @@ fn open_create_makes_the_target_of_a_symlink() {
 
 #[test]
 fn open_checks_the_access() {
-    let (mut root, cwd) = setup();
-    make_file(&mut root, "/file", b"hello");
+    let (root, cwd) = setup();
+    make_file(&root, "/file", b"hello");
     let read = root.open(cwd, "/file", OpenOptions::READ).unwrap();
     assert_eq!(errno(root.write(&read, b"x")), Errno::EBADF);
     assert_eq!(errno(root.ftruncate(&read, 0)), Errno::EINVAL);
@@ -506,7 +502,7 @@ fn open_checks_the_access() {
     assert_eq!(root.write(&append, b"ld"), Ok(2));
     assert_eq!(root.lseek(&append, SeekFrom::Current, 0), Ok(11));
     root.close(append).unwrap();
-    assert_eq!(contents(&mut root, cwd, "/file").unwrap(), b"hello world");
+    assert_eq!(contents(&root, cwd, "/file").unwrap(), b"hello world");
 
     let truncated = root.open(cwd, "/file", write_only(false, true)).unwrap();
     assert_eq!(root.fstat(&truncated).unwrap().size, 0);
@@ -526,7 +522,7 @@ fn open_checks_the_access() {
 
 #[test]
 fn open_create_of_a_directory_is_eisdir() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     root.mkdir(cwd, "/dir").unwrap();
     assert_eq!(
         errno(root.open(cwd, "/dir", OpenOptions::CREATE)),
@@ -554,14 +550,14 @@ fn open_create_of_a_directory_is_eisdir() {
     assert_eq!(errno(root.read(&dir, &mut [0; 4])), Errno::EISDIR);
     assert_eq!(errno(root.ftruncate(&dir, 0)), Errno::EINVAL);
     root.close(dir).unwrap();
-    assert_eq!(list(&mut root, cwd, "/"), ["dir"]);
+    assert_eq!(list(&root, cwd, "/"), ["dir"]);
 }
 
 #[test]
 fn mkdir_of_an_existing_name_is_eexist() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     root.mkdir(cwd, "/dir").unwrap();
-    make_file(&mut root, "/file", b"");
+    make_file(&root, "/file", b"");
     for path in ["/", "/dir", "/dir/", "/dir/.", "/dir/..", "/file"] {
         assert_eq!(errno(root.mkdir(cwd, path)), Errno::EEXIST, "{path}");
     }
@@ -571,7 +567,7 @@ fn mkdir_of_an_existing_name_is_eexist() {
 
 #[test]
 fn chdir_errors_keep_the_working_directory() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     root.mkdir(cwd, "/dir").unwrap();
     let mut wd = root.root_cwd().unwrap();
     root.chdir(&mut wd, "/dir").unwrap();
@@ -593,7 +589,7 @@ fn chdir_errors_keep_the_working_directory() {
 
 #[test]
 fn working_directory_path_has_no_links() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     root.mkdir(cwd, "/a").unwrap();
     root.mkdir(cwd, "/a/m").unwrap();
     root.mount(cwd, "/a/m", TempFS::new()).unwrap();
@@ -616,7 +612,7 @@ fn working_directory_path_has_no_links() {
 
 #[test]
 fn removed_working_directory() {
-    let (mut root, cwd) = setup();
+    let (root, cwd) = setup();
     root.mkdir(cwd, "/dir").unwrap();
     let mut wd = root.root_cwd().unwrap();
     root.chdir(&mut wd, "/dir").unwrap();
@@ -638,16 +634,16 @@ fn removed_working_directory() {
     // A new directory may get the old inode number: it is a new, empty
     // directory.
     root.mkdir(cwd, "/dir").unwrap();
-    make_file(&mut root, "/dir/file", b"x");
-    assert_eq!(list(&mut root, cwd, "/dir"), ["file"]);
+    make_file(&root, "/dir/file", b"x");
+    assert_eq!(list(&root, cwd, "/dir"), ["file"]);
     root.release_cwd(wd);
 }
 
 #[test]
 fn dirents() {
-    let (mut root, cwd) = setup();
-    make_file(&mut root, "/file", b"test");
-    make_file(&mut root, "/file2", b"test");
+    let (root, cwd) = setup();
+    make_file(&root, "/file", b"test");
+    make_file(&root, "/file2", b"test");
     root.mkdir(cwd, "/dir").unwrap();
     let mut dirents = vec![0u64; 1024];
     let dir = root.open(cwd, "/", OpenOptions::READ).unwrap();
@@ -694,8 +690,8 @@ fn dirents() {
 
 #[test]
 fn dirents_small_buffer() {
-    let (mut root, cwd) = setup();
-    make_file(&mut root, "/a", b"");
+    let (root, cwd) = setup();
+    make_file(&root, "/a", b"");
     let dir = root.open(cwd, "/", OpenOptions::READ).unwrap();
     // `.`, `..` and `a` have records of the same size.
     let reclen = size_of::<Dirent64>();
@@ -717,8 +713,8 @@ fn dirents_small_buffer() {
 
 #[test]
 fn ftruncate() {
-    let (mut root, cwd) = setup();
-    let file = create(&mut root, "/file", b"test");
+    let (root, cwd) = setup();
+    let file = create(&root, "/file", b"test");
     root.ftruncate(&file, 2).unwrap();
     // The offset stays, and an empty write past the end changes nothing.
     assert_eq!(root.lseek(&file, SeekFrom::Current, 0), Ok(4));
@@ -728,7 +724,7 @@ fn ftruncate() {
     assert_eq!(root.fstat(&file).unwrap().size, 10);
     root.close(file).unwrap();
     assert_eq!(
-        contents(&mut root, cwd, "/file").unwrap(),
+        contents(&root, cwd, "/file").unwrap(),
         b"te\0\0\0\0\0\0\0\0"
     );
     assert_eq!(errno(root.ftruncate(&OpenFile::Console, 0)), Errno::EINVAL);
@@ -736,7 +732,7 @@ fn ftruncate() {
 
 #[test]
 fn special_files_have_no_inode() {
-    let (mut root, _) = setup();
+    let (root, _) = setup();
     // (Not a pipe: its lock can't run on the host.)
     let file = &OpenFile::Console;
     assert_eq!(errno(root.inode_of(file)), Errno::EINVAL);
@@ -746,8 +742,8 @@ fn special_files_have_no_inode() {
 
 #[test]
 fn unlinked_file_is_freed_when_closed() {
-    let (mut root, cwd) = setup();
-    let file = create(&mut root, "/file", b"data");
+    let (root, cwd) = setup();
+    let file = create(&root, "/file", b"data");
     let (fs, inode) = root.inode_of(&file).unwrap();
     root.unlink(cwd, "/file").unwrap();
     // Still open: still readable.
@@ -762,7 +758,78 @@ fn unlinked_file_is_freed_when_closed() {
 #[test]
 #[should_panic = "dropped without fs::put_file"]
 fn dropped_regular_file_is_a_bug() {
-    let (mut root, _) = setup();
-    let file = create(&mut root, "/file", b"");
+    let (root, _) = setup();
+    let file = create(&root, "/file", b"");
     drop(file);
+}
+
+/// Threads that work on two file systems at once, in both orders, don't deadlock
+/// and leave no reference behind.
+#[test]
+fn threads_use_several_file_systems() {
+    const ROUNDS: usize = 200;
+    let (root, cwd) = setup();
+    for dir in ["/a", "/b", "/c"] {
+        root.mkdir(cwd, dir).unwrap();
+    }
+    root.mount(cwd, "/a", TempFS::new()).unwrap();
+    root.mount(cwd, "/b", TempFS::new()).unwrap();
+    std::thread::scope(|scope| {
+        let root = &root;
+        for (dir, other) in [("/a", "/b"), ("/b", "/a")] {
+            // Paths that go through both file systems, in opposite orders.
+            scope.spawn(move || {
+                let path = format!("{other}/..{dir}/file");
+                let moved = format!("{other}/..{dir}/moved");
+                for _ in 0..ROUNDS {
+                    make_file(root, &path, b"data");
+                    root.rename(cwd, &path, &moved).unwrap();
+                    assert_eq!(contents(root, cwd, &moved).unwrap(), b"data");
+                    let result = root.rename(cwd, &moved, &format!("{other}/file"));
+                    assert_eq!(errno(result), Errno::EXDEV);
+                    root.unlink(cwd, &moved).unwrap();
+                }
+            });
+        }
+        scope.spawn(move || {
+            for _ in 0..ROUNDS {
+                root.mount(cwd, "/c", TempFS::new()).unwrap();
+                root.unmount(cwd, "/c").unwrap();
+                root.sync().unwrap();
+            }
+        });
+    });
+    root.unmount(cwd, "/a").unwrap();
+    root.unmount(cwd, "/b").unwrap();
+}
+
+/// Threads that create the same file with `O_CREAT` all open it, and a removed
+/// file gets no new link.
+#[test]
+fn threads_create_and_remove_the_same_file() {
+    let (root, cwd) = setup();
+    root.mkdir(cwd, "/m").unwrap();
+    root.mount(cwd, "/m", TempFS::new()).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..200 {
+                    let file = root.open(cwd, "/m/../m/file", OpenOptions::CREATE).unwrap();
+                    root.close(file).unwrap();
+                    for result in [
+                        root.link(cwd, "/m/file", "/m/../m/link"),
+                        root.unlink(cwd, "/m/file"),
+                        root.unlink(cwd, "/m/link"),
+                    ] {
+                        assert!(matches!(
+                            result,
+                            Ok(()) | Err(Error::NotFound | Error::Exists)
+                        ));
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(list(&root, cwd, "/m"), Vec::<String>::new());
+    root.unmount(cwd, "/m").unwrap();
 }

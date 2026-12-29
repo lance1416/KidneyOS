@@ -59,12 +59,12 @@ kernel_test! {
     /// The prompt shows the working directory.
     fn prompt_after_cd() {
         let fs = crate::system::root_filesystem();
-        let root = fs.lock().get_root().expect("the root is mounted");
-        fs.lock().mkdir(root, "/rush_prompt").expect("the directory is new");
+        let root = fs.get_root().expect("the root is mounted");
+        fs.mkdir(root, "/rush_prompt").expect("the directory is new");
         parse_input("cd /rush_prompt");
         assert_eq!(prompt(false), "kidney:/rush_prompt$ ");
         parse_input("cd");
         assert_eq!(prompt(false), "kidney:/$ ");
-        fs.lock().rmdir(root, "/rush_prompt").expect("the directory is empty");
+        fs.rmdir(root, "/rush_prompt").expect("the directory is empty");
     }
 }

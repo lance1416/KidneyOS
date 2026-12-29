@@ -39,19 +39,18 @@ kernel_test! {
 
         let contents: Vec<u8> = (0..=u8::MAX).cycle().take(10_000).collect();
         let fs = root_filesystem();
-        let root = fs.lock().get_root().expect("the root is mounted");
+        let root = fs.get_root().expect("the root is mounted");
         let file = fs
-            .lock()
             .open(root, "/rush_cat", OpenOptions::CREATE)
             .expect("the file is new");
         assert_eq!(fs::write(&file, &contents), Ok(contents.len()));
-        fs.lock().close(file).expect("the file is open");
+        fs.close(file).expect("the file is open");
 
         let mut output = vec![];
         read("/rush_cat", |part| output.extend_from_slice(part)).expect("the file exists");
         assert!(output == contents);
         assert_eq!(read("/", |_| {}), Err(Error::IsDirectory));
-        fs.lock().unlink(root, "/rush_cat").expect("the file exists");
+        fs.unlink(root, "/rush_cat").expect("the file exists");
         assert_eq!(read("/rush_cat", |_| {}), Err(Error::NotFound));
     }
 }

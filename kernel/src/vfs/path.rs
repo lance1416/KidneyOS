@@ -26,7 +26,7 @@ pub trait Namespace {
     /// system.
     fn mount_point(&self, fs: Self::FsId) -> Option<Location<Self::FsId>>;
     /// The file system mounted on the directory `dir` of `fs`, if any.
-    fn mounted_at(&self, fs: Self::FsId, dir: INodeNum) -> Option<Self::FsId>;
+    fn mounted_at(&mut self, fs: Self::FsId, dir: INodeNum) -> Option<Self::FsId>;
     /// The inode of the entry `name` in the directory `dir` of `fs`.
     ///
     /// `name` is a single component, and not `.`. It is not `..` if `dir` is the
@@ -260,7 +260,7 @@ mod tests {
         fn mount_point(&self, fs: usize) -> Option<Location<usize>> {
             self.fss[fs].mount_point
         }
-        fn mounted_at(&self, fs: usize, dir: INodeNum) -> Option<usize> {
+        fn mounted_at(&mut self, fs: usize, dir: INodeNum) -> Option<usize> {
             self.fss[fs].mounts.get(&dir).copied()
         }
         fn lookup(&mut self, fs: usize, dir: INodeNum, name: &Path) -> Result<INodeNum> {

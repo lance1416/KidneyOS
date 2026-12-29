@@ -86,7 +86,6 @@ pub fn thread_system_start(
         let image = load_program(elf, name, &ProgramArgs::from_name(name))
             .expect("Failed to load the initial program.");
         let cwd = root_filesystem()
-            .lock()
             .root_cwd()
             .expect("root filesystem is mounted");
         let mut fds = FdTable::new();

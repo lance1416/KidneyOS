@@ -85,7 +85,7 @@ Take locks in this order. Never take a lock that is above one you hold.
 
 | Order | Lock | Kind |
 | --- | --- | --- |
-| 1 | `root_filesystem`, or the unread input of the terminal (never both) | `SleepMutex` |
+| 1 | The mount table and then one mounted file system, or the unread input of the terminal (never both) | `RwLock`, `SleepMutex` |
 | 2 | The block manager, and then an ATA channel | `RwLock`, `SleepMutex` |
 | 3 | A process's `ProcessControlBlock` (`Process::pcb`) | `Mutex` |
 | 4 | The waiters of a `WaitQueue`, or the timer's `SLEEPERS` (never both) | `SpinLockIrq` |
@@ -102,16 +102,32 @@ The kernel drops this output if the port is absent, or stuck for about 0.1 s.
 
 While you hold a lock of rows 6 to 8, take only the locks of rows 9 and 10.
 
+## File systems
+
+`RootFileSystem` (`fs/fs_manager/`) has a lock for the mount table and one for
+each mounted file system. A thread that waits for one disk doesn't stop work on
+the other file systems.
+
+- An operation on a path holds the mount table for reading until it ends. Only
+  `mount` and `umount2` take it for writing.
+- An operation on an open file locks only its file system. The open file is a
+  reference, so the file system can't be unmounted.
+- No thread holds the locks of two file systems. A path that goes from one to
+  another (`Walk` in `resolve.rs`) unlocks the first before it locks the
+  second.
+- After the unlock, another thread can remove an inode. An operation on two
+  paths holds a reference to the first inode while it resolves the second path.
+
 ## Rules for processes and files
 
 - Don't do I/O, take a sleep lock or copy user memory while you hold the PCB
   lock. Clone what you need (for example the `Arc<OpenFile>`), release the
   lock, and then do the work.
-- Don't touch user memory while you hold the `root_filesystem`, PCB,
+- Don't touch user memory while you hold a file system, PCB,
   `running_thread` or address space lock. The access can cause a page fault,
   which takes these locks.
 - Drop the last `Arc<OpenFile>` of a regular file only with no lock held,
-  because closing it takes the `root_filesystem` lock.
+  because closing it locks its file system.
 - Release the lock of the pipe or of the process tree before you wake the
   threads that wait for a change to it.
 - End a process only from its own thread, with no lock held. The thread never
@@ -124,14 +140,13 @@ While you hold a lock of rows 6 to 8, take only the locks of rows 9 and 10.
 1. It locks the address space, copies what it needs to know about the page,
    and releases the lock.
 2. It allocates and fills a frame. For a memory-mapped file, it holds only the
-   `root_filesystem` lock.
+   lock of the file system.
 3. It locks the address space again, and maps the frame. If the VMA has
    changed, it starts again. If another fault has mapped the page, it frees
    the frame.
 
-A change to the VMAs that adds or removes a mapping of a file (`mmap`,
-`execve`, exit) takes the `root_filesystem` lock first, because the mapping
-holds a reference to the file.
+A mapping holds a reference to its file. `mmap`, `munmap`, `execve` and exit
+change the references with the address space unlocked.
 
 The handler for page faults on kernel addresses (`set_page_fault_fixup`) takes
 no lock.

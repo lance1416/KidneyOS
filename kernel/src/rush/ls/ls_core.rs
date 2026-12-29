@@ -36,7 +36,7 @@ pub fn ls(args: &[&str]) {
 fn list(path: &str, config: &LsConfig) -> Result<String> {
     // Read the names first, so that only one file is open at a time.
     let names: Option<Vec<String>> = with_file(path, |file| {
-        let info = root_filesystem().lock().fstat(file)?;
+        let info = root_filesystem().fstat(file)?;
         match info.r#type {
             INodeType::Directory => read_dir(file).map(Some),
             _ => Ok(None),
@@ -58,7 +58,7 @@ fn line(name: &str, path: &str, config: &LsConfig) -> String {
     if !config.long {
         return format!("{name}\n");
     }
-    match with_file(path, |file| root_filesystem().lock().fstat(file)) {
+    match with_file(path, |file| root_filesystem().fstat(file)) {
         Ok(info) => {
             let r#type = match info.r#type {
                 INodeType::File => '-',
@@ -82,18 +82,17 @@ kernel_test! {
             list(path, &LsConfig::from_args(args).expect("the options are valid"))
         };
         let root_fs = root_filesystem();
-        let root = root_fs.lock().get_root().expect("the root is mounted");
+        let root = root_fs.get_root().expect("the root is mounted");
         for dir in ["/rush_ls", "/rush_ls/dir"] {
-            root_fs.lock().mkdir(root, dir).expect("the directory is new");
+            root_fs.mkdir(root, dir).expect("the directory is new");
         }
         let files = ["/rush_ls/b", "/rush_ls/a", "/rush_ls/.hidden"];
         for path in files {
             let file = root_fs
-                .lock()
                 .open(root, path, OpenOptions::CREATE)
                 .expect("the file is new");
             assert_eq!(fs::write(&file, b"123"), Ok(3));
-            root_fs.lock().close(file).expect("the file is open");
+            root_fs.close(file).expect("the file is open");
         }
 
         assert_eq!(list("/rush_ls", &[]).as_deref(), Ok("a\nb\ndir\n"));
@@ -104,10 +103,10 @@ kernel_test! {
         assert_eq!(list("/rush_ls/c", &[]), Err(Error::NotFound));
 
         for path in files {
-            root_fs.lock().unlink(root, path).expect("the file exists");
+            root_fs.unlink(root, path).expect("the file exists");
         }
         for dir in ["/rush_ls/dir", "/rush_ls"] {
-            root_fs.lock().rmdir(root, dir).expect("the directory is empty");
+            root_fs.rmdir(root, dir).expect("the directory is empty");
         }
     }
 }

@@ -18,12 +18,10 @@ pub type FileDescriptor = i16;
 /// Reads the whole file at `path`, relative to `cwd`. Gives `ENOMEM` if it
 /// doesn't fit in kernel memory.
 pub fn read_file(cwd: FsLocation, path: &Path) -> core::result::Result<Vec<u8>, Errno> {
-    let file = root_filesystem()
-        .lock()
-        .open(cwd, path, OpenOptions::READ)?;
+    let file = root_filesystem().open(cwd, path, OpenOptions::READ)?;
     let data = read_all(&file);
     // Close the file even if the read failed.
-    let closed = root_filesystem().lock().close(file);
+    let closed = root_filesystem().close(file);
     let data = data?;
     closed?;
     Ok(data)
@@ -51,32 +49,32 @@ fn read_all(file: &OpenFile) -> core::result::Result<Vec<u8>, Errno> {
 /// Every `Arc<OpenFile>` that leaves a file descriptor table, or that is cloned
 /// from one, must go here: a plain drop of the last one leaks a regular file.
 ///
-/// This takes the root file system lock, so the caller must not hold it or a
-/// lock below it (for example, a PCB lock).
+/// This locks the file system of the file, so the caller must not hold that lock
+/// or one below it (for example, a PCB lock).
 pub fn put_file(file: Arc<OpenFile>) -> Result<()> {
     match Arc::into_inner(file) {
-        Some(file @ OpenFile::Regular { .. }) => root_filesystem().lock().close(file),
+        Some(file @ OpenFile::Regular { .. }) => root_filesystem().close(file),
         // The drop is enough for the other kinds.
         Some(_) | None => Ok(()),
     }
 }
 
-/// Reads from `file` at its offset. Takes the root file system lock for a
-/// regular file; a pipe and the console block without it.
+/// Reads from `file` at its offset. Locks the file system of a regular
+/// file.
 pub fn read(file: &OpenFile, buf: &mut [u8]) -> Result<usize> {
     match file {
-        OpenFile::Regular { .. } => root_filesystem().lock().read(file, buf),
+        OpenFile::Regular { .. } => root_filesystem().read(file, buf),
         OpenFile::PipeRead(pipe) => pipe.read(buf),
         OpenFile::Console => Ok(terminal::read(buf)),
         OpenFile::PipeWrite(_) => Err(Error::BadFd),
     }
 }
 
-/// Writes to `file` at its offset. Takes the root file system lock for a
-/// regular file; a pipe blocks without it.
+/// Writes to `file` at its offset. Locks the file system of a regular
+/// file.
 pub fn write(file: &OpenFile, buf: &[u8]) -> Result<usize> {
     match file {
-        OpenFile::Regular { .. } => root_filesystem().lock().write(file, buf),
+        OpenFile::Regular { .. } => root_filesystem().write(file, buf),
         OpenFile::PipeWrite(pipe) => pipe.write(buf),
         OpenFile::Console => {
             kidneyos_shared::console::write_bytes(buf);

@@ -4,7 +4,6 @@ use crate::block::block_core::BlockManager;
 use crate::drivers::input::input_core::InputBuffer;
 use crate::fs::fs_manager::RootFileSystem;
 use crate::interrupts::mutex_irq::SpinLockIrq;
-use crate::sync::mutex::sleep::SleepMutex;
 use crate::sync::rwlock::sleep::RwLock;
 use crate::threading::ThreadState;
 use crate::threading::process::ProcessState;
@@ -15,8 +14,7 @@ pub struct SystemState {
     pub process: ProcessState,
 
     pub block_manager: RwLock<BlockManager>,
-    /// A sleep lock: file system work may wait for the disk.
-    pub root_filesystem: SleepMutex<RootFileSystem>,
+    pub root_filesystem: RootFileSystem,
     /// Filled by the keyboard interrupt handler, so the lock masks
     /// interrupts.
     pub input_buffer: SpinLockIrq<InputBuffer>,
@@ -55,7 +53,7 @@ fn system() -> &'static SystemState {
 }
 
 /// The root file system. Panics if [`init_system`] has not finished.
-pub fn root_filesystem() -> &'static SleepMutex<RootFileSystem> {
+pub fn root_filesystem() -> &'static RootFileSystem {
     &system().root_filesystem
 }
 

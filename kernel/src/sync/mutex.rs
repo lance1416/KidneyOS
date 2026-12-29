@@ -1,5 +1,6 @@
 //! The spinlock [`Mutex`], and the sleep lock [`sleep::SleepMutex`].
 
+#[cfg_attr(test, path = "mutex/sleep_host.rs")]
 pub mod sleep;
 pub mod ticket;
 pub use self::ticket::{TicketMutex, TicketMutexGuard};

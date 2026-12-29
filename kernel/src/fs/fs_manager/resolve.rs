@@ -1,32 +1,73 @@
 //! Path resolution in the mounted file systems, with [`crate::vfs::path`].
 
-use super::RootFileSystem;
-use super::mount::{FileSystemID, FsLocation};
+use super::manager::ManagedFileSystem;
+use super::mount::{FileSystemID, FsLocation, MountTable, MountedGuard};
 use crate::vfs::path::{self, FollowLast, Namespace};
 use crate::vfs::{Error, INodeNum, Path, Result};
 use alloc::string::String;
 
-impl Namespace for RootFileSystem {
+/// One operation on paths. It locks one file system at a time: the one that
+/// was used last.
+///
+/// The inode that a method returns stays valid until the operation uses another
+/// file system. After that, only these stay valid:
+///
+/// - The root of a file system, and a directory with a mount. The caller keeps
+///   the mount table locked, so there are no new mounts and no unmounts.
+/// - An inode with a reference, such as a working directory.
+pub(super) struct Walk<'a> {
+    mounts: &'a MountTable,
+    locked: Option<(FileSystemID, MountedGuard<'a>)>,
+}
+
+impl<'a> Walk<'a> {
+    pub fn new(mounts: &'a MountTable) -> Self {
+        Self {
+            mounts,
+            locked: None,
+        }
+    }
+
+    /// Locks the file system `id`, and unlocks the previous one.
+    pub fn fs(&mut self, id: FileSystemID) -> &mut dyn ManagedFileSystem {
+        // Unlock before the new lock, so that no thread holds two.
+        self.locked.take_if(|(locked, _)| *locked != id);
+        let (_, fs) = self
+            .locked
+            .get_or_insert_with(|| (id, self.mounts.get(id).lock()));
+        fs.as_mut()
+    }
+
+    /// Runs `f` with a reference to `at`, so that `f` can use other file systems.
+    pub fn with_reference<R>(&mut self, at: FsLocation, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.fs(at.0).inc_ref(at.1);
+        let result = f(self);
+        self.fs(at.0).dec_ref(at.1);
+        result
+    }
+}
+
+impl Namespace for Walk<'_> {
     type FsId = FileSystemID;
 
     fn root(&self) -> Result<FsLocation> {
-        self.get_root()
+        self.mounts.root()
     }
 
     fn fs_root(&self, fs: FileSystemID) -> INodeNum {
-        self.file_systems.get(fs).root()
+        self.mounts.get(fs).root
     }
 
     fn mount_point(&self, fs: FileSystemID) -> Option<FsLocation> {
-        self.file_systems.get(fs).mount_point()
+        self.mounts.get(fs).mount_point
     }
 
-    fn mounted_at(&self, fs: FileSystemID, dir: INodeNum) -> Option<FileSystemID> {
-        self.file_systems.get(fs).mount_point_at(dir)
+    fn mounted_at(&mut self, fs: FileSystemID, dir: INodeNum) -> Option<FileSystemID> {
+        self.fs(fs).mount_point_at(dir)
     }
 
     fn lookup(&mut self, fs: FileSystemID, dir: INodeNum, name: &Path) -> Result<INodeNum> {
-        self.file_systems.get_mut(fs).lookup(dir, name)
+        self.fs(fs).lookup(dir, name)
     }
 
     fn read_link(
@@ -35,11 +76,11 @@ impl Namespace for RootFileSystem {
         inode: INodeNum,
         target: &mut String,
     ) -> Result<bool> {
-        self.file_systems.get_mut(fs).read_link(inode, target)
+        self.fs(fs).read_link(inode, target)
     }
 
     fn is_directory(&mut self, fs: FileSystemID, inode: INodeNum) -> Result<bool> {
-        Ok(self.file_systems.get(fs).is_directory(inode))
+        Ok(self.fs(fs).is_directory(inode))
     }
 }
 
@@ -55,9 +96,9 @@ pub(super) enum LastName<'a> {
     Entry { name: &'a Path, dir_only: bool },
 }
 
-impl RootFileSystem {
+impl Walk<'_> {
     /// Resolves `path`, relative to `cwd` unless it starts with `/`.
-    pub(super) fn resolve(
+    pub fn resolve(
         &mut self,
         cwd: FsLocation,
         path: &Path,
@@ -68,7 +109,7 @@ impl RootFileSystem {
 
     /// Resolves the directory that contains the last component of `path`,
     /// and returns it with that component.
-    pub(super) fn resolve_parent<'a>(
+    pub fn resolve_parent<'a>(
         &mut self,
         cwd: FsLocation,
         path: &'a Path,
@@ -78,7 +119,7 @@ impl RootFileSystem {
         }
         let (dir, name) = path::split_last(path);
         let parent = self.resolve(cwd, dir, FollowLast::Yes)?;
-        if !self.file_systems.get(parent.0).is_directory(parent.1) {
+        if !self.fs(parent.0).is_directory(parent.1) {
             return Err(Error::NotDirectory);
         }
         let last = match name {

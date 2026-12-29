@@ -21,7 +21,7 @@ pub fn cd(args: &[&str]) {
     // `chdir` reads the file system, so it runs without the PCB lock.
     let me = process::current();
     let mut cwd = me.pcb.lock().cwd.clone();
-    match root_filesystem().lock().chdir(&mut cwd, &path) {
+    match root_filesystem().chdir(&mut cwd, &path) {
         Ok(()) => me.pcb.lock().cwd = cwd,
         Err(error) => eprintln!("rush: cd: {path}: {error}"),
     }
@@ -33,9 +33,9 @@ kernel_test! {
         use crate::rush::env::current_dir;
 
         let fs = root_filesystem();
-        let root = fs.lock().get_root().expect("the root is mounted");
+        let root = fs.get_root().expect("the root is mounted");
         for dir in ["/rush_cd", "/rush_cd/sub"] {
-            fs.lock().mkdir(root, dir).expect("the directory is new");
+            fs.mkdir(root, dir).expect("the directory is new");
         }
         cd(&["/rush_cd"]);
         cd(&["sub"]);
@@ -48,7 +48,7 @@ kernel_test! {
         assert_eq!(current_dir(), "/rush_cd/sub", "an error changes nothing");
         cd(&[]);
         for dir in ["/rush_cd/sub", "/rush_cd"] {
-            fs.lock().rmdir(root, dir).expect("the directory is empty");
+            fs.rmdir(root, dir).expect("the directory is empty");
         }
     }
 }

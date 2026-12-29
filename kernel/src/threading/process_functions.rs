@@ -108,7 +108,7 @@ pub fn spawn(path: &str, args: &ProgramArgs) -> Result<Pid, Errno> {
     drop(data);
     // `cwd` is still current: the process's only thread runs this.
     let fds = me.pcb.lock().fds.inherit();
-    let cwd = root_filesystem().lock().share_cwd(&cwd);
+    let cwd = root_filesystem().share_cwd(&cwd);
     start_user_process(image, me.pid, cwd, fds)
 }
 
@@ -154,7 +154,7 @@ fn replace_image(path: &str, args: &ProgramArgs) -> Result<(NonNull<u8>, NonNull
     };
     if let Some(old_space) = old_space {
         // It isn't loaded any more.
-        let mut root = root_filesystem().lock();
+        let root = root_filesystem();
         old_space.unmap_all(|refs| root.update_file_refs(refs));
     }
     let closed = me.pcb.lock().fds.take_close_on_exec();
