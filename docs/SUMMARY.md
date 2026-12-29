@@ -12,6 +12,13 @@
 - [Testing](./testing.md)
 - [Useful Tools](./useful-tools.md)
 
+# Assignments
+
+- [Overview](./assignments.md)
+  - [Frame Allocator](./assignments/frame-allocator.md)
+  - [Scheduler](./assignments/scheduler.md)
+  - [File System](./assignments/file-system.md)
+
 # Kernel Reference
 
 - [Architecture](./architecture.md)

@@ -40,11 +40,11 @@ The paths are relative to `kernel/src/`.
 These interfaces are for teaching: a student can write a new implementation
 without a change to the rest of the kernel. Keep them small.
 
-| Part | Interface |
-| --- | --- |
-| Frame placement | [`PlacementAlgorithm`](./memory.md#physical-memory) |
-| Scheduling policy | [`Scheduler`](./threads.md#the-scheduler) |
-| File system | [`SimpleFileSystem` and `FileSystem`](./file-system.md#adding-a-file-system) |
+| Part | Interface | Assignment |
+| --- | --- | --- |
+| Frame placement | [`PlacementAlgorithm`](./memory.md#physical-memory) | [Frame allocator](./assignments/frame-allocator.md) |
+| Scheduling policy | [`Scheduler`](./threads.md#the-scheduler) | [Scheduler](./assignments/scheduler.md) |
+| File system | [`SimpleFileSystem` and `FileSystem`](./file-system.md#adding-a-file-system) | [File system](./assignments/file-system.md) |
 
 ## Memory map
 
