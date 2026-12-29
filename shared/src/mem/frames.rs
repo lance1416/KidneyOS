@@ -1,6 +1,6 @@
 //! Allocation of physical page frames.
 
-use super::regions::{PhysRegion, RegionList, RegionListFull, largest_region};
+use super::regions::{PhysRegion, RegionList, RegionListFull};
 
 const FRAME_SIZE: u64 = super::PAGE_FRAME_SIZE as u64;
 
@@ -60,12 +60,9 @@ impl<const N: usize> RegionFrameAllocator<N> {
         self.allocate_below(u64::MAX)
     }
 
-    /// Removes and returns the largest free region (the first, if several are
-    /// equally large).
-    pub fn take_largest(&mut self) -> Option<PhysRegion> {
-        let largest = largest_region(self.free.as_slice().iter().copied(), 0, u64::MAX)?;
-        self.free.remove(largest).ok()?;
-        Some(largest)
+    /// Removes and returns all free regions.
+    pub fn take_all(&mut self) -> RegionList<N> {
+        core::mem::take(&mut self.free)
     }
 
     /// The free regions, sorted by address.
@@ -145,12 +142,13 @@ mod tests {
     }
 
     #[test]
-    fn take_largest_removes_it() {
+    fn take_all_leaves_nothing() {
         let mut frames = qemu_like();
-        let before = frames.free_bytes();
-        let largest = frames.take_largest().expect("free memory");
-        assert_eq!(largest, region(0x0012_4000, 0xBFFE_0000));
-        assert_eq!(frames.free_bytes(), before - largest.len());
-        assert_eq!(frames.free_regions(), [region(4 * GB, 5 * GB)]);
+        let all = frames.take_all();
+        assert_eq!(
+            all.as_slice(),
+            [region(0x0012_4000, 0xBFFE_0000), region(4 * GB, 5 * GB)]
+        );
+        assert_eq!(frames.free_bytes(), 0);
     }
 }

@@ -265,20 +265,16 @@ pub unsafe fn share_kernel_half<A: Allocator>(pages: &mut PageManager<A>) {
     unsafe { pages.share_kernel_half(kernel_pages) };
 }
 
-/// Takes the largest free physical region, for the kernel allocator. The rest
-/// stays with [`FrameAllocator`].
-pub fn take_largest_region() -> PhysRegion {
-    let region = FRAMES
-        .lock()
-        .take_largest()
-        .expect("no free physical memory");
+/// Takes all free physical memory, for the kernel allocator. From then on,
+/// [`FrameAllocator`] gets its frames from there (see [`reserve_frames`]).
+pub fn take_free_regions() -> RegionList<MAX_REGIONS> {
+    let regions = FRAMES.lock().take_all();
     println!(
-        "Kernel allocator: {:#X}..{:#X} ({} MiB)",
-        region.start,
-        region.end,
-        region.len() / MB as u64
+        "Kernel allocator: {} MiB in {} regions",
+        regions.total_len() / MB as u64,
+        regions.as_slice().len()
     );
-    region
+    regions
 }
 
 /// Maps a zeroed frame at the page containing `virt`, writable and not
@@ -312,6 +308,10 @@ pub unsafe fn map_fresh_frame(virt: u64, flags: PageFlags) -> Option<u64> {
     let mut kernel_pages = KERNEL_PAGES.lock();
     let KernelPages(pages) = kernel_pages.as_mut()?;
     if pages.is_mapped(page) {
+        return None;
+    }
+    // One for the page, and the others for page tables.
+    if !reserve_frames(1 + MAX_NEW_TABLES) {
         return None;
     }
     let frame = FRAMES.lock().allocate()?;
@@ -375,7 +375,7 @@ pub unsafe fn map_kernel_frames(virt: u64, frames: &[u64]) -> bool {
     }
     // After boot, frames come from FRAMES only with KERNEL_PAGES locked, so
     // these stay free for the page tables below.
-    if !reserve_table_frames() {
+    if !reserve_frames(MAX_NEW_TABLES) {
         return false;
     }
     for (page, &frame) in pages {
@@ -390,11 +390,11 @@ pub unsafe fn map_kernel_frames(virt: u64, frames: &[u64]) -> bool {
     true
 }
 
-/// Makes sure that [`FrameAllocator`] has `MAX_NEW_TABLES` free frames. It gets
-/// the missing ones from the kernel heap. Returns false if there is no memory.
-fn reserve_table_frames() -> bool {
+/// Makes sure that [`FrameAllocator`] has `count` free frames. It gets the
+/// missing ones from the kernel allocator. Returns false if there is no memory.
+fn reserve_frames(count: usize) -> bool {
     let mut frames = FRAMES.lock();
-    while frames.free_bytes() < (MAX_NEW_TABLES * PAGE_FRAME_SIZE) as u64 {
+    while frames.free_bytes() < (count * PAGE_FRAME_SIZE) as u64 {
         let Ok(frame) = kernel_allocator().frame_alloc(1) else {
             return false;
         };

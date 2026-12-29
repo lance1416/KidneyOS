@@ -119,12 +119,9 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         Some(test) => panic!("unknown KIDNEYOS_TEST {test:?}"),
     }
 
-    // The kernel heap supports one region. The rest stays with `paging`.
-    let heap = paging::take_largest_region();
-    let to_usize = |addr| usize::try_from(addr).expect("physical addresses fit in usize");
-    // SAFETY: Single core, interrupts disabled. The region is free memory in
-    // the direct map, and nothing else hands it out.
-    unsafe { kernel_allocator().init(to_usize(heap.start)..to_usize(heap.end)) };
+    // SAFETY: Single core, interrupts disabled. The regions are free memory in
+    // the direct map, and nothing else hands them out.
+    unsafe { kernel_allocator().init(paging::take_free_regions().as_slice()) };
 
     // The address space of the kernel threads: only the kernel half.
     let kernel_space = AddressSpace::new().expect("memory for the kernel's address space");

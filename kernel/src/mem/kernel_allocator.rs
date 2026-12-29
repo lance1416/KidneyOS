@@ -4,21 +4,23 @@ use super::dummy_allocator::DummyAllocatorSolution;
 use super::frame_allocator::{CoreMapEntry, FrameAllocatorSolution, placement_algorithms::NextFit};
 use super::subblock_allocator::SubblockAllocatorSolution;
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
-use alloc::{boxed::Box, vec};
+use alloc::vec;
 use core::{
     alloc::{AllocError, GlobalAlloc, Layout},
     cell::UnsafeCell,
-    mem::size_of,
-    ops::Range,
+    iter::repeat_n,
     ptr,
     ptr::NonNull,
     sync::atomic::{AtomicUsize, Ordering},
 };
-use kidneyos_shared::mem::{PAGE_FRAME_SIZE, PHYS_MAP_OFFSET};
+use kidneyos_shared::mem::{
+    PAGE_FRAME_SIZE, PHYS_MAP_OFFSET,
+    regions::{PhysRegion, largest_region},
+};
 
 static TOTAL_NUM_ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 static TOTAL_NUM_DEALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-/// The number of frames that the frame allocator manages.
+/// The number of frames that the frame allocator can hand out.
 static TOTAL_FRAMES: AtomicUsize = AtomicUsize::new(0);
 
 /// The policy that places the kernel's frames.
@@ -46,22 +48,24 @@ fn first_allocation_frames(size: usize, align: usize) -> usize {
     (size + align).div_ceil(PAGE_FRAME_SIZE)
 }
 
-/// How many of `total_frames` frames are left for use after the core map, which
-/// has an entry for each of them.
-fn usable_frames(total_frames: usize) -> usize {
-    let core_map_frames = |frames: usize| {
-        first_allocation_frames(
-            frames * size_of::<CoreMapEntry>(),
-            align_of::<CoreMapEntry>(),
-        )
-    };
-    // This ignores that the core map takes whole frames, so it can be a few
-    // frames too high.
-    let mut frames = total_frames * PAGE_FRAME_SIZE / (size_of::<CoreMapEntry>() + PAGE_FRAME_SIZE);
-    while frames > 0 && frames + core_map_frames(frames) > total_frames {
-        frames -= 1;
-    }
-    frames
+/// The core map of the frames from physical address `start` to the end of the
+/// last of `regions`. Only the frames in `regions`, which are sorted, are free.
+fn core_map(
+    start: u64,
+    regions: impl Iterator<Item = PhysRegion>,
+) -> impl Iterator<Item = CoreMapEntry> {
+    let frames = |bytes: u64| to_usize(bytes) / PAGE_FRAME_SIZE;
+    regions
+        .scan(start, move |end, region| {
+            let hole = repeat_n(CoreMapEntry::hole(), frames(region.start - *end));
+            *end = region.end;
+            Some(hole.chain(repeat_n(CoreMapEntry::default(), frames(region.len()))))
+        })
+        .flatten()
+}
+
+fn to_usize(address: u64) -> usize {
+    usize::try_from(address).expect("physical addresses fit in usize")
 }
 
 /// The stage that the kernel allocator is in.
@@ -71,8 +75,8 @@ enum KernelAllocatorState {
     Setup {
         dummy_allocator: DummyAllocatorSolution,
     },
-    /// During `init`, after the core map allocation. The free frames start at
-    /// `frames_start`, but nothing can be allocated yet.
+    /// During `init`, after the core map allocation. The free frames of its
+    /// region start at `frames_start`, but nothing can be allocated yet.
     CoreMapAllocated { frames_start: usize },
     Initialized {
         subblock_allocator: SubblockAllocatorSolution<FrameAllocatorSolution<KernelPlacement>>,
@@ -103,22 +107,21 @@ impl KernelAllocator {
         }
     }
 
-    /// Initializes the allocator with the frames in the physical range `memory`.
+    /// Initializes the allocator with the frames in `regions`, which are sorted
+    /// by address. The core map goes at the start of the largest one, and has an
+    /// entry for each frame between the first and the last region too.
     ///
     /// # Safety
     ///
-    /// Must be called once, before anything is allocated. `memory` must be free
-    /// and in the direct map.
-    pub unsafe fn init(&self, memory: Range<usize>) {
+    /// Must be called once, before anything is allocated. `regions` must be free
+    /// and in the direct map, and start and end at frame boundaries.
+    pub unsafe fn init(&self, regions: &[PhysRegion]) {
         let _guard = hold_interrupts(IntrLevel::IntrOff);
 
-        let frames_ceil_address = PHYS_MAP_OFFSET + memory.end;
-
-        let frames_base_address = PHYS_MAP_OFFSET + memory.start;
-        assert!(
-            frames_base_address < frames_ceil_address,
-            "no usable memory after the kernel"
-        );
+        let largest = largest_region(regions.iter().copied(), 0, u64::MAX)
+            .expect("no usable memory after the kernel");
+        let (start, end) = (regions[0].start, regions[regions.len() - 1].end);
+        let num_frames = to_usize(end - start) / PAGE_FRAME_SIZE;
 
         {
             // SAFETY: Interrupts are masked, and this borrow ends before the
@@ -127,17 +130,14 @@ impl KernelAllocator {
             let KernelAllocatorState::Setup { dummy_allocator } = state else {
                 panic!("[KERNEL ALLOCATOR]: init called more than once");
             };
-            *dummy_allocator =
-                DummyAllocatorSolution::new_in(frames_base_address, frames_ceil_address);
+            *dummy_allocator = DummyAllocatorSolution::new_in(
+                PHYS_MAP_OFFSET + to_usize(largest.start),
+                PHYS_MAP_OFFSET + to_usize(largest.end),
+            );
         }
 
-        let num_frames_in_system =
-            usable_frames((frames_ceil_address - frames_base_address) / PAGE_FRAME_SIZE);
-        TOTAL_FRAMES.store(num_frames_in_system, Ordering::Relaxed);
-
         // This must be the first allocation: it comes from the dummy allocator.
-        let core_map: Box<[CoreMapEntry]> =
-            vec![CoreMapEntry::default(); num_frames_in_system].into_boxed_slice();
+        let mut entries = vec![CoreMapEntry::hole(); num_frames].into_boxed_slice();
 
         // SAFETY: Interrupts are masked, and nothing else borrows `state` now.
         let KernelAllocatorState::CoreMapAllocated { frames_start } =
@@ -145,14 +145,28 @@ impl KernelAllocator {
         else {
             panic!("[KERNEL ALLOCATOR]: the core map wasn't the first allocation");
         };
-        let frames_start = *frames_start;
-        assert!(frames_start > frames_base_address);
+        let frames_start = (*frames_start - PHYS_MAP_OFFSET) as u64;
+        assert!(frames_start > largest.start);
+
+        // The core map isn't free.
+        let free = regions.iter().filter_map(|&region| {
+            if region == largest {
+                region.clamp(frames_start, region.end)
+            } else {
+                Some(region)
+            }
+        });
+        for (entry, new) in entries.iter_mut().zip(core_map(start, free)) {
+            *entry = new;
+        }
 
         let region = NonNull::slice_from_raw_parts(
-            NonNull::new(frames_start as *mut u8).expect("frames are in the direct map"),
-            PAGE_FRAME_SIZE * num_frames_in_system,
+            NonNull::new((PHYS_MAP_OFFSET + to_usize(start)) as *mut u8)
+                .expect("frames are in the direct map"),
+            PAGE_FRAME_SIZE * num_frames,
         );
-        let frame_allocator = FrameAllocatorSolution::<KernelPlacement>::new(region, core_map);
+        let frame_allocator = FrameAllocatorSolution::<KernelPlacement>::new(region, entries);
+        TOTAL_FRAMES.store(frame_allocator.num_frames(), Ordering::Relaxed);
         let subblock_allocator = SubblockAllocatorSolution::new(frame_allocator, region)
             .expect("[KERNEL ALLOCATOR]: no memory for the subblock counts");
 
@@ -277,19 +291,21 @@ unsafe impl GlobalAlloc for KernelAllocator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     #[test]
-    fn usable_frames_and_core_map_fit() {
-        let core_map_frames = |frames: usize| {
-            first_allocation_frames(
-                frames * size_of::<CoreMapEntry>(),
-                align_of::<CoreMapEntry>(),
-            )
+    fn the_core_map_has_holes_between_the_regions() {
+        const PAGE: u64 = PAGE_FRAME_SIZE as u64;
+        let region = |start: u64, end: u64| PhysRegion {
+            start: start * PAGE,
+            end: end * PAGE,
         };
-        for total_frames in (1..20_000).chain([1 << 20, (1 << 20) + 1, 1 << 24]) {
-            let frames = usable_frames(total_frames);
-            assert!(frames + core_map_frames(frames) <= total_frames);
-            assert!(frames + 1 + core_map_frames(frames + 1) > total_frames);
-        }
+        let regions = [region(3, 5), region(5, 6), region(8, 9)];
+        // The map starts below the first region.
+        let free: Vec<bool> = core_map(2 * PAGE, regions.into_iter())
+            .map(|entry| !entry.allocated())
+            .collect();
+        assert_eq!(free, [false, true, true, true, false, false, true]);
+        assert_eq!(core_map(0, core::iter::empty()).count(), 0);
     }
 }

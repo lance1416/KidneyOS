@@ -23,9 +23,19 @@ bitfield!(
     }
 );
 
+impl CoreMapEntry {
+    /// The entry of a frame that isn't free memory. The allocator never hands it
+    /// out. A placement algorithm sees it as an allocated frame.
+    pub fn hole() -> Self {
+        Self::default().with_allocated(true).with_pinned(true)
+    }
+}
+
 pub struct FrameAllocatorSolution<A: PlacementAlgorithm> {
     start: NonNull<[u8]>,
     core_map: Box<[CoreMapEntry]>,
+    /// The number of frames without the holes.
+    num_frames: usize,
     frames_allocated: usize,
     placement_algorithm: A,
 }
@@ -39,7 +49,7 @@ where
             || self
                 .frames_allocated
                 .checked_add(frames_requested)
-                .is_none_or(|total| total > self.core_map.len())
+                .is_none_or(|total| total > self.num_frames)
         {
             return Err(AllocError);
         }
@@ -86,6 +96,10 @@ where
             "[FRAME ALLOCATOR]: freeing a free frame"
         );
         assert!(
+            !self.core_map[start].pinned(),
+            "[FRAME ALLOCATOR]: freeing a frame that isn't memory"
+        );
+        assert!(
             start == 0 || !self.core_map[start - 1].next(),
             "[FRAME ALLOCATOR]: freeing from the middle of an allocation"
         );
@@ -107,9 +121,12 @@ where
 }
 
 impl<A: PlacementAlgorithm> FrameAllocatorSolution<A> {
+    /// Creates an allocator of the frames in `start`. `core_map` has an entry
+    /// for each: a free one, or a [`CoreMapEntry::hole`].
     pub fn new(start: NonNull<[u8]>, core_map: Box<[CoreMapEntry]>) -> Self {
         FrameAllocatorSolution {
             start,
+            num_frames: core_map.iter().filter(|entry| !entry.pinned()).count(),
             core_map,
             frames_allocated: 0,
             placement_algorithm: Default::default(),
@@ -121,6 +138,11 @@ impl<A> FrameAllocatorSolution<A>
 where
     A: PlacementAlgorithm,
 {
+    /// The number of frames, without the holes.
+    pub fn num_frames(&self) -> usize {
+        self.num_frames
+    }
+
     /// The number of frames handed out.
     pub fn num_allocated(&self) -> usize {
         self.frames_allocated
@@ -365,5 +387,35 @@ mod tests {
         // SAFETY: The offset stays inside the 3-frame allocation, and the
         // call panics before it frees anything.
         unsafe { frames.dealloc(frame.byte_add(PAGE_FRAME_SIZE)) };
+    }
+
+    /// An allocator of six frames, of which the third isn't memory.
+    fn with_hole() -> (FrameAllocatorSolution<FirstFit>, NonNull<u8>) {
+        let region = Box::leak(alloc::vec![0_u8; 6 * PAGE_FRAME_SIZE].into_boxed_slice());
+        let region = NonNull::from(region);
+        let mut core_map = [CoreMapEntry::default(); 6];
+        core_map[2] = CoreMapEntry::hole();
+        let allocator = FrameAllocatorSolution::new(region, Box::new(core_map));
+        (allocator, region.cast())
+    }
+
+    #[test]
+    fn holes_are_not_handed_out() {
+        let (mut allocator, start) = with_hole();
+        assert_eq!((allocator.num_frames(), allocator.num_allocated()), (5, 0));
+        assert!(allocator.alloc(4).is_err(), "only three are adjacent");
+        let frame = |index: usize| Ok(start.map_addr(|a| a.checked_add(index * 4096).unwrap()));
+        assert_eq!(allocator.alloc(3), frame(3));
+        assert_eq!(allocator.alloc(2), frame(0));
+        assert!(allocator.alloc(1).is_err());
+        assert_eq!(allocator.num_allocated(), 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "isn't memory")]
+    fn a_hole_cannot_be_freed() {
+        let (mut allocator, start) = with_hole();
+        // SAFETY: It panics before it changes anything.
+        unsafe { allocator.dealloc(start.add(2 * PAGE_FRAME_SIZE)) };
     }
 }

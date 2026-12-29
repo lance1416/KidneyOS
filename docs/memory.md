@@ -10,12 +10,13 @@ Physical memory is divided into frames of 4 KiB. Two allocators hand them out:
 
 | Allocator | Frames from | Used for |
 | --- | --- | --- |
-| `KernelAllocator` (`mem/kernel_allocator.rs`) | The largest free region | The kernel heap, [kernel stacks](#kernel-stacks), user pages and the page tables of processes |
-| `FrameAllocator` (`arch/x86_64/paging.rs`) | The other free regions, and frames from `KernelAllocator` when they run out | The kernel's own page tables. It never frees a frame. |
+| `KernelAllocator` (`mem/kernel_allocator.rs`) | All free memory | The kernel heap, [kernel stacks](#kernel-stacks), user pages and the page tables of processes |
+| `FrameAllocator` (`arch/x86_64/paging.rs`) | All free memory until `KernelAllocator` takes it, and then frames from `KernelAllocator` | The kernel's own page tables. It never frees a frame. |
 
 `KernelAllocator` gets its frames from `FrameAllocatorSolution`
 (`mem/frame_allocator.rs`), which keeps a core map with one entry for each
-frame. A `PlacementAlgorithm` chooses which free frames to use:
+frame from the lowest free region to the highest. The frames between the
+regions, which aren't free memory, are always marked as allocated. A `PlacementAlgorithm` chooses which free frames to use:
 
 ```rust,ignore
 pub trait PlacementAlgorithm: Default {

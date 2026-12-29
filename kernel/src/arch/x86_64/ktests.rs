@@ -3,6 +3,7 @@
 
 use super::{cpu, gdt, interrupts_enabled, paging};
 use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts, timer};
+use crate::kernel_allocator;
 use crate::mem::address_space::AddressSpace;
 use crate::mem::vma::{VMA, VMAInfo};
 use crate::threading::scheduling::scheduler_yield_and_continue;
@@ -11,7 +12,7 @@ use core::{
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
-use kidneyos_shared::{mem::PAGE_FRAME_SIZE, paging::PageFlags};
+use kidneyos_shared::{mem::PAGE_FRAME_SIZE, paging::PageFlags, sizes::GB};
 
 // Unmapped kernel addresses, one for each test that maps a page.
 const FRESH_PAGE_ADDRESS: u64 = 0xFFFF_FFA0_7E57_0000;
@@ -81,6 +82,14 @@ kernel_test! {
         );
         // Sleeping a zero duration doesn't block.
         timer::sleep(Duration::ZERO);
+    }
+}
+
+kernel_test! {
+    /// The kernel allocator uses every region of free memory. The test machine
+    /// has 4 GiB, in regions of at most 3 GiB.
+    fn all_free_memory_is_used() {
+        assert!(kernel_allocator().frames_free() > 3 * GB / PAGE_FRAME_SIZE);
     }
 }
 

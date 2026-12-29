@@ -51,8 +51,8 @@ sets up, in this order:
    kernel image and the boot information
 5. the kernel's page tables, which replace the temporary ones
 6. SMEP, SMAP and UMIP, if the CPU has them, and global pages
-7. the [kernel heap](./memory.md#the-kernel-heap), in the largest region of
-   physical memory
+7. the [kernel heap](./memory.md#the-kernel-heap), which gets all free physical
+   memory
 8. the interrupt controller (PIC) and the timer (PIT)
 
 Then it calls `start_kernel`.
