@@ -23,9 +23,9 @@ use core::{
 pub const PAGE_SIZE: u64 = 0x1000;
 /// The size of a huge page.
 pub const HUGE_PAGE_SIZE: u64 = 0x20_0000;
-/// The exclusive upper bound of user addresses: the end of the lower canonical
-/// half.
-pub const USER_TOP: u64 = 0x0000_8000_0000_0000;
+/// The exclusive upper bound of user addresses (see
+/// [`mem::USER_TOP`](crate::mem::USER_TOP)).
+pub const USER_TOP: u64 = 0x0000_7FFF_FFFF_F000;
 
 const ENTRIES: usize = 512;
 /// The PML4 entries of the kernel half.
@@ -925,8 +925,9 @@ mod tests {
     #[test]
     fn canonical_addresses() {
         assert!(is_canonical(0));
-        assert!(is_canonical(USER_TOP - 1));
-        assert!(!is_canonical(USER_TOP));
+        assert!(is_canonical(USER_TOP));
+        assert!(is_canonical(0x7FFF_FFFF_FFFF));
+        assert!(!is_canonical(0x8000_0000_0000));
         assert!(!is_canonical(0xFFFF_7FFF_FFFF_FFFF_u64));
         assert!(is_canonical(KERNEL_HALF));
         assert!(is_canonical(u64::MAX));
@@ -1084,7 +1085,10 @@ mod tests {
     fn mapping_non_canonical_address_panics() {
         let mut pm = page_manager();
         // SAFETY: Only numbers are mapped here: these page tables are never loaded.
-        unsafe { pm.map(0x1000_u64, USER_TOP, true, true).expect("memory") };
+        unsafe {
+            pm.map(0x1000_u64, 0x8000_0000_0000_u64, true, true)
+                .expect("memory")
+        };
     }
 
     #[test]
@@ -1145,7 +1149,7 @@ mod tests {
         assert!(!pm.can_access(KERNEL_HALF, false, true));
 
         // Non-canonical addresses are not accessible at all.
-        assert!(!pm.can_access(USER_TOP, false, false));
+        assert!(!pm.can_access(0x8000_0000_0000_u64, false, false));
         assert!(!pm.can_access(0x1234_5678_9ABC_DEF0_u64, false, false));
 
         // Ranges ending past USER_TOP or wrapping around are rejected.

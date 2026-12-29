@@ -10,13 +10,13 @@
 
 use core::ffi::c_void;
 use core::ptr::read_volatile;
-use kidneyos_syscalls::defs::{MAP_FIXED, MAP_PRIVATE, O_CREAT, O_RDWR, PROT_READ};
+use kidneyos_syscalls::defs::{Errno, MAP_FIXED, MAP_PRIVATE, O_CREAT, O_RDWR, PROT_READ};
 use kidneyos_syscalls::{close, exit, mmap, open, write};
 
 const PAGE_SIZE: usize = 4096;
 /// The lowest address that `mmap` uses.
 const MMAP_MIN_ADDR: usize = 0x1_0000;
-const USER_TOP: usize = 0x8000_0000_0000;
+const USER_TOP: usize = 0x7FFF_FFFF_F000;
 // Statics, as the programs have no memset.
 static ONES: [u8; PAGE_SIZE] = [1; PAGE_SIZE];
 static TWOS: [u8; PAGE_SIZE] = [2; PAGE_SIZE];
@@ -98,6 +98,15 @@ extern "C" fn main() -> ! {
         map(data, MAP_PRIVATE | MAP_FIXED, fd, 0) as usize == data,
     );
     check(17, first_byte(data as *mut c_void) == 1);
+
+    // The last page of the lower half isn't in user space.
+    let enomem = Errno::ENOMEM.to_result();
+    check(
+        18,
+        map(USER_TOP, MAP_PRIVATE | MAP_FIXED, fd, 0) as isize == enomem,
+    );
+    let addr = map(USER_TOP, MAP_PRIVATE, fd, 0);
+    check(19, is_valid(addr) && addr as usize != USER_TOP);
 
     check(12, close(fd) == 0);
     exit(0);

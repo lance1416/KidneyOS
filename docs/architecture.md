@@ -53,12 +53,13 @@ higher half, for the kernel.
 
 | Virtual address | Contents |
 | --- | --- |
-| `0` to `USER_TOP` (`0x0000_8000_0000_0000`) | The program's segments, its memory-mapped files and its stack |
+| `0` to `USER_TOP` (`0x0000_7FFF_FFFF_F000`) | The program's segments, its memory-mapped files and its stack |
 | `PHYS_MAP_OFFSET` (`0xFFFF_8000_0000_0000`) | The direct map: physical address `p` is at `p + PHYS_MAP_OFFSET`. The kernel heap is here. |
 | `KERNEL_STACKS_START` (`0xFFFF_FF00_0000_0000`) | The [kernel stacks](./memory.md#kernel-stacks), each with a guard page below it |
 | `KERNEL_BASE` (`0xFFFF_FFFF_8000_0000`) | The kernel image |
 
-The constants are in `shared/src/mem/mod.rs`.
+The constants are in `shared/src/mem/mod.rs`. The last page of the lower half,
+from `USER_TOP` on, is never mapped.
 
 The kernel's pages are global, so loading CR3 doesn't flush them from the TLB.
 After boot, change a kernel mapping only with the functions in

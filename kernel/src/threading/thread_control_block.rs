@@ -10,13 +10,12 @@ use core::{
     mem::{offset_of, size_of},
     ptr::NonNull,
 };
-use kidneyos_shared::mem::PAGE_FRAME_SIZE;
+use kidneyos_shared::mem::{PAGE_FRAME_SIZE, USER_TOP};
 
 pub const USER_THREAD_STACK_FRAMES: usize = 4 * 1024;
 pub const USER_THREAD_STACK_SIZE: usize = USER_THREAD_STACK_FRAMES * PAGE_FRAME_SIZE;
-/// The user stack ends one page below the non-canonical hole.
-pub const USER_STACK_BOTTOM_VIRT: usize = 0x7FFF_FFFF_F000 - USER_THREAD_STACK_SIZE;
-/// The end of the user stack. The program's arguments are below it.
+pub const USER_STACK_BOTTOM_VIRT: usize = USER_TOP - USER_THREAD_STACK_SIZE;
+/// The end of the user stack, at the end of user space. The program's arguments are below it.
 pub const USER_STACK_TOP_VIRT: usize = USER_STACK_BOTTOM_VIRT + USER_THREAD_STACK_SIZE;
 const _: () = assert!(USER_STACK_TOP_VIRT.is_multiple_of(PAGE_FRAME_SIZE));
 

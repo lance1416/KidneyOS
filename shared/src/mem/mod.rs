@@ -22,8 +22,11 @@ pub const KERNEL_BASE: usize = 0xFFFF_FFFF_8000_0000;
 /// own page tables, it covers the first 1GiB.
 pub const PHYS_MAP_OFFSET: usize = 0xFFFF_8000_0000_0000;
 
-/// The exclusive upper bound of user addresses: user space is the lower canonical
-/// half. Compare a user pointer with it before you use the page tables, which
-/// say nothing about non-canonical addresses.
-pub const USER_TOP: usize = 0x0000_8000_0000_0000;
+/// The exclusive upper bound of user addresses: the lower canonical half without
+/// its last page. Compare a user pointer with it before you use the page tables,
+/// which say nothing about non-canonical addresses.
+///
+/// Code in the last page could end with a system call. Its return address would
+/// be non-canonical, and `iretq` to it raises #GP in the kernel.
+pub const USER_TOP: usize = 0x0000_7FFF_FFFF_F000;
 const _: () = assert!(USER_TOP as u64 == crate::paging::USER_TOP);

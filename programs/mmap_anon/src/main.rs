@@ -21,7 +21,7 @@ const COUNTED_PAGES: usize = 256;
 /// The change of the frame count that the check needs.
 const COUNTED_FRAMES: i64 = 192;
 const MMAP_MIN_ADDR: usize = 0x1_0000;
-const USER_TOP: usize = 0x8000_0000_0000;
+const USER_TOP: usize = 0x7FFF_FFFF_F000;
 
 fn check(number: i32, passed: bool) {
     if !passed {

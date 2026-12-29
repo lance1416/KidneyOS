@@ -19,9 +19,8 @@ use kidneyos_syscalls::{
     getpid, getrandom, lseek, mmap, nanosleep, open, pipe, pipe2, read, spawn, waitpid, write,
 };
 
-/// The end of the user stack, above which nothing is mapped.
-const STACK_TOP: usize = 0x7FFF_FFFF_F000;
-const USER_TOP: usize = 0x8000_0000_0000;
+/// The end of user space, and of the user stack.
+const USER_TOP: usize = 0x7FFF_FFFF_F000;
 const PAGE_SIZE: usize = 4096;
 
 #[repr(align(8))]
@@ -49,7 +48,7 @@ fn check_getrandom() {
     let mut buffer = [0u8; 16];
     let start = buffer.as_mut_ptr().cast::<c_void>();
     // The range starts in the stack and ends past it.
-    let too_long = STACK_TOP - start as usize + 16;
+    let too_long = USER_TOP - start as usize + 16;
     check(1, is_error(getrandom(start, too_long, 0), Errno::EFAULT));
     check(2, getrandom(start, buffer.len(), GRND_NONBLOCK) == 16);
     // An unknown flag.
