@@ -77,6 +77,42 @@ pub fn exit_qemu(code: QemuExitCode) -> ! {
     crate::arch::halt_forever()
 }
 
+/// Runs `f` while no frame is free, with interrupts masked, so that no other
+/// code allocates meanwhile. The heap can still have free subblocks.
+#[cfg(target_os = "none")]
+pub fn with_full_memory<T>(f: impl FnOnce() -> T) -> T {
+    use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
+    use core::ptr::NonNull;
+
+    /// Runs of frames, linked through their first word.
+    type Runs = Option<NonNull<u8>>;
+
+    let allocator = crate::kernel_allocator();
+    let _interrupts = hold_interrupts(IntrLevel::IntrOff);
+    let mut runs: Runs = None;
+    let mut frames = 1 << 20;
+    while frames > 0 {
+        match allocator.frame_alloc(frames) {
+            Ok(run) => {
+                // SAFETY: The run was just allocated, and nothing else uses it.
+                unsafe { run.cast::<Runs>().write(runs) };
+                runs = Some(run);
+            }
+            Err(_) => frames /= 2,
+        }
+    }
+
+    let result = f();
+
+    while let Some(run) = runs {
+        // SAFETY: The loop above wrote the next run there.
+        runs = unsafe { run.cast::<Runs>().read() };
+        // SAFETY: The run came from `frame_alloc`, and nothing else uses it.
+        unsafe { allocator.frame_dealloc(run) };
+    }
+    result
+}
+
 #[cfg(target_os = "none")]
 pub use runner::run;
 

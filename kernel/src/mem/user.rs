@@ -366,9 +366,9 @@ impl UserCStr {
 }
 
 /// Copies the string `src` from user memory, without its NUL. Fails with
-/// [`Errno::EFAULT`] if a byte up to its NUL can't be read, and with
+/// [`Errno::EFAULT`] if a byte up to its NUL can't be read, with
 /// [`Errno::ENAMETOOLONG`] if it is longer than `max_len` bytes (not counting
-/// the NUL). It reads at most `max_len + 1` bytes, and no page after the NUL's.
+/// the NUL), and with [`Errno::ENOMEM`] if there is no memory for it. It reads at most `max_len + 1` bytes, and no page after the NUL's.
 pub fn read_cstr(src: UserCStr, max_len: usize) -> Result<Vec<u8>, Errno> {
     read_cstr_in(&CurrentUserMemory, src, max_len)
 }
@@ -390,6 +390,7 @@ pub fn read_cstr_in(
         let page_left = PAGE_FRAME_SIZE - addr % PAGE_FRAME_SIZE;
         let chunk = page_left.min(limit - bytes.len());
         let start = bytes.len();
+        bytes.try_reserve(chunk).map_err(|_| Errno::ENOMEM)?;
         bytes.resize(start + chunk, 0);
         // SAFETY: `check_range` accepted addr's page, and the chunk doesn't
         // go past it.
@@ -415,6 +416,41 @@ impl From<FaultError> for Errno {
             FaultError::OutOfMemory => Errno::ENOMEM,
             FaultError::Io => Errno::EIO,
         }
+    }
+}
+
+kernel_test! {
+    /// `read_cstr` gives `ENOMEM` when no frame is free.
+    fn read_cstr_without_memory() {
+        /// User memory where every byte is an `a`.
+        struct EndlessString;
+
+        impl UserMemory for EndlessString {
+            fn user_can_access(&self, _page: usize, _access: Access) -> bool {
+                true
+            }
+
+            fn fault_in(&self, _page: usize) -> Result<(), FaultError> {
+                Ok(())
+            }
+
+            unsafe fn read_bytes(&self, _addr: usize, dst: &mut [u8]) {
+                dst.fill(b'a');
+            }
+
+            unsafe fn write_bytes(&self, _addr: usize, _src: &[u8]) {}
+        }
+
+        let string = UserCStr::new(PAGE_FRAME_SIZE);
+        let max_len = 2 * PAGE_FRAME_SIZE;
+        let result = crate::ktest::with_full_memory(|| {
+            read_cstr_in(&EndlessString, string, max_len)
+        });
+        assert_eq!(result, Err(Errno::ENOMEM));
+        assert_eq!(
+            read_cstr_in(&EndlessString, string, max_len),
+            Err(Errno::ENAMETOOLONG)
+        );
     }
 }
 
