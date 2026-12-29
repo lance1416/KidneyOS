@@ -1,6 +1,5 @@
 //! A ticket spinlock, based on the one in the `spin` crate.
 
-use crate::interrupts::{IntrLevel, intr_get_level};
 use core::{
     cell::UnsafeCell,
     fmt,
@@ -55,24 +54,27 @@ impl<T> TicketMutex<T> {
     }
 }
 
+/// On one CPU, the holder can't run while this code waits: a `Mutex` stops
+/// preemption.
+#[cfg(target_os = "none")]
+fn wait_for_holder() {
+    panic!("waiting for a spinlock that is already held");
+}
+
+#[cfg(not(target_os = "none"))]
+fn wait_for_holder() {
+    core::hint::spin_loop();
+}
+
 impl<T: ?Sized> TicketMutex<T> {
-    /// Takes the lock, and spins until it is free.
-    ///
-    /// # Panics
-    ///
-    /// If it has to wait with interrupts masked.
+    /// Takes the lock. If it is held, the kernel panics, and a host test spins
+    /// until it is free.
     #[inline(always)]
     pub fn lock(&self) -> TicketMutexGuard<'_, T> {
         let ticket = self.next_ticket.fetch_add(1, Ordering::Relaxed);
 
         while self.next_serving.load(Ordering::Acquire) != ticket {
-            // Only the timer can switch to the holder.
-            assert_eq!(
-                intr_get_level(),
-                IntrLevel::IntrOn,
-                "waiting for a spinlock with interrupts masked"
-            );
-            core::hint::spin_loop();
+            wait_for_holder();
         }
 
         TicketMutexGuard {
@@ -207,23 +209,20 @@ impl<'a, T: ?Sized> Drop for TicketMutexGuard<'a, T> {
 }
 
 #[cfg(target_os = "none")]
-pub use ktests::masked_wait_test;
+pub use ktests::double_lock_test;
 
 #[cfg(target_os = "none")]
 mod ktests {
-    use crate::interrupts::{IntrLevel, mutex_irq::hold_interrupts};
     use crate::println;
     use crate::sync::mutex::Mutex;
 
-    /// `KIDNEYOS_TEST=masklock`: waits for a held ticket lock with interrupts
-    /// masked. The kernel must panic.
-    pub fn masked_wait_test() -> i32 {
+    /// `KIDNEYOS_TEST=doublelock`: takes a `Mutex` twice. The kernel must panic.
+    pub fn double_lock_test() -> i32 {
         let mutex = Mutex::new(());
         let _held = mutex.lock();
-        let _interrupts = hold_interrupts(IntrLevel::IntrOff);
-        println!("KIDNEYOS_TEST=masklock: waiting for a held lock");
+        println!("KIDNEYOS_TEST=doublelock: waiting for a held lock");
         let _again = mutex.lock();
-        println!("KIDNEYOS_TEST=masklock: failed: took a held lock");
+        println!("KIDNEYOS_TEST=doublelock: failed: took a held lock");
         crate::ktest::exit_qemu(crate::ktest::QemuExitCode::Failure)
     }
 }

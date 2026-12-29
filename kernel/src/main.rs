@@ -65,7 +65,7 @@ fn kernel_threads() -> &'static [ThreadFunction] {
             sync::semaphore::ktest_partner,
         ],
         Some("sleeplock") => &[held_spinlocks::sleep_under_lock_test],
-        Some("masklock") => &[ticket::masked_wait_test],
+        Some("doublelock") => &[ticket::double_lock_test],
         Some("stackoverflow") => &[kernel_stack::stack_overflow_test],
         // The other tests run in the boot code, in the IDE driver's thread, or
         // in user programs.

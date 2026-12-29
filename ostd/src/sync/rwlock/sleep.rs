@@ -53,7 +53,7 @@ impl<T> RwLock<T> {
 
     /// Takes the lock for reading, sleeping while a writer holds it.
     pub fn read(&self) -> RwLockReadGuard<'_, T> {
-        held_spinlocks::debug_assert_none_held();
+        held_spinlocks::assert_none_held();
         if !self.try_read() {
             self.waiters.wait_until(|| self.try_read());
         }
@@ -65,7 +65,7 @@ impl<T> RwLock<T> {
 
     /// Takes the lock for writing, sleeping while anyone else holds it.
     pub fn write(&self) -> RwLockWriteGuard<'_, T> {
-        held_spinlocks::debug_assert_none_held();
+        held_spinlocks::assert_none_held();
         if !self.try_write() {
             self.waiters.wait_until(|| self.try_write());
         }

@@ -9,16 +9,18 @@ use core::{
     fmt,
     mem::ManuallyDrop,
     ops::{Deref, DerefMut},
-    ptr,
 };
 
 type InnerMutex<T> = TicketMutex<T>;
 type InnerMutexGuard<'a, T> = TicketMutexGuard<'a, T>;
 
-/// A fair spinlock that does **not** mask interrupts.
+/// A spinlock that stops preemption but does **not** mask interrupts.
+///
+/// The thread that holds it must not sleep, so on one CPU no other thread ever
+/// waits for it.
 ///
 /// Interrupt handlers must not take it: if the interrupted thread holds it,
-/// the handler spins forever. See `docs/kernel-locking.md`.
+/// the kernel panics. See `docs/kernel-locking.md`.
 pub struct Mutex<T: ?Sized> {
     inner: InnerMutex<T>,
 }
@@ -32,7 +34,8 @@ unsafe impl<T: ?Sized + Send> Send for Mutex<T> {}
 /// Access to the data of a [`Mutex`]. It counts as a held spinlock while it
 /// lives (see `sync::held_spinlocks`).
 pub struct MutexGuard<'a, T: 'a + ?Sized> {
-    inner: InnerMutexGuard<'a, T>,
+    /// Dropped once, by `drop`.
+    inner: ManuallyDrop<InnerMutexGuard<'a, T>>,
 }
 
 impl<T> Mutex<T> {
@@ -50,11 +53,19 @@ impl<T> Mutex<T> {
 }
 
 impl<T: ?Sized> Mutex<T> {
+    /// Takes the lock.
+    ///
+    /// # Panics
+    ///
+    /// If it is held: by the running thread, or by the thread that an interrupt
+    /// handler interrupted. In host tests it waits.
     #[inline(always)]
     pub fn lock(&self) -> MutexGuard<'_, T> {
-        let inner = self.inner.lock();
+        // Counted first, so that the holder isn't preempted.
         held_spinlocks::acquired();
-        MutexGuard { inner }
+        MutexGuard {
+            inner: ManuallyDrop::new(self.inner.lock()),
+        }
     }
 
     #[inline(always)]
@@ -64,10 +75,14 @@ impl<T: ?Sized> Mutex<T> {
 
     #[inline(always)]
     pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
-        self.inner.try_lock().map(|inner| {
-            held_spinlocks::acquired();
-            MutexGuard { inner }
-        })
+        held_spinlocks::acquired();
+        let guard = self.inner.try_lock().map(|inner| MutexGuard {
+            inner: ManuallyDrop::new(inner),
+        });
+        if guard.is_none() {
+            held_spinlocks::released();
+        }
+        guard
     }
 
     #[inline(always)]
@@ -98,18 +113,20 @@ impl<'a, T: ?Sized> MutexGuard<'a, T> {
     /// Keeps the lock taken forever. It no longer counts as held.
     #[inline(always)]
     pub fn leak(this: Self) -> &'a mut T {
-        held_spinlocks::released();
-        let this = ManuallyDrop::new(this);
+        let mut this = ManuallyDrop::new(this);
         // SAFETY: `this` is never dropped or used again, so the inner guard
         // is moved out exactly once.
-        let inner = unsafe { ptr::read(&raw const this.inner) };
+        let inner = unsafe { ManuallyDrop::take(&mut this.inner) };
+        held_spinlocks::released();
         InnerMutexGuard::leak(inner)
     }
 }
 
 impl<T: ?Sized> Drop for MutexGuard<'_, T> {
     fn drop(&mut self) {
-        // The inner guard (a field) releases the lock after this.
+        // SAFETY: The guard is being dropped, so nothing uses the inner guard
+        // again.
+        unsafe { ManuallyDrop::drop(&mut self.inner) };
         held_spinlocks::released();
     }
 }

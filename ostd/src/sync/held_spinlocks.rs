@@ -1,14 +1,20 @@
-//! Counts the spinlocks that the running thread holds. Debug builds assert
-//! that a thread that sleeps holds none (see `docs/kernel-locking.md`).
+//! Counts the spinlocks that the running thread holds. While it holds one, it
+//! isn't preempted, and must not sleep (see `docs/kernel-locking.md`).
 //!
 //! Every guard of a [`Mutex`](super::mutex::Mutex), and so of every
 //! [`SpinLockIrq`](crate::interrupts::mutex_irq::SpinLockIrq), counts while it
 //! lives.
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use crate::interrupts::{IntrLevel, intr_get_level};
+use crate::kernel::kernel;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// The number of spinlock guards that the running thread holds.
 static HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether an interrupt came while the running thread held a spinlock. The
+/// thread is preempted when it releases the last one.
+static PREEMPTION_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// The number of spinlocks that the running thread holds.
 pub fn count() -> usize {
@@ -21,51 +27,37 @@ pub(super) fn acquired() {
     HELD.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Counts a spinlock that the running thread released.
+/// Counts a spinlock that the running thread released. Call it after the
+/// release: another thread can run before it returns.
 #[inline(always)]
 pub(super) fn released() {
     let before = HELD.fetch_sub(1, Ordering::Relaxed);
     debug_assert_ne!(before, 0, "released more spinlocks than were taken");
+    if before == 1
+        && PREEMPTION_PENDING.load(Ordering::Relaxed)
+        && intr_get_level() == IntrLevel::IntrOn
+    {
+        preempt();
+    }
 }
 
-/// Panics in a debug build if the running thread holds a spinlock. Every path
-/// that can make the thread sleep calls it first.
+/// Lets the kernel preempt the running thread, at once or when the thread
+/// releases its last spinlock. Interrupt handlers call it, before they return.
+pub(crate) fn preempt() {
+    let held = count() != 0;
+    PREEMPTION_PENDING.store(held, Ordering::Relaxed);
+    if !held {
+        kernel().preempt();
+    }
+}
+
+/// Panics if the running thread holds a spinlock. Every path that can make the
+/// thread sleep calls it first.
 #[inline(always)]
 #[track_caller]
-pub fn debug_assert_none_held() {
-    if cfg!(debug_assertions) {
-        let held = count();
-        assert!(held == 0, "sleeping while holding a spinlock ({held} held)");
-    }
-}
-
-/// The count of a preempted thread, kept on its stack while other threads
-/// run. Dropping it restores the count.
-#[must_use = "dropping it at once restores the count before the switch"]
-pub struct PreemptedCount {
-    held: usize,
-}
-
-impl PreemptedCount {
-    /// Takes the running thread's count and sets the counter to 0. Call it
-    /// with interrupts masked, right before the thread is preempted.
-    pub fn save() -> Self {
-        Self {
-            held: HELD.swap(0, Ordering::Relaxed),
-        }
-    }
-}
-
-impl Drop for PreemptedCount {
-    fn drop(&mut self) {
-        // The threads that ran in between released their spinlocks, or were
-        // preempted and saved their own count.
-        let between = HELD.swap(self.held, Ordering::Relaxed);
-        debug_assert_eq!(
-            between, 0,
-            "a thread switched to this one with spinlocks held"
-        );
-    }
+pub fn assert_none_held() {
+    let held = count();
+    assert!(held == 0, "sleeping while holding a spinlock ({held} held)");
 }
 
 #[cfg(target_os = "none")]
@@ -73,11 +65,12 @@ pub use ktests::sleep_under_lock_test;
 
 #[cfg(target_os = "none")]
 mod ktests {
-    use super::{PreemptedCount, count};
+    use super::{PREEMPTION_PENDING, count};
     use crate::interrupts::mutex_irq::SpinLockIrq;
     use crate::interrupts::timer;
     use crate::println;
     use crate::sync::mutex::Mutex;
+    use core::sync::atomic::Ordering;
 
     kernel_test! {
         /// Spinlock guards count while they live, nested, and the counter
@@ -106,26 +99,25 @@ mod ktests {
     }
 
     kernel_test! {
-        /// A thread that is preempted while it holds a ticket lock keeps its
-        /// count, and the threads that run in between start from 0.
-        fn preemption_keeps_the_count() {
+        /// The timer doesn't preempt a thread that holds a spinlock until the
+        /// thread releases it.
+        fn a_held_spinlock_defers_preemption() {
             let mutex = Mutex::new(());
-            let _held = mutex.lock();
+            let held = mutex.lock();
             let start = timer::ticks();
-            // The timer preempts this thread at least once while it waits.
             while timer::ticks() < start + 3 {
                 core::hint::spin_loop();
             }
-            assert_eq!(count(), 1, "the count survived the preemption");
-            let saved = PreemptedCount::save();
-            assert_eq!(count(), 0);
-            drop(saved);
+            assert!(PREEMPTION_PENDING.load(Ordering::Relaxed));
             assert_eq!(count(), 1);
+            drop(held);
+            assert!(!PREEMPTION_PENDING.load(Ordering::Relaxed));
+            assert_eq!(count(), 0);
         }
     }
 
-    /// `KIDNEYOS_TEST=sleeplock`: sleeps while it holds a ticket lock. A debug
-    /// kernel must panic.
+    /// `KIDNEYOS_TEST=sleeplock`: sleeps while it holds a `Mutex`. The kernel
+    /// must panic.
     pub fn sleep_under_lock_test() -> i32 {
         let mutex = Mutex::new(());
         let _held = mutex.lock();

@@ -139,7 +139,7 @@ pub fn switch_to(next: Arc<Task>) {
     let _interrupts = hold_interrupts(IntrLevel::IntrOff);
     // The next task has its own interrupt guards.
     let _nesting = SwitchedNesting::save();
-    held_spinlocks::debug_assert_none_held();
+    held_spinlocks::assert_none_held();
     // RFLAGS isn't switched, so a set AC would stay set in the next task. See
     // `arch::user_access_allowed`.
     debug_assert!(!arch::user_access_allowed(), "a task switch with AC set");

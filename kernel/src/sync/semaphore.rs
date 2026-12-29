@@ -58,7 +58,7 @@ impl Semaphore {
     /// Takes a permit, sleeping until one is free.
     #[must_use]
     pub fn acquire(&self) -> SemaphorePermit {
-        held_spinlocks::debug_assert_none_held();
+        held_spinlocks::assert_none_held();
         if !self.inner.try_take() {
             self.inner.waiters.wait_until(|| self.inner.try_take());
         }

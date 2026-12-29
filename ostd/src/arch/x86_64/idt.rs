@@ -367,9 +367,7 @@ fn irq(irq: u8) {
 
     // The timer preempts the running thread. Another interrupt can make a
     // waiting thread ready.
-    // The interrupted thread may hold ticket locks, so keep its count.
-    let _count = held_spinlocks::PreemptedCount::save();
-    kernel().preempt();
+    held_spinlocks::preempt();
 }
 
 fn cr2() -> u64 {

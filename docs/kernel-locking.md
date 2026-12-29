@@ -10,7 +10,7 @@ interrupted by an interrupt handler. Each lock guards against one or both.
 
 Interrupts are enabled in user mode, in kernel threads, in system calls, and
 in the page fault handler for user memory if the faulting code had them
-enabled. Code there can be preempted at any point, also while it holds a
+enabled. Code there can be preempted at any point, except while it holds a
 `Mutex`.
 
 Interrupts are masked in interrupt handlers, while a `SpinLockIrq` is held,
@@ -25,7 +25,7 @@ and in the scope of a `hold_interrupts(IntrLevel::IntrOff)` guard.
 | Lock | Code | A thread that waits | Allowed in interrupt handlers |
 | --- | --- | --- | --- |
 | `SpinLockIrq` | `interrupts/mutex_irq.rs` | Panics: the holder runs with interrupts masked, so it can't release the lock | Yes |
-| `Mutex` | `sync/mutex.rs` | Spins | No |
+| `Mutex` | `sync/mutex.rs` | Panics: the holder isn't preempted, so no other thread can run while it is held | No |
 | `SleepMutex`, `RwLock`, `Semaphore`, `WaitQueue` | `sync/` | Sleeps | No, except `wake_one` and `wake_all` |
 
 ### `SpinLockIrq`
@@ -44,20 +44,19 @@ such as the kernel heap.
 Interrupts stay masked until the last of these guards is dropped, so the
 guards may be dropped in any order. Each thread has its own count of them: a
 thread switch saves it, and restores it when the thread runs again.
-`hold_interrupts(IntrLevel::IntrOn)` panics while the count is not 0, and so
-does `intr_enable` in debug builds.
+`hold_interrupts(IntrLevel::IntrOn)` and `intr_enable` panic while the count is
+not 0.
 
 ### `Mutex`
 
-This lock is a fair spinlock that leaves interrupts enabled.
+This lock leaves interrupts enabled, but stops preemption: if a timer interrupt
+comes while a thread holds it, the thread gives up the CPU when it releases its
+last spinlock.
 
-- Keep the section short: if the holder is preempted, the other threads spin
-  until it runs again.
+- Keep the section short: no other thread runs meanwhile.
 - Don't sleep while you hold it.
-- Never take it in an interrupt handler: if the interrupted thread holds it,
-  the handler spins forever.
-- Don't wait for it with interrupts masked: the holder can't run, so the kernel
-  panics.
+- Never take it in an interrupt handler: the interrupted thread can hold it.
+- Don't take the same lock twice: the kernel panics.
 
 ### Sleep locks
 
@@ -75,9 +74,8 @@ sleep.
 ### The check for held spinlocks
 
 No thread may sleep or yield while it holds a `Mutex` or a `SpinLockIrq`.
-Debug builds count the held spinlocks (`sync/held_spinlocks.rs`), and panic at
-the sleep or yield if the count is not 0. An interrupt that preempts a thread
-saves its count and restores it later, so preemption is allowed.
+The kernel counts the held spinlocks (`sync/held_spinlocks.rs`), and panics at
+the sleep or yield if the count is not 0.
 
 ## Lock order
 

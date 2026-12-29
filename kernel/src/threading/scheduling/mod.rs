@@ -67,13 +67,13 @@ fn scheduler_yield(status_for_current_thread: ThreadStatus) {
 
 /// Gives up the CPU. The running thread stays ready.
 pub fn scheduler_yield_and_continue() {
-    ostd::sync::held_spinlocks::debug_assert_none_held();
+    ostd::sync::held_spinlocks::assert_none_held();
     scheduler_yield(ThreadStatus::Ready);
 }
 
 /// Gives up the CPU. The running thread dies.
 pub fn scheduler_yield_and_die() -> ! {
-    ostd::sync::held_spinlocks::debug_assert_none_held();
+    ostd::sync::held_spinlocks::assert_none_held();
     scheduler_yield(ThreadStatus::Dying);
 
     panic!("A thread was rescheduled after dying.");
@@ -82,6 +82,6 @@ pub fn scheduler_yield_and_die() -> ! {
 /// Gives up the CPU and blocks the running thread, unless it has a pending
 /// wakeup. Call it through [`thread_sleep`](super::thread_sleep::thread_sleep).
 pub fn scheduler_yield_and_block() {
-    ostd::sync::held_spinlocks::debug_assert_none_held();
+    ostd::sync::held_spinlocks::assert_none_held();
     scheduler_yield(ThreadStatus::Blocked);
 }

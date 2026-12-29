@@ -33,7 +33,7 @@ impl WaitQueue {
     /// lock). The code that makes it true must then call
     /// [`wake_one`](Self::wake_one) or [`wake_all`](Self::wake_all).
     pub fn wait_until(&self, mut condition: impl FnMut() -> bool) {
-        held_spinlocks::debug_assert_none_held();
+        held_spinlocks::assert_none_held();
         let me = kernel().current_tid();
         loop {
             {
@@ -63,7 +63,7 @@ impl WaitQueue {
             IntrLevel::IntrOn,
             "sleeping with interrupts masked (or in an interrupt handler)"
         );
-        held_spinlocks::debug_assert_none_held();
+        held_spinlocks::assert_none_held();
         let me = kernel().current_tid();
         let deadline = timer::deadline_after(timeout);
         // Arm the wakeup before taking the waiters lock: that lock and the

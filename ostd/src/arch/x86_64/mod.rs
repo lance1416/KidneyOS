@@ -37,7 +37,9 @@ pub(crate) use paging::{
 pub use rdrand::getrandom;
 pub use user_copy::{copy_from_user, copy_to_user};
 
+use crate::interrupts::mutex_irq;
 use crate::mem::USER_TOP;
+use crate::sync::held_spinlocks;
 use core::{
     arch::asm,
     sync::atomic::{AtomicBool, Ordering, compiler_fence},
@@ -142,8 +144,14 @@ pub fn halt_forever() -> ! {
 ///
 /// # Panics
 ///
-/// If `ip` isn't a user address, or the running task has no kernel stack.
+/// If `ip` isn't a user address, the running task has no kernel stack, or it
+/// holds a spinlock or an interrupt guard.
 pub fn enter_user_mode(ip: usize, sp: usize) -> ! {
+    held_spinlocks::assert_none_held();
+    assert!(
+        !mutex_irq::interrupts_held_off(),
+        "entering user mode with interrupts held off"
+    );
     // With an address that isn't canonical, `iretq` raises #GP in ring 0.
     assert!(ip < USER_TOP, "{ip:#X} is not a user address");
     assert!(

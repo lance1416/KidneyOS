@@ -45,7 +45,7 @@ pub fn sleep_until(deadline: u64) {
         super::IntrLevel::IntrOn,
         "sleeping with interrupts masked (or in an interrupt handler)"
     );
-    crate::sync::held_spinlocks::debug_assert_none_held();
+    crate::sync::held_spinlocks::assert_none_held();
     if ticks() >= deadline {
         return;
     }

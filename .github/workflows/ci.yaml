@@ -106,8 +106,8 @@ jobs:
         run: make KIDNEYOS_TEST=ata smoke-test
       - name: Check that sleeping with a spinlock held panics
         run: make KIDNEYOS_TEST=sleeplock smoke-test
-      - name: Check that waiting for a spinlock with interrupts masked panics
-        run: make KIDNEYOS_TEST=masklock smoke-test
+      - name: Check that taking a spinlock twice panics
+        run: make KIDNEYOS_TEST=doublelock smoke-test
       - name: Check that a kernel stack overflow panics
         run: make KIDNEYOS_TEST=stackoverflow smoke-test
       - name: Check that the kernel can't run code from a user page (SMEP)

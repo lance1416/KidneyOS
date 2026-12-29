@@ -110,7 +110,7 @@ impl<T: ?Sized> SleepMutex<T> {
     /// Locks the mutex, sleeping until it is free.
     #[must_use = "Mutex is released when guard falls out of scope."]
     pub fn lock(&self) -> SleepMutexGuard<'_, T> {
-        held_spinlocks::debug_assert_none_held();
+        held_spinlocks::assert_none_held();
         let me = kernel().current_tid();
         if !self.try_take(me) {
             self.waiters.wait_until(|| self.try_take(me));
