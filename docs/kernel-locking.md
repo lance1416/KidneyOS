@@ -98,6 +98,7 @@ Take locks in this order. Never take a lock that is above one you hold.
 
 Any code can allocate memory and print, so these locks are last. If the
 console is already held, the print macros write directly to the serial port.
+The kernel drops this output if the port is absent, or stuck for about 0.1 s.
 
 While you hold a lock of rows 6 to 8, take only the locks of rows 9 and 10.
 

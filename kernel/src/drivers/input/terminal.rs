@@ -9,6 +9,7 @@ use crate::sync::mutex::sleep::SleepMutex;
 use crate::system::input_buffer;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
+use kidneyos_shared::video_memory::TAB_WIDTH;
 use kidneyos_shared::{console, print, println};
 
 /// The most bytes in a line, with its newline (as on Linux). More bytes are
@@ -43,12 +44,15 @@ pub fn read(buf: &mut [u8]) -> usize {
 
 /// Blocks until the user has typed a line.
 fn read_line() -> Vec<u8> {
-    let mut editor = LineEditor::default();
+    let mut editor = LineEditor {
+        line: Vec::new(),
+        start_column: console::lock().video.column(),
+    };
     loop {
         match editor.key(wait_for_key()) {
             Edit::None => {}
             Edit::Added(byte) => print!("{}", char::from(byte)),
-            Edit::Removed => console::lock().backspace(),
+            Edit::Removed { columns } => console::lock().erase(columns),
             Edit::Newline => {
                 println!();
                 return editor.line;
@@ -73,7 +77,10 @@ fn wait_for_key() -> u8 {
 enum Edit {
     None,
     Added(u8),
-    Removed,
+    /// The last character, which was `columns` wide on the screen.
+    Removed {
+        columns: usize,
+    },
     /// The line is complete, with its newline.
     Newline,
     /// The line is complete, without a newline.
@@ -84,16 +91,33 @@ enum Edit {
 #[derive(Default)]
 struct LineEditor {
     line: Vec<u8>,
+    /// The screen column of the start of the line.
+    start_column: usize,
 }
 
 impl LineEditor {
+    /// The screen column of the end of the line, if the rows had no end.
+    fn end_column(&self) -> usize {
+        self.line
+            .iter()
+            .fold(self.start_column, |column, &byte| match byte {
+                b'\t' => (column + 1).next_multiple_of(TAB_WIDTH),
+                _ => column + 1,
+            })
+    }
+
     fn key(&mut self, key: u8) -> Edit {
         match key {
             // Backspace or Delete.
-            0x08 | 0x7F => match self.line.pop() {
-                Some(_) => Edit::Removed,
-                None => Edit::None,
-            },
+            0x08 | 0x7F => {
+                let end_column = self.end_column();
+                match self.line.pop() {
+                    Some(_) => Edit::Removed {
+                        columns: end_column - self.end_column(),
+                    },
+                    None => Edit::None,
+                }
+            }
             b'\r' => {
                 self.line.push(b'\n');
                 Edit::Newline
@@ -129,12 +153,21 @@ mod tests {
 
     #[test]
     fn backspace_and_delete_remove_a_character() {
-        assert_eq!(type_keys(b"lx\x08"), (b"l".to_vec(), Some(Edit::Removed)));
-        assert_eq!(
-            type_keys(b"lx\x7F\x08"),
-            (b"".to_vec(), Some(Edit::Removed))
-        );
+        let removed = |columns| Some(Edit::Removed { columns });
+        assert_eq!(type_keys(b"lx\x08"), (b"l".to_vec(), removed(1)));
+        assert_eq!(type_keys(b"lx\x7F\x08"), (b"".to_vec(), removed(1)));
         assert_eq!(type_keys(b"\x08"), (b"".to_vec(), Some(Edit::None)));
+    }
+
+    #[test]
+    fn a_tab_is_removed_as_a_whole() {
+        for (start_column, columns) in [(0, 6), (5, 1), (6, 8)] {
+            let mut editor = LineEditor {
+                line: b"ab\t".to_vec(),
+                start_column,
+            };
+            assert_eq!(editor.key(0x08), Edit::Removed { columns });
+        }
     }
 
     #[test]

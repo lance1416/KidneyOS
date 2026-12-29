@@ -41,11 +41,13 @@ impl Console {
         let _ = self.serial.write_fmt(args);
     }
 
-    /// Removes the character before the cursor from the screen, and from a
+    /// Removes the `columns` columns before the cursor from the screen, and from a
     /// terminal on the serial port.
-    pub fn backspace(&mut self) {
-        self.video.backspace();
-        let _ = self.serial.write_str("\x08 \x08");
+    pub fn erase(&mut self, columns: usize) {
+        for _ in 0..columns {
+            self.video.backspace();
+            let _ = self.serial.write_str("\x08 \x08");
+        }
     }
 }
 
@@ -142,8 +144,11 @@ pub unsafe fn force_lock() -> ConsoleGuard {
 /// Initializes the serial port and clears the screen.
 pub fn init() {
     let mut console = lock();
-    console.serial.init();
+    let serial_works = console.serial.init();
     console.video.clear_screen();
+    if !serial_works {
+        let _ = writeln!(console.video, "COM1 is absent or faulty: no serial output");
+    }
 }
 
 /// Prints `args`, in red if `error`. For the print macros.

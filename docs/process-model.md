@@ -77,7 +77,8 @@ the input of the PS/2 keyboard, one line at a time
 
 - The read blocks until the user presses Enter. It returns at most one line,
   with its newline. If the buffer is too small, the next read returns the rest.
-- The terminal shows the characters, and Backspace removes the last one.
+- The terminal shows the characters, and Backspace removes the last one. A tab
+  goes to the next multiple of 8 columns.
 - Ctrl-D at the start of a line is the end of the file: the read returns 0.
 - If more than one process reads, each line goes to one of them.
 

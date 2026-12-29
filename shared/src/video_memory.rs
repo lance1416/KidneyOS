@@ -11,6 +11,8 @@ pub const VIDEO_MEMORY_PHYS: usize = 0xb8000;
 pub const VIDEO_MEMORY_BASE: usize = VIDEO_MEMORY_PHYS + crate::mem::PHYS_MAP_OFFSET;
 pub const VIDEO_MEMORY_COLS: usize = 80;
 const VIDEO_MEMORY_LINES: usize = 25;
+/// The distance between tab stops. A row has a whole number of them.
+pub const TAB_WIDTH: usize = 8;
 pub const VIDEO_MEMORY_SIZE: usize = VIDEO_MEMORY_COLS * VIDEO_MEMORY_LINES;
 
 pub enum Colour {
@@ -131,7 +133,8 @@ impl Cells for Vga {
 }
 
 /// A text screen that works like a terminal: it breaks lines at `\n` and at the
-/// end of a row, and scrolls at the bottom.
+/// end of a row, and scrolls at the bottom. `\r`, `\t` and `\x08` (backspace) only
+/// move the cursor.
 pub struct TextScreen<C> {
     cells: C,
     /// The cell of the next character. It is `VIDEO_MEMORY_SIZE` when the bottom
@@ -184,7 +187,27 @@ impl<C: Cells> TextScreen<C> {
         }
     }
 
+    /// The column of the cursor.
+    pub fn column(&self) -> usize {
+        self.cursor % VIDEO_MEMORY_COLS
+    }
+
+    /// Moves the cursor to the start of its row, or to the left by one column if
+    /// `one_column`. With a pending wrap, the cursor is still in the full row.
+    fn move_left(&mut self, one_column: bool) {
+        if core::mem::take(&mut self.wrap_pending) {
+            self.cursor -= 1;
+        }
+        let column = self.column();
+        self.cursor -= if one_column { column.min(1) } else { column };
+    }
+
     fn put(&mut self, b: u8) {
+        match b {
+            b'\r' => return self.move_left(false),
+            b'\x08' => return self.move_left(true),
+            _ => {}
+        }
         if self.cursor >= VIDEO_MEMORY_SIZE {
             self.scroll();
             self.cursor = VIDEO_MEMORY_SIZE - VIDEO_MEMORY_COLS;
@@ -195,14 +218,19 @@ impl<C: Cells> TextScreen<C> {
             }
             return;
         }
-        self.cells.set(
-            self.cursor,
-            Character {
-                ascii: b,
-                attribute: self.attribute,
-            },
-        );
-        self.cursor += 1;
+        if b == b'\t' {
+            self.cursor = (self.cursor + 1).next_multiple_of(TAB_WIDTH);
+        } else {
+            let attribute = self.attribute;
+            self.cells.set(
+                self.cursor,
+                Character {
+                    ascii: b,
+                    attribute,
+                },
+            );
+            self.cursor += 1;
+        }
         self.wrap_pending = self.cursor.is_multiple_of(VIDEO_MEMORY_COLS);
     }
 
@@ -406,6 +434,47 @@ mod tests {
         assert_eq!(s.cells.get(bottom + 1).ascii, b' ');
         assert_eq!(s.cells.get(bottom + 1).attribute, s.attribute);
         assert_eq!(s.cells.get(bottom - 1).ascii, b'#');
+    }
+
+    #[test]
+    fn carriage_return_goes_to_the_start_of_the_row() {
+        let mut s = screen();
+        write!(s, "\nabc\rX").expect("no error");
+        assert_eq!(row(&s, 1).as_str(), "Xbc");
+        // After a full row, the cursor is still in that row.
+        s.clear_screen();
+        write!(s, "{:#<1$}\rX", "", COLS).expect("no error");
+        assert_eq!(s.cells.get(0).ascii, b'X');
+        assert_eq!(s.cursor, 1);
+        // After a newline in the bottom row, it is in the next row.
+        s.clear_screen();
+        write!(s, "{:\n<1$}\rX", "", LINES).expect("no error");
+        assert_eq!(row(&s, LINES - 1).as_str(), "X");
+    }
+
+    #[test]
+    fn tab_goes_to_the_next_tab_stop() {
+        let mut s = screen();
+        write!(s, "\ta\tb").expect("no error");
+        assert_eq!(row(&s, 0).as_str(), "        a       b");
+        // The last tab stop is the end of the row.
+        write!(s, "{:\t<1$}\nc", "", 8).expect("no error");
+        assert_eq!(row(&s, 1).as_str(), "c");
+        // A tab doesn't clear text.
+        write!(s, "defghijk\r\tX").expect("no error");
+        assert_eq!(row(&s, 1).as_str(), "cdefghijX");
+    }
+
+    #[test]
+    fn a_backspace_character_moves_the_cursor() {
+        let mut s = screen();
+        write!(s, "\x08ab\x08").expect("no error");
+        assert_eq!((row(&s, 0).as_str(), s.cursor), ("ab", 1));
+        write!(s, " \x08").expect("no error");
+        assert_eq!((row(&s, 0).as_str(), s.cursor), ("a", 1));
+        // It doesn't go to the previous row.
+        write!(s, "\n\x08").expect("no error");
+        assert_eq!(s.cursor, COLS);
     }
 
     #[test]
