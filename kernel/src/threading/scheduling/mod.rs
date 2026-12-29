@@ -15,10 +15,7 @@ use super::{
     context_switch::switch_threads, thread_control_block::ThreadStatus, thread_sleep::take_wakeup,
 };
 use crate::arch;
-use crate::interrupts::{
-    IntrLevel, intr_get_level,
-    mutex_irq::{SwitchedNesting, hold_interrupts},
-};
+use crate::interrupts::{IntrLevel, intr_get_level, mutex_irq::hold_interrupts};
 use crate::system::threads;
 
 /// The scheduling policy of the kernel.
@@ -57,11 +54,7 @@ fn scheduler_yield(status_for_current_thread: ThreadStatus) {
 
         let switch_to = threads().scheduler.lock().pop();
         if let Some(switch_to) = switch_to {
-            // The next thread has its own interrupt guards.
-            let _nesting = SwitchedNesting::save();
-            // SAFETY: Interrupts are disabled, and `switch_to` comes from the
-            // scheduler.
-            unsafe { switch_threads(status_for_current_thread, switch_to) };
+            switch_threads(status_for_current_thread, switch_to);
             return;
         }
 

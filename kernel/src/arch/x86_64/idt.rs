@@ -17,7 +17,8 @@ use crate::{
     interrupts::{handlers, intr_disable, intr_enable, pic, timer},
     sync::held_spinlocks,
     system::system_initialized,
-    threading::{kernel_stack, process::Signal, scheduling},
+    task::kernel_stack,
+    threading::{process::Signal, scheduling},
     user_program::syscall,
 };
 use core::{

@@ -18,6 +18,7 @@ pub mod mem;
 mod rush;
 pub mod sync;
 mod system;
+mod task;
 mod threading;
 mod user_program;
 pub mod vfs;
@@ -35,7 +36,7 @@ use crate::mem::address_space::AddressSpace;
 use crate::sync::rwlock::sleep::RwLock;
 use crate::system::SystemState;
 use crate::threading::process::{INIT_PID, Process, ProcessControlBlock, create_process_state};
-use crate::threading::thread_control_block::ThreadControlBlock;
+use crate::threading::thread_control_block::{Entry, ThreadControlBlock};
 use crate::threading::thread_functions::ThreadFunction;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -117,8 +118,8 @@ pub fn start_kernel(
     let kernel = tree.get(INIT_PID).cloned().expect("just added");
     drop(tree);
 
-    let ide_tcb = ThreadControlBlock::new_with_setup(
-        ide_init,
+    let ide_tcb = ThreadControlBlock::new(
+        Entry::Kernel(ide_init),
         kernel.clone(),
         kernel_space.clone(),
         &process,
@@ -126,8 +127,8 @@ pub fn start_kernel(
     .expect("memory for the IDE driver's thread");
     threads.scheduler.lock().push(Box::new(ide_tcb));
     for &function in kernel_threads {
-        let tcb = ThreadControlBlock::new_with_setup(
-            function,
+        let tcb = ThreadControlBlock::new(
+            Entry::Kernel(function),
             kernel.clone(),
             kernel_space.clone(),
             &process,

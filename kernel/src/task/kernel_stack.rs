@@ -5,7 +5,6 @@
 //! address space shares the kernel half, so a stack is mapped in all of them.
 //! A stack overflow faults on the guard page, and the kernel panics.
 
-use super::process::Tid;
 use crate::interrupts::mutex_irq::SpinLockIrq;
 use crate::kernel_allocator;
 use core::ptr::NonNull;
@@ -17,8 +16,8 @@ pub const KERNEL_STACK_FRAMES: usize = 8;
 pub const KERNEL_STACK_SIZE: usize = KERNEL_STACK_FRAMES * PAGE_FRAME_SIZE;
 /// The size of a slot: the guard page and the stack.
 const SLOT_SIZE: usize = PAGE_FRAME_SIZE + KERNEL_STACK_SIZE;
-/// The number of slots: at least one for each tid.
-const SLOTS: usize = Tid::MAX as usize + 1;
+/// The number of slots, which limits the number of tasks.
+const SLOTS: usize = 1 << 16;
 /// The end of the kernel stacks.
 pub const KERNEL_STACKS_END: usize = KERNEL_STACKS_START + SLOTS * SLOT_SIZE;
 const _: () = assert!(KERNEL_STACKS_START > PHYS_MAP_OFFSET && KERNEL_STACKS_END <= KERNEL_BASE);
@@ -192,10 +191,8 @@ mod ktests {
     use crate::kernel_allocator;
     use crate::ktest::with_full_memory;
     use crate::mem::address_space::AddressSpace;
-    use crate::system::processes;
-    use crate::threading::thread_control_block::{ThreadControlBlock, ThreadCreateError};
-    use crate::threading::{current_address_space, process};
-    use core::{hint::black_box, ptr::NonNull};
+    use crate::task::Task;
+    use core::hint::black_box;
     use ostd::mem::PAGE_FRAME_SIZE;
     use ostd::println;
 
@@ -241,22 +238,10 @@ mod ktests {
     }
 
     kernel_test! {
-        /// Without memory for its kernel stack, a thread fails to start.
-        fn a_thread_without_memory_for_its_stack_fails() {
-            let process = process::current();
-            let space = current_address_space();
-            let (stack, thread) = with_full_memory(|| {
-                let thread = ThreadControlBlock::new_user(
-                    NonNull::dangling(),
-                    NonNull::dangling(),
-                    process,
-                    space,
-                    processes(),
-                );
-                (KernelStack::new(), thread)
-            });
-            assert_eq!(stack.err(), Some(OutOfMemory));
-            assert_eq!(thread.err(), Some(ThreadCreateError::OutOfMemory));
+        /// Without memory for its kernel stack, a task can't be created.
+        fn a_task_without_memory_for_its_stack_fails() {
+            let task = with_full_memory(|| Task::new(|| unreachable!()));
+            assert_eq!(task.err(), Some(OutOfMemory));
         }
     }
 
@@ -279,7 +264,8 @@ mod ktests {
                 unsafe { allocator.frame_dealloc(frame) };
             }
             assert!(pairs.is_err(), "no two free frames are adjacent");
-            assert_mapped(&current_address_space(), &stack.expect("memory for a stack"));
+            let space = AddressSpace::new().expect("memory");
+            assert_mapped(&space, &stack.expect("memory for a stack"));
         }
     }
 

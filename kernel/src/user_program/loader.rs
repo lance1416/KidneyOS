@@ -13,15 +13,14 @@ use crate::user_program::elf::{
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::ops::Range;
-use core::ptr::NonNull;
 use kidneyos_syscalls::defs::Errno;
 use ostd::mem::{PAGE_FRAME_SIZE, USER_TOP};
 use ostd::paging::PageFlags;
 
 /// A program in a new address space.
 pub struct ProgramImage {
-    pub entry: NonNull<u8>,
-    pub stack_pointer: NonNull<u8>,
+    pub entry: usize,
+    pub stack_pointer: usize,
     pub space: AddressSpace,
 }
 
@@ -62,7 +61,7 @@ const PIE_BASE: usize = 0x5555_4000_0000;
 
 /// The segments of a program, before they are in an address space.
 struct Segments {
-    entry: NonNull<u8>,
+    entry: usize,
     /// The address of the program headers, or 0 if no segment has them.
     headers: usize,
     pages: BTreeMap<usize, LoadedPage>,
@@ -78,7 +77,7 @@ pub fn load_program(elf: &Elf, path: &str, args: &ProgramArgs) -> Result<Program
     } = load_segments(elf)?;
     let info = ProgramInfo {
         path,
-        entry: entry.addr().get(),
+        entry,
         headers,
         header_size: elf.header.program_header_entry_size.into(),
         header_count: elf.program_headers.len(),
@@ -132,7 +131,6 @@ fn load_segments(elf: &Elf) -> Result<Segments, LoadError> {
         .filter(|&entry| entry != 0)
         .and_then(|entry| entry.checked_add(base))
         .filter(|&entry| entry < USER_TOP)
-        .and_then(|entry| NonNull::new(entry as *mut u8))
         .ok_or(LoadError::InvalidEntryPoint)?;
 
     let mut pages = BTreeMap::new();
@@ -198,7 +196,7 @@ fn add_stack(
     space: &AddressSpace,
     args: &ProgramArgs,
     info: &ProgramInfo,
-) -> Result<NonNull<u8>, LoadError> {
+) -> Result<usize, LoadError> {
     // The size of the stack is fixed, and it is never executable. So the
     // PT_GNU_STACK header doesn't matter.
     let stack = VMA::new(
@@ -225,7 +223,7 @@ fn add_stack(
         let page = USER_STACK_TOP_VIRT - (index + 1) * PAGE_FRAME_SIZE;
         map_page(space, page, LoadedPage { frame, flags })?;
     }
-    Ok(NonNull::new(pointer as *mut u8).expect("not null"))
+    Ok(pointer)
 }
 
 /// Fills the pages of a loadable segment, whose addresses are relative to
@@ -392,7 +390,7 @@ mod tests {
     fn load(file: &[u8]) -> Result<(usize, Vec<usize>), LoadError> {
         let segments = load_segments(&Elf::parse_bytes(file).expect("an ELF file"))?;
         let pages = segments.pages.keys().copied().collect();
-        Ok((segments.entry.addr().get(), pages))
+        Ok((segments.entry, pages))
     }
 
     #[test]

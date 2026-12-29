@@ -13,7 +13,7 @@ use crate::{
     interrupts::{IntrLevel, mutex_irq::hold_interrupts, pic, timer},
     kernel_allocator, ktest,
     mem::address_space::AddressSpace,
-    start_kernel,
+    start_kernel, task,
     threading::thread_functions::ThreadFunction,
     user_program::time,
 };
@@ -127,6 +127,8 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
     let kernel_space = AddressSpace::new().expect("memory for the kernel's address space");
     kernel_space.load();
 
+    task::adopt_boot_code();
+
     println!("Setting up PIT");
     // SAFETY: Interrupts are disabled until the threads start, and the IDT
     // handles every IRQ.
@@ -147,7 +149,7 @@ extern "C" fn kmain(magic: u32, multiboot2_info_phys: usize) -> ! {
         ],
         Some("sleeplock") => &[crate::sync::held_spinlocks::sleep_under_lock_test],
         Some("masklock") => &[crate::sync::mutex::ticket::masked_wait_test],
-        Some("stackoverflow") => &[crate::threading::kernel_stack::stack_overflow_test],
+        Some("stackoverflow") => &[crate::task::kernel_stack::stack_overflow_test],
         _ => &[preemption_test, preemption_test],
     };
     start_kernel(kernel_space, INIT_PROGRAMS, kernel_threads)

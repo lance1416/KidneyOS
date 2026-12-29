@@ -23,9 +23,7 @@ mod paging;
 #[cfg(any(test, target_os = "none"))]
 mod syscall_entry;
 
-pub use context::{
-    FpuState, PrepareThreadContext, SwitchThreadsContext, context_switch, switch_fpu,
-};
+pub use context::{FpuState, StartContext, context_switch, switch_fpu};
 pub use gdt::set_kernel_stack;
 #[cfg(target_os = "none")]
 pub use paging::{
@@ -37,6 +35,7 @@ use core::{
     arch::asm,
     sync::atomic::{AtomicBool, Ordering, compiler_fence},
 };
+use ostd::mem::USER_TOP;
 
 /// Whether SMAP is on. Set once at boot by `cpu::enable_protections`. Without
 /// SMAP, `stac` and `clac` are invalid instructions.
@@ -138,17 +137,30 @@ pub fn halt_forever() -> ! {
     }
 }
 
-/// Enters user mode at `ip` with the stack pointer `sp`.
+/// Enters user mode at `ip` with the stack pointer `sp`, new floating-point
+/// registers and interrupts enabled. What is on the kernel stack is lost
+/// without being dropped.
 ///
-/// # Safety
+/// If the loaded page tables don't map `ip` or `sp` for user mode, the program
+/// gets a page fault.
 ///
-/// The loaded page tables must map `ip` and `sp` for user mode, and the kernel
-/// stack must have been set with [`set_kernel_stack`].
-#[deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
-pub unsafe fn enter_user_mode(ip: core::ptr::NonNull<u8>, sp: core::ptr::NonNull<u8>) -> ! {
+/// # Panics
+///
+/// If `ip` isn't a user address, or the running task has no kernel stack.
+pub fn enter_user_mode(ip: usize, sp: usize) -> ! {
+    // With an address that isn't canonical, `iretq` raises #GP in ring 0.
+    assert!(ip < USER_TOP, "{ip:#X} is not a user address");
+    assert!(
+        crate::task::current_has_stack(),
+        "user mode needs a kernel stack"
+    );
+    // SAFETY: SSE is enabled, and the kernel doesn't use the registers.
+    unsafe { FpuState::new().load() };
     // IF, and the reserved bit 1.
     const USER_RFLAGS: u64 = 0x202;
-    // SAFETY: Per the caller, user mode can run at ip and sp.
+    // SAFETY: `ip` is canonical. `task::switch_to` set the kernel stack of the
+    // running task, so interrupts from user mode have a stack. User mode can
+    // access only user pages.
     unsafe {
         asm!(
             // iretq clears the data segment registers that hold a kernel
@@ -181,8 +193,8 @@ pub unsafe fn enter_user_mode(ip: core::ptr::NonNull<u8>, sp: core::ptr::NonNull
             data = in(reg) u64::from(gdt::USER_DATA_SELECTOR),
             code = const gdt::USER_CODE_SELECTOR,
             rflags = const USER_RFLAGS,
-            sp = in(reg) sp.as_ptr(),
-            ip = in(reg) ip.as_ptr(),
+            sp = in(reg) sp,
+            ip = in(reg) ip,
             options(noreturn),
         )
     }

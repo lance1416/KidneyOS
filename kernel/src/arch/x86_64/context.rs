@@ -1,57 +1,47 @@
-//! Switching between the kernel stacks of threads.
+//! Switching between kernel stacks.
 //!
 //! The SysV calling convention makes the caller save the other registers, so
 //! `context_switch` saves only rbx, rbp and r12-r15. The kernel uses no x87 or
 //! SSE registers; [`switch_fpu`] switches those of user programs.
 
-use crate::threading::{thread_control_block::ThreadControlBlock, thread_functions::run_thread};
+use crate::task::start_task;
 use alloc::boxed::Box;
 
-/// Switches from the stack of `switch_from` to that of `switch_to`, and
-/// returns `switch_from` in the context of `switch_to`.
-///
-/// A new thread starts in `prepare_thread`, with the stack that
-/// [`ThreadControlBlock::new_with_setup`] builds: a [`SwitchThreadsContext`]
-/// below a [`PrepareThreadContext`].
+/// Saves the registers on the stack and the stack pointer in `*from`, and
+/// continues with those that `to` points at. Returns when another switch
+/// continues with the saved ones.
 ///
 /// # Safety
 ///
-/// Both must point to valid threads, `switch_to`'s stack pointer must point to
-/// a `SwitchThreadsContext`, and interrupts must be disabled.
+/// `from` must be valid for a write. `to` must point at a new
+/// [`StartContext`], or come from an earlier switch and not have been used
+/// since, and its stack must be valid. Interrupts must be disabled.
 #[unsafe(naked)]
-pub unsafe extern "C" fn context_switch(
-    _switch_from: *mut ThreadControlBlock,
-    _switch_to: *mut ThreadControlBlock,
-) -> *mut ThreadControlBlock {
+pub unsafe extern "C" fn context_switch(_from: *mut *mut u8, _to: *mut u8) {
     core::arch::naked_asm!(
-        // The return address is already on the stack, as the last field of
-        // SwitchThreadsContext.
+        // The return address is already on the stack.
         "push rbp",
         "push rbx",
         "push r12",
         "push r13",
         "push r14",
         "push r15",
-        "mov [rdi + {offset}], rsp",
-        "mov rsp, [rsi + {offset}]",
+        "mov [rdi], rsp",
+        "mov rsp, rsi",
         "pop r15",
         "pop r14",
         "pop r13",
         "pop r12",
         "pop rbx",
         "pop rbp",
-        // rdi and rsi still hold the arguments: `prepare_thread` passes them
-        // to `run_thread`.
-        "mov rax, rdi",
         "ret",
-        offset = const ThreadControlBlock::KERNEL_STACK_POINTER_OFFSET,
     )
 }
 
-/// What `context_switch` saves on the stack of a thread, from the stack
-/// pointer up.
+/// The top of the stack of a task that hasn't run: what `context_switch` pops,
+/// from the stack pointer up.
 #[repr(C)]
-pub struct SwitchThreadsContext {
+pub struct StartContext {
     r15: usize,
     r14: usize,
     r13: usize,
@@ -60,11 +50,15 @@ pub struct SwitchThreadsContext {
     rbp: usize,
     /// Where `context_switch` returns to.
     rip: unsafe extern "C" fn() -> !,
+    /// Keeps the size a multiple of 16.
+    _padding: usize,
 }
 
-impl SwitchThreadsContext {
-    /// The context of a new thread: `prepare_thread`, with zeroed registers
-    /// (rbp = 0 ends the frame pointer chain).
+const _: () = assert!(size_of::<StartContext>().is_multiple_of(16));
+
+impl StartContext {
+    /// The context of a new task, which starts in `prepare_task`. rbp = 0 ends
+    /// the frame pointer chain.
     pub fn new() -> Self {
         Self {
             r15: 0,
@@ -73,48 +67,27 @@ impl SwitchThreadsContext {
             r12: 0,
             rbx: 0,
             rbp: 0,
-            rip: prepare_thread,
+            rip: prepare_task,
+            _padding: 0,
         }
     }
 }
 
-/// What a new thread's stack has above its [`SwitchThreadsContext`]: the entry
-/// function, as the return address of `prepare_thread`. Nothing reads it, but
-/// it keeps the stack pointer 16-byte aligned.
-#[repr(C)]
-pub struct PrepareThreadContext {
-    _entry_function: *const u8,
-}
-
-impl PrepareThreadContext {
-    pub fn new(entry_function: *const u8) -> Self {
-        Self {
-            _entry_function: entry_function,
-        }
-    }
-}
-
-const _: () = assert!(
-    (size_of::<SwitchThreadsContext>() + size_of::<PrepareThreadContext>()).is_multiple_of(16),
-    "a new thread's stack pointer must stay 16-byte aligned"
-);
-
-/// Where a new thread starts. `context_switch` returns to it with
-/// `switch_from` in rdi and `switch_to` in rsi, the arguments of `run_thread`.
+/// Where a new task starts.
 #[unsafe(naked)]
-unsafe extern "C" fn prepare_thread() -> ! {
+unsafe extern "C" fn prepare_task() -> ! {
     core::arch::naked_asm!(
         // The SysV ABI requires a 16-byte aligned stack at a call.
         "and rsp, -16",
-        "call {run_thread}",
-        "ud2", // run_thread never returns.
-        run_thread = sym run_thread,
+        "call {start_task}",
+        "ud2", // It never returns.
+        start_task = sym start_task,
     )
 }
 
-/// The x87 and SSE registers of a thread that isn't running.
+/// The x87 and SSE registers of a task that isn't running.
 ///
-/// [`switch_fpu`] saves and restores them on every thread switch.
+/// [`switch_fpu`] saves and restores them on every task switch.
 #[derive(Debug)]
 pub struct FpuState(Box<FxSaveArea>);
 
@@ -138,7 +111,7 @@ impl FpuState {
     /// # Safety
     ///
     /// SSE must be enabled (see `enable_sse` in kmain.rs), and the running
-    /// thread must not need its registers any more.
+    /// task must not need its registers any more.
     pub unsafe fn load(&self) {
         // SAFETY: The area is 512 bytes, 16-byte aligned, and holds a valid
         // state.

@@ -1,8 +1,8 @@
 //! The start and the end of a thread.
 
-use super::context_switch::requeue;
+use super::context_switch::finish_switch;
 use super::thread_control_block::{Entry, ThreadControlBlock, ThreadStatus};
-use crate::system::processes;
+use crate::system::{processes, threads};
 use crate::{
     arch,
     interrupts::{intr_disable, intr_enable},
@@ -22,42 +22,26 @@ pub fn exit_thread() -> ! {
 }
 
 /// Frees a thread that has exited, with its kernel stack.
-///
-/// # Safety
-///
-/// `dying_thread` must not be running: its page tables must not be loaded, and
-/// the current stack must not be its kernel stack.
-pub unsafe fn clean_up_thread(dying_thread: Box<ThreadControlBlock>) {
+pub fn clean_up_thread(thread: Box<ThreadControlBlock>) {
     assert_eq!(
-        dying_thread.status(),
+        thread.status(),
         ThreadStatus::Dying,
         "only a dying thread is freed"
     );
-    let tid = dying_thread.tid();
-    // This can free its page tables, which aren't loaded.
-    drop(dying_thread);
+    let tid = thread.tid();
+    drop(thread);
     processes().release_tid(tid);
 }
 
 /// Runs a new thread, the first time that it is switched to.
-///
-/// # Safety
-///
-/// Only the thread entry trampoline may call it, with interrupts disabled, right
-/// after `arch::context_switch` switched from `switched_from` to `switched_to`
-/// (both from `Box::into_raw` in `switch_threads`).
-pub(crate) unsafe extern "C" fn run_thread(
-    switched_from: *mut ThreadControlBlock,
-    switched_to: *mut ThreadControlBlock,
-) -> ! {
-    // SAFETY: Per the caller, both come from `Box::into_raw`, and nothing else
-    // refers to them.
-    let (switched_to, switched_from) =
-        unsafe { (Box::from_raw(switched_to), Box::from_raw(switched_from)) };
-    let entry = switched_to.entry();
-    requeue(switched_to, switched_from);
-
-    // The switch disabled interrupts.
+pub fn run_thread() -> ! {
+    finish_switch();
+    let entry = threads()
+        .running_thread
+        .lock()
+        .as_ref()
+        .expect("this thread runs")
+        .entry();
     intr_enable();
 
     match entry {
@@ -65,9 +49,7 @@ pub(crate) unsafe extern "C" fn run_thread(
             function();
             exit_thread();
         }
-        // SAFETY: `ip` and `sp` are the user entry point and stack in the
-        // thread's address space, which the switch loaded.
-        Entry::User { ip, sp } => unsafe { arch::enter_user_mode(ip, sp) },
+        Entry::User { ip, sp } => arch::enter_user_mode(ip, sp),
         Entry::Boot => unreachable!("the first kernel thread is running already"),
     }
 }

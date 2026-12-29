@@ -1,7 +1,6 @@
 //! Threads, processes and scheduling.
 
 mod context_switch;
-pub mod kernel_stack;
 #[cfg(target_os = "none")]
 mod ktests;
 pub mod process;
@@ -35,6 +34,9 @@ use thread_control_block::ThreadControlBlock;
 pub struct ThreadState {
     pub running_thread: SpinLockIrq<Option<Box<ThreadControlBlock>>>,
     pub scheduler: SpinLockIrq<Box<dyn Send + Scheduler>>,
+    /// The thread that the CPU just left, until [`context_switch`] puts it in
+    /// the scheduler or frees it.
+    switched_out: SpinLockIrq<Option<Box<ThreadControlBlock>>>,
 }
 
 /// Creates the thread state, without a running thread.
@@ -46,6 +48,7 @@ pub fn create_thread_state() -> ThreadState {
     ThreadState {
         running_thread: SpinLockIrq::new(None), // Drop Option<> and set this to the IDLE thread?
         scheduler,
+        switched_out: SpinLockIrq::new(None),
     }
 }
 
@@ -78,7 +81,7 @@ pub fn thread_system_start(
 ) -> ! {
     assert_eq!(intr_get_level(), IntrLevel::IntrOff);
     // The running code keeps its stack, the boot stack.
-    let kernel_tcb = ThreadControlBlock::new_kernel_thread(kernel, kernel_space, processes());
+    let kernel_tcb = ThreadControlBlock::new_boot_thread(kernel, kernel_space, processes());
 
     *threads().running_thread.lock() = Some(Box::new(kernel_tcb));
 

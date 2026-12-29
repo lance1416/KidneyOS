@@ -1,15 +1,10 @@
 //! Threads.
 
-use super::kernel_stack::{self, KernelStack};
-use super::thread_functions::ThreadFunction;
-use crate::arch::{FpuState, PrepareThreadContext, SwitchThreadsContext};
+use super::thread_functions::{ThreadFunction, run_thread};
 use crate::mem::address_space::AddressSpace;
+use crate::task::{Task, kernel_stack};
 use crate::threading::process::{Process, ProcessState, Tid};
 use alloc::sync::Arc;
-use core::{
-    mem::{offset_of, size_of},
-    ptr::NonNull,
-};
 use ostd::mem::{PAGE_FRAME_SIZE, USER_TOP};
 
 pub const USER_THREAD_STACK_FRAMES: usize = 4 * 1024;
@@ -41,17 +36,14 @@ pub enum Entry {
     /// A kernel thread, which runs a function.
     Kernel(ThreadFunction),
     /// A user thread: its entry point and initial stack pointer.
-    User { ip: NonNull<u8>, sp: NonNull<u8> },
+    User { ip: usize, sp: usize },
 }
 
 /// A thread.
 #[derive(Debug)]
 pub struct ThreadControlBlock {
-    /// The stack pointer, while the thread isn't running.
-    kernel_stack_pointer: NonNull<u8>,
-    /// The kernel stack. The first kernel thread has none: it runs on the boot
-    /// stack.
-    kernel_stack: Option<KernelStack>,
+    /// The kernel stack and the saved registers.
+    task: Arc<Task>,
     entry: Entry,
     tid: Tid,
     /// The process the thread belongs to.
@@ -63,8 +55,6 @@ pub struct ThreadControlBlock {
     /// The address space that the thread runs in. It stays until the thread is
     /// freed, even if the process has released it.
     address_space: Arc<AddressSpace>,
-    /// The floating-point and SIMD registers, while the thread isn't running.
-    pub fpu: FpuState,
 }
 
 /// Why a thread can't be created.
@@ -83,149 +73,50 @@ impl From<kernel_stack::OutOfMemory> for ThreadCreateError {
 }
 
 impl ThreadControlBlock {
-    /// Creates a user thread of `process` that starts at `entry`, with the
-    /// stack pointer `stack_pointer`.
-    pub fn new_user(
-        entry: NonNull<u8>,
-        stack_pointer: NonNull<u8>,
-        process: Arc<Process>,
-        address_space: Arc<AddressSpace>,
-        state: &ProcessState,
-    ) -> Result<Self, ThreadCreateError> {
-        let entry = Entry::User {
-            ip: entry,
-            sp: stack_pointer,
-        };
-        let mut new_thread = Self::new(entry, process, address_space, state)?;
-
-        new_thread.push_to_stack(SwitchThreadsContext::new());
-
-        Ok(new_thread)
-    }
-
-    /// Creates a kernel thread of `process` (the kernel process) that runs
-    /// `entry`.
-    pub fn new_with_setup(
-        entry: ThreadFunction,
-        process: Arc<Process>,
-        address_space: Arc<AddressSpace>,
-        state: &ProcessState,
-    ) -> Result<Self, ThreadCreateError> {
-        let mut new_thread = Self::new(Entry::Kernel(entry), process, address_space, state)?;
-
-        // The first switch pops the second frame, and returns into the first.
-        new_thread.push_to_stack(PrepareThreadContext::new(entry as *const u8));
-        new_thread.push_to_stack(SwitchThreadsContext::new());
-
-        Ok(new_thread)
-    }
-
-    fn new(
+    /// Creates a thread of `process` that starts at `entry`: a user thread, or a
+    /// kernel thread if `process` is the kernel process.
+    pub fn new(
         entry: Entry,
         process: Arc<Process>,
         address_space: Arc<AddressSpace>,
         state: &ProcessState,
     ) -> Result<Self, ThreadCreateError> {
-        let tid: Tid = state.allocate_tid().ok_or(ThreadCreateError::NoTid)?;
-
-        let kernel_stack = KernelStack::new().inspect_err(|_| state.release_tid(tid))?;
-
+        let tid = state.allocate_tid().ok_or(ThreadCreateError::NoTid)?;
+        let task = Task::new(run_thread).inspect_err(|_| state.release_tid(tid))?;
         Ok(Self {
-            kernel_stack_pointer: kernel_stack.top(),
-            kernel_stack: Some(kernel_stack),
+            task,
             entry,
             tid,
             process,
-            // The caller sets up its stack before it can run.
             status: ThreadStatus::Ready,
             wake_pending: false,
             address_space,
-            fpu: FpuState::new(),
         })
     }
 
     /// Creates the first kernel thread from the running code. Call it once.
-    pub fn new_kernel_thread(
+    pub fn new_boot_thread(
         process: Arc<Process>,
         address_space: Arc<AddressSpace>,
         state: &ProcessState,
     ) -> Self {
-        ThreadControlBlock {
-            // The first context switch sets it.
-            kernel_stack_pointer: NonNull::dangling(),
-            kernel_stack: None,
+        Self {
+            task: Task::current(),
             entry: Entry::Boot,
             tid: state.allocate_tid().expect("the first tid"),
             process,
             status: ThreadStatus::Running,
             wake_pending: false,
             address_space,
-            fpu: FpuState::new(),
         }
     }
 
-    /// Pushes `value` onto the kernel stack of this thread, which hasn't run.
-    fn push_to_stack<T>(&mut self, value: T) {
-        let slot = self
-            .allocate_stack_space(size_of::<T>())
-            .expect("No Stack Space!")
-            .as_ptr()
-            .cast::<T>();
-        // The stack is page-aligned, and the size of everything pushed is a
-        // multiple of its alignment.
-        assert!(slot.is_aligned(), "misaligned kernel stack pointer");
-        // SAFETY: The slot was just allocated on this thread's stack.
-        unsafe { slot.write(value) };
-    }
-
-    /// Moves the stack pointer down by `bytes`, if they fit, and returns it.
-    fn allocate_stack_space(&mut self, bytes: usize) -> Option<NonNull<u8>> {
-        if !self.has_stack_space(bytes) {
-            return None;
-        }
-
-        Some(self.shift_stack_pointer_down(bytes))
-    }
-
-    /// Whether `bytes` more bytes fit on the kernel stack.
-    fn has_stack_space(&self, bytes: usize) -> bool {
-        let Some(stack) = &self.kernel_stack else {
-            return false;
-        };
-        // SAFETY: Both pointers are in the kernel stack.
-        let available_space =
-            unsafe { self.kernel_stack_pointer.offset_from(stack.bottom()) as usize };
-
-        available_space >= bytes
-    }
-
-    /// Moves the stack pointer down by `amount`, which must fit, and returns it.
-    fn shift_stack_pointer_down(&mut self, amount: usize) -> NonNull<u8> {
-        // SAFETY: The caller checked with `has_stack_space` that it fits.
-        unsafe {
-            let raw_pointer = self.kernel_stack_pointer.as_ptr().cast::<u8>();
-            let new_pointer =
-                NonNull::new(raw_pointer.sub(amount)).expect("Error shifting stack pointer.");
-            self.kernel_stack_pointer = new_pointer;
-            self.kernel_stack_pointer
-        }
-    }
-
-    /// The offset of the saved stack pointer, for `arch::context_switch`.
-    pub const KERNEL_STACK_POINTER_OFFSET: usize = offset_of!(Self, kernel_stack_pointer);
-
-    /// The top of the kernel stack, if the thread has its own.
-    pub fn kernel_stack_top(&self) -> Option<NonNull<u8>> {
-        self.kernel_stack.as_ref().map(KernelStack::top)
+    pub fn task(&self) -> &Arc<Task> {
+        &self.task
     }
 
     pub fn entry(&self) -> Entry {
         self.entry
-    }
-
-    /// Whether the thread runs in kernel mode only.
-    pub fn is_kernel(&self) -> bool {
-        !matches!(self.entry, Entry::User { .. })
     }
 
     pub fn tid(&self) -> Tid {
@@ -280,22 +171,16 @@ impl ThreadControlBlock {
     #[cfg(test)]
     pub fn new_for_test(tid: Tid, status: ThreadStatus) -> Self {
         Self {
-            kernel_stack_pointer: NonNull::dangling(),
-            kernel_stack: None,
+            task: Task::new_for_test(),
             entry: Entry::Boot,
             tid,
             process: Arc::new(Process::new_for_test()),
             status,
             wake_pending: false,
             address_space: Arc::new(AddressSpace::new().expect("memory")),
-            fpu: FpuState::new(),
         }
     }
 }
-
-// SAFETY: A TCB owns its kernel stack, and the kernel doesn't dereference the
-// user addresses in `entry`. So it can move between threads like a `Box`.
-unsafe impl Send for ThreadControlBlock {}
 
 #[cfg(test)]
 mod tests {

@@ -3,7 +3,7 @@
 use super::process::{
     self, ExitStatus, INIT_PID, NoSuchChild, Pid, Process, ProcessControlBlock, Signal, WaitFor,
 };
-use super::thread_control_block::{ThreadControlBlock, ThreadCreateError};
+use super::thread_control_block::{Entry, ThreadControlBlock, ThreadCreateError};
 use super::thread_functions;
 use crate::fs::fd_table::FdTable;
 use crate::fs::fs_manager::{Cwd, OpenFile};
@@ -16,7 +16,6 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use core::fmt::Arguments;
-use core::ptr::NonNull;
 use kidneyos_syscalls::defs::Errno;
 use ostd::{eprintln, println};
 
@@ -71,9 +70,11 @@ pub fn start_user_process(
         .cloned()
         .expect("just added");
 
-    let thread = match ThreadControlBlock::new_user(
-        image.entry,
-        image.stack_pointer,
+    let thread = match ThreadControlBlock::new(
+        Entry::User {
+            ip: image.entry,
+            sp: image.stack_pointer,
+        },
         process.clone(),
         address_space,
         processes(),
@@ -122,18 +123,12 @@ pub fn execve(path: String, args: ProgramArgs) -> Errno {
     };
     drop(path);
     drop(args);
-    // SAFETY: SSE is enabled. The registers hold only the state of the old
-    // program.
-    unsafe { crate::arch::FpuState::new().load() };
-    // SAFETY: `replace_image` loaded the address space, where `entry` is the
-    // program's entry point and `stack_pointer` is in its stack VMA. Nothing on
-    // this stack needs to be dropped.
-    unsafe { crate::arch::enter_user_mode(entry, stack_pointer) }
+    crate::arch::enter_user_mode(entry, stack_pointer)
 }
 
 /// Replaces the image of the running process with the program at `path`, and
 /// returns its entry point and initial stack pointer.
-fn replace_image(path: &str, args: &ProgramArgs) -> Result<(NonNull<u8>, NonNull<u8>), Errno> {
+fn replace_image(path: &str, args: &ProgramArgs) -> Result<(usize, usize), Errno> {
     let me = process::current();
     let cwd = me.pcb.lock().cwd.dir;
     let data = crate::fs::read_file(cwd, path)?;
