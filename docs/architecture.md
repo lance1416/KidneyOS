@@ -32,7 +32,7 @@ The paths are relative to `kernel/src/`.
 | [Files](./file-system.md) | `fs/`, `vfs/` | File descriptors, pipes, mounts, path resolution, the file systems |
 | [Block devices](./block-devices.md) | `block/`, `drivers/ata/` | Disks, partitions, the IDE driver |
 | Input | `drivers/input/` | The keyboard driver, the input buffer, and the terminal, which reads lines |
-| Shell | `rush/` | The kernel shell, with the commands `ls`, `cd`, `pwd` and `clear` |
+| Shell | `rush/` | The kernel shell, with the commands `ls`, `cat`, `echo`, `cd`, `pwd` and `clear` |
 | [Kernel tests](./testing.md#kernel-tests) | `ktest/` | The test runner |
 
 ## Replaceable parts

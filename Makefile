@@ -358,12 +358,14 @@ PROGRAM_TEST_EXPECT_args := 'Process 2 exited with code 0'
 
 # A program writes a raw byte and reads lines from the keyboard. Then the shell
 # gets the keys.
+# "2*meow" is the command and its output.
 PROGRAM_TESTS += keyboard
 PROGRAM_TEST_INIT_keyboard := keyboard
 PROGRAM_TEST_KEYS_AFTER_keyboard := Type lines
 PROGRAM_TEST_KEYS_keyboard := shift-h e l x backspace l o spc 1 ret ret t w o ret \
-	a kp_divide x delete kp_7 kp_subtract kp_decimal tab backspace kp_enter ctrl_r-d p w d ret
-PROGRAM_TEST_EXPECT_keyboard := "$$(printf 'Raw byte: \377.')" 'line: Hello 1' 'line: two' 'line: a/7-.' 'Process 2 exited with code 0' 'kidney:/$$ pwd'
+	a kp_divide x delete kp_7 kp_subtract kp_decimal tab backspace kp_enter ctrl_r-d p w d ret \
+	ret e c h o spc m e o w ret
+PROGRAM_TEST_EXPECT_keyboard := "$$(printf 'Raw byte: \377.')" 'line: Hello 1' 'line: two' 'line: a/7-.' 'Process 2 exited with code 0' 'kidney:/$$ pwd' '2*meow'
 
 # mount() of file systems on disks. The disks are the slaves of the two
 # channels: hdb has a VSFS, and hdd has a FAT-16.

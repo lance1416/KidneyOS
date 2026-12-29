@@ -87,8 +87,6 @@ pub enum Error {
     NotPermitted,
     /// The file is not open for this access.
     AccessDenied,
-    /// The kernel has no memory left.
-    NoMemory,
 }
 
 impl From<BlockError> for Error {
@@ -138,7 +136,6 @@ impl core::fmt::Display for Error {
             Self::OutOfMemory => write!(f, "out of memory"),
             Self::NotPermitted => write!(f, "operation not permitted"),
             Self::AccessDenied => write!(f, "permission denied"),
-            Self::NoMemory => write!(f, "out of memory"),
         }
     }
 }
@@ -176,7 +173,6 @@ impl From<Error> for Errno {
             Error::Block(error) => error.into(),
             Error::NotPermitted => Errno::EPERM,
             Error::AccessDenied => Errno::EACCES,
-            Error::NoMemory => Errno::ENOMEM,
         }
     }
 }

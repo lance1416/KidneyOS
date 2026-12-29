@@ -61,7 +61,6 @@ impl OpenOptions {
         directory: false,
     };
     /// Opens a file for reading and writing.
-    #[cfg(test)]
     pub const READ_WRITE: Self = Self {
         access: FileAccess {
             read: true,
@@ -71,7 +70,6 @@ impl OpenOptions {
         ..Self::READ
     };
     /// Opens a file for reading and writing, and creates it if it doesn't exist.
-    #[cfg(test)]
     pub const CREATE: Self = Self {
         create: Create::IfMissing,
         ..Self::READ_WRITE

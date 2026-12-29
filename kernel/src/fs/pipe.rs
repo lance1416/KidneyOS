@@ -67,7 +67,7 @@ impl PipeBuffer {
         if len > self.data.capacity()
             && (!can_grow(growth) || self.data.try_reserve(count).is_err())
         {
-            return Some(Err(Error::NoMemory));
+            return Some(Err(Error::OutOfMemory));
         }
         self.data.extend(&buf[..count]);
         Some(Ok(count))

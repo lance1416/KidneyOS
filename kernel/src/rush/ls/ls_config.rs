@@ -3,126 +3,66 @@
 //! Reference: <https://man7.org/linux/man-pages/man1/ls.1.html>
 
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
-use core::fmt::Display;
 
-pub enum Format {
-    /// The default.
-    Columns,
-
-    /// `-1`: one file per line.
-    OneLine,
-
-    /// `-l`: the long format.
-    Long,
-
-    /// `-m`: a list with commas.
-    Commas,
-
-    /// `-x`: lines instead of columns.
-    Across,
-}
-
-impl Display for Format {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Format::Columns => write!(f, "Columns"),
-            Format::OneLine => write!(f, "OneLine"),
-            Format::Long => write!(f, "Long"),
-            Format::Commas => write!(f, "Commas"),
-            Format::Across => write!(f, "Across"),
-        }
-    }
-}
-
+/// Which entries `ls` shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Files {
-    /// The default: no entries that start with `.`.
+    /// No entries that start with `.`.
+    #[default]
     Normal,
-
     /// `-A`, `--almost-all`: all entries except `.` and `..`.
     AlmostAll,
-
     /// `-a`, `--all`: all entries.
     All,
 }
 
-impl Display for Files {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Files {
+    pub fn shows(self, name: &str) -> bool {
         match self {
-            Files::Normal => write!(f, "Normal"),
-            Files::AlmostAll => write!(f, "AlmostAll"),
-            Files::All => write!(f, "All"),
+            Self::Normal => !name.starts_with('.'),
+            Self::AlmostAll => name != "." && name != "..",
+            Self::All => true,
         }
     }
 }
 
-pub struct LsConfig {
-    pub format: Format,
-    files: Files,
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct LsConfig<'a> {
+    /// `-l`: show the type and the size of each file.
+    pub long: bool,
+    pub files: Files,
+    pub paths: Vec<&'a str>,
 }
 
-impl Display for LsConfig {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "LsConfig {{ format: {}, files: {} }}",
-            self.format, self.files
-        )
-    }
-}
-
-#[expect(dead_code, reason = "ls does not parse its options yet")]
-impl LsConfig {
-    pub fn new() -> LsConfig {
-        LsConfig {
-            format: Format::Columns,
-            files: Files::Normal,
-        }
-    }
-
-    pub fn from_args(args: Vec<&str>) -> LsConfig {
-        let mut format = Format::Columns;
-        let mut files = Files::Normal;
-
-        let args = preprocess_args(args);
-
-        for arg in args {
-            match arg.as_str() {
-                "-1" => format = Format::OneLine,
-                "-l" => format = Format::Long,
-                "-m" => format = Format::Commas,
-                "-x" => format = Format::Across,
-                "-A" | "--almost-all" => files = Files::AlmostAll,
-                "-a" | "--all" => files = Files::All,
-                _ => {}
+impl<'a> LsConfig<'a> {
+    /// Parses the arguments of `ls`. Returns a message for a bad option.
+    pub fn from_args(args: &[&'a str]) -> Result<Self, String> {
+        let mut config = Self::default();
+        for &arg in args {
+            match arg {
+                "--all" => config.files = Files::All,
+                "--almost-all" => config.files = Files::AlmostAll,
+                _ => match arg.strip_prefix('-') {
+                    None | Some("") => config.paths.push(arg),
+                    Some(flags) => {
+                        for flag in flags.chars() {
+                            match flag {
+                                // One file per line, which is the only format.
+                                '1' => {}
+                                'l' => config.long = true,
+                                'A' => config.files = Files::AlmostAll,
+                                'a' => config.files = Files::All,
+                                _ => return Err(format!("{arg}: unknown option")),
+                            }
+                        }
+                    }
+                },
             }
         }
-
-        LsConfig { format, files }
+        Ok(config)
     }
-}
-
-/// Splits arguments such as `-la` into single flags, and drops the arguments
-/// that are not flags.
-fn preprocess_args(args: Vec<&str>) -> Vec<String> {
-    let mut new_args: Vec<String> = Vec::new();
-
-    for arg in args {
-        if arg.starts_with('-') {
-            if arg.len() > 2 && !arg.starts_with("--") {
-                for c in arg.chars().skip(1) {
-                    new_args.push(format!("-{}", c).to_string());
-                }
-            } else {
-                new_args.push(arg.to_string());
-            }
-        } else {
-            // TODO: Support file names.
-        }
-    }
-
-    new_args
 }
 
 #[cfg(test)]
@@ -132,18 +72,36 @@ mod tests {
 
     #[test]
     fn options() {
-        for (args, expected) in [
-            (vec!["--all"], "Columns, files: All"),
-            (vec!["--almost-all"], "Columns, files: AlmostAll"),
-            (vec!["-la"], "Long, files: All"),
-            (vec!["-1", "-A", "dir"], "OneLine, files: AlmostAll"),
+        for (args, long, files, paths) in [
+            (vec![], false, Files::Normal, vec![]),
+            (vec!["--all"], false, Files::All, vec![]),
+            (
+                vec!["--almost-all", "/"],
+                false,
+                Files::AlmostAll,
+                vec!["/"],
+            ),
+            (vec!["-la"], true, Files::All, vec![]),
+            (
+                vec!["a", "-1", "-A", "b"],
+                false,
+                Files::AlmostAll,
+                vec!["a", "b"],
+            ),
         ] {
-            let config = LsConfig::from_args(args.clone()).to_string();
-            assert_eq!(
-                config,
-                format!("LsConfig {{ format: {expected} }}"),
-                "{args:?}"
-            );
+            let expected = LsConfig { long, files, paths };
+            assert_eq!(LsConfig::from_args(&args), Ok(expected), "{args:?}");
         }
+        for option in ["-lz", "--size"] {
+            assert!(LsConfig::from_args(&[option]).is_err());
+        }
+    }
+
+    #[test]
+    fn hidden_files() {
+        let shown = |files: Files| [".", "..", ".a", "a"].map(|name| files.shows(name));
+        assert_eq!(shown(Files::Normal), [false, false, false, true]);
+        assert_eq!(shown(Files::AlmostAll), [false, false, true, true]);
+        assert_eq!(shown(Files::All), [true; 4]);
     }
 }
